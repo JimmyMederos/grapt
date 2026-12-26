@@ -204,19 +204,27 @@ fn build_compaction_recovery(
         (false, json!([]), Value::Null)
     };
     // Never stamp the reader process's ambient env var onto offline historical reports.
+    // Select by greatest durable request sequence (attempts are sorted by ID, not seq).
     let durable_mode = snapshot
         .attempts
         .iter()
-        .rev()
         .filter(|a| a.operation == AccountingOperation::Assistant)
-        .find_map(|a| a.request_cache.as_ref().and_then(|r| r.compiler_mode))
+        .filter_map(|a| {
+            let req = a.request_cache.as_ref()?;
+            req.compiler_mode.map(|mode| (req.seq, mode))
+        })
+        .max_by_key(|(seq, _)| *seq)
         .or_else(|| {
             snapshot
                 .attempts
                 .iter()
-                .rev()
-                .find_map(|a| a.request_cache.as_ref().and_then(|r| r.compiler_mode))
-        });
+                .filter_map(|a| {
+                    let req = a.request_cache.as_ref()?;
+                    req.compiler_mode.map(|mode| (req.seq, mode))
+                })
+                .max_by_key(|(seq, _)| *seq)
+        })
+        .map(|(_, mode)| mode);
     let exported_diagnostics = diagnostics.export(durable_mode, family);
     json!({
         "complete": complete,
@@ -709,6 +717,92 @@ mod tests {
                 expected
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn diagnostics_mode_picks_greatest_request_seq_not_lexicographic_attempt_id(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use grapt_session::history::accounting::AccountingRequest;
+        use grapt_store::event::request_cache::RequestCacheFact;
+        use grapt_types::request_cache::ContextCompilerMode;
+
+        let mk_attempt = |id: &str,
+                          op: AccountingOperation,
+                          seq: u64,
+                          mode: ContextCompilerMode|
+         -> Result<AccountingAttempt, Box<dyn std::error::Error>> {
+            let attempt = PhysicalAttemptId::new(id).ok_or("attempt")?;
+            let step = StepNumber::new(1).ok_or("step")?;
+            Ok(AccountingAttempt {
+                request_cache: Some(AccountingRequest {
+                    fact: RequestCacheFact {
+                        attempt: attempt.clone(),
+                        step,
+                        fingerprint: None,
+                    },
+                    boundary_reason: None,
+                    wire_bytes: None,
+                    stable_prefix_bytes: None,
+                    compiler_mode: Some(mode),
+                    seq,
+                    admitted_ms: 1000 + i64::try_from(seq)?,
+                    previous_attempt: None,
+                    comparison: None,
+                    previous_coding_attempt: None,
+                    coding_comparison: None,
+                }),
+                terminal_observed: true,
+                operation: op,
+                send_permitted: true,
+                unbilled: false,
+                attempt,
+                step: Some(step),
+                selection: None,
+                usage: grapt_types::usage::reconcile_usage(&[]).map_err(|e| e.to_string())?,
+                opening: None,
+                first_block: None,
+                step_terminal: None,
+                completed_at: None,
+            })
+        };
+
+        // Attempts sorted lexicographically by ID: "aaa_attempt" (later seq=20, compiler)
+        // precedes "zzz_attempt" (earlier seq=10, baseline); a later non-assistant
+        // Compaction attempt at seq=30 in baseline must NOT override assistant priority.
+        let snapshot = AccountingSnapshot {
+            session: "ses_mode_seq".parse().map_err(|_| "session")?,
+            last_seq: Some(30),
+            events_read: 3,
+            bytes_read: 300,
+            enumeration_complete: true,
+            operational_coverage_complete: true,
+            attempts: vec![
+                mk_attempt(
+                    "aaa_attempt",
+                    AccountingOperation::Assistant,
+                    20,
+                    ContextCompilerMode::Compiler,
+                )?,
+                mk_attempt(
+                    "mmm_compaction",
+                    AccountingOperation::Compaction,
+                    30,
+                    ContextCompilerMode::Baseline,
+                )?,
+                mk_attempt(
+                    "zzz_attempt",
+                    AccountingOperation::Assistant,
+                    10,
+                    ContextCompilerMode::Baseline,
+                )?,
+            ],
+        };
+        let result = serde_json::to_value(report(snapshot, None, None)?)?;
+        assert_eq!(
+            result["compaction_recovery"]["diagnostics"]["mode"],
+            json!("compiler")
+        );
         Ok(())
     }
 }

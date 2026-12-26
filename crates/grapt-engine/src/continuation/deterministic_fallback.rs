@@ -73,6 +73,24 @@ enum PriorSummary {
     ProviderOpaque,
 }
 
+#[derive(Debug, Clone, Copy)]
+struct MinimalCounts {
+    settled: usize,
+    artifacts: usize,
+    failures: usize,
+    omitted_calls: bool,
+}
+
+/// Generated section delimiters inside a deterministic fallback checkpoint.
+/// Used to bound `### Prior Summary` unwrapping so model-written H3 subheadings
+/// (such as `### State` or `### Open items`) inside the prior summary survive
+/// chained fallbacks intact.
+const GENERATED_SECTION_DELIMITERS: [&str; 3] = [
+    "\n### Active Files & Edits\n",
+    "\n### Failed Calls\n",
+    "\n### Decayed Tool-Call Receipts (",
+];
+
 /// Build a bounded deterministic compaction checkpoint from durable history
 /// before `until`, guaranteed `<= max_bytes` on a UTF-8 character boundary.
 pub fn build_checkpoint<S: ExposedStore>(
@@ -97,9 +115,12 @@ pub fn build_checkpoint<S: ExposedStore>(
         return Ok(build_minimal_checkpoint(
             until,
             objective.as_deref(),
-            receipts.len(),
-            artifact_count,
-            failures.len(),
+            MinimalCounts {
+                settled: receipts.len(),
+                artifacts: artifact_count,
+                failures: failures.len(),
+                omitted_calls,
+            },
             prior_summary.as_ref(),
             max_bytes,
         ));
@@ -322,16 +343,27 @@ fn append_receipts(
 fn build_minimal_checkpoint(
     until: EventSeq,
     objective: Option<&str>,
-    settled_calls: usize,
-    artifacts: usize,
-    failures: usize,
+    counts: MinimalCounts,
     prior: Option<&PriorSummary>,
     max_bytes: usize,
 ) -> String {
-    let mut out = format!(
-        "{FALLBACK_HEADING}\nCompacted deterministically before seq {}. Settled calls: {settled_calls} (artifacts: {artifacts}, failures: {failures}); recover exact outputs with history({{}}).\n",
-        until.value()
-    );
+    let mut out = if counts.omitted_calls {
+        format!(
+            "{FALLBACK_HEADING}\nCompacted deterministically before seq {}. Newest {} settled calls (earlier omitted; artifacts: {}, failures: {}); recover exact outputs with history({{}}).\n",
+            until.value(),
+            counts.settled,
+            counts.artifacts,
+            counts.failures,
+        )
+    } else {
+        format!(
+            "{FALLBACK_HEADING}\nCompacted deterministically before seq {}. Settled calls: {} (artifacts: {}, failures: {}); recover exact outputs with history({{}}).\n",
+            until.value(),
+            counts.settled,
+            counts.artifacts,
+            counts.failures,
+        )
+    };
     let note = match prior {
         Some(PriorSummary::Text(_)) => Some("Prior summary omitted (minimal budget).\n"),
         Some(PriorSummary::ProviderOpaque) => {
@@ -364,26 +396,33 @@ fn load_prior_summary<S: ExposedStore>(
         .ok()
         .flatten()?;
     match retained.summary {
-        RetainedSummary::Text(text) => unwrap_prior_summary(&text).map(PriorSummary::Text),
+        RetainedSummary::Text(text) => {
+            unwrap_prior_summary(&text, retained.omit_tool_ledger).map(PriorSummary::Text)
+        }
         RetainedSummary::Provider(_) => Some(PriorSummary::ProviderOpaque),
     }
 }
 
-/// Unwrap nested `### Prior Summary` when the prior summary is itself a
-/// deterministic fallback checkpoint so chained fallbacks carry forward the
-/// original summary rather than re-wrapping checkpoint headers and objectives.
-fn unwrap_prior_summary(text: &str) -> Option<String> {
+/// Unwrap nested `### Prior Summary` when the prior summary has durable
+/// deterministic-fallback provenance (`is_fallback`) and starts with
+/// `FALLBACK_HEADING`, stopping only at generated checkpoint section headings so
+/// model-written `###` subheadings survive chained fallbacks intact.
+fn unwrap_prior_summary(text: &str, is_fallback: bool) -> Option<String> {
     let trimmed = text.trim();
     if trimmed.is_empty() {
         return None;
     }
-    if !trimmed.starts_with(FALLBACK_HEADING) {
+    if !is_fallback || !trimmed.starts_with(FALLBACK_HEADING) {
         return Some(trimmed.to_owned());
     }
     let marker = "\n### Prior Summary\n";
     let start = trimmed.find(marker)? + marker.len();
     let rest = &trimmed[start..];
-    let end = rest.find("\n### ").unwrap_or(rest.len());
+    let end = GENERATED_SECTION_DELIMITERS
+        .iter()
+        .filter_map(|delimiter| rest.find(delimiter))
+        .min()
+        .unwrap_or(rest.len());
     let body = rest[..end].trim();
     (!body.is_empty()).then(|| body.to_owned())
 }
@@ -425,6 +464,39 @@ fn objective_previews<S: ExposedStore>(
     Ok((first, latest))
 }
 
+fn is_multi_op_patch(tool: &str, arguments: &str) -> bool {
+    let lower = tool.to_ascii_lowercase();
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(arguments) else {
+        return false;
+    };
+    let Some(object) = value.as_object() else {
+        return false;
+    };
+    match lower.as_str() {
+        "patch" => object
+            .get("operations")
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(|ops| ops.len() > 1),
+        "apply_patch" => object
+            .get("patch")
+            .or_else(|| object.get("input"))
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|patch| {
+                patch
+                    .lines()
+                    .filter(|line| {
+                        line.starts_with("*** Update File: ")
+                            || line.starts_with("*** Add File: ")
+                            || line.starts_with("*** Delete File: ")
+                    })
+                    .count()
+                    > 1
+            }),
+        "multiedit" => true,
+        _ => false,
+    }
+}
+
 fn extract_active_files(receipts: &[SettledToolReceipt]) -> Vec<(String, FileRole)> {
     let mut roles: BTreeMap<String, FileRole> = BTreeMap::new();
     let mut ordered = Vec::new();
@@ -440,28 +512,34 @@ fn extract_active_files(receipts: &[SettledToolReceipt]) -> Vec<(String, FileRol
                 | "apply_patch"
                 | "edit_notebook"
         );
+        let multi_op_failed =
+            receipt.is_failure && is_multi_op_patch(&receipt.tool, &receipt.arguments);
         for path in paths_from_arguments(&receipt.arguments) {
-            if !roles.contains_key(&path) {
-                ordered.push(path.clone());
-            }
             let current = roles.get(&path).copied();
-            let next = if is_mutation {
-                if receipt.effect_unknown {
-                    FileRole::EditEffectUnknown
+            let Some(next) = (if is_mutation {
+                if receipt.effect_unknown || multi_op_failed {
+                    Some(FileRole::EditEffectUnknown)
                 } else if !receipt.is_failure {
-                    FileRole::Edited
+                    Some(FileRole::Edited)
                 } else {
-                    match current {
+                    Some(match current {
                         Some(FileRole::Edited) => FileRole::Edited,
                         Some(FileRole::EditEffectUnknown) => FileRole::EditEffectUnknown,
                         Some(FileRole::Inspected | FileRole::EditAttemptFailed) | None => {
                             FileRole::EditAttemptFailed
                         }
-                    }
+                    })
                 }
+            } else if receipt.is_failure {
+                current
             } else {
-                current.unwrap_or(FileRole::Inspected)
+                Some(current.unwrap_or(FileRole::Inspected))
+            }) else {
+                continue;
             };
+            if !roles.contains_key(&path) {
+                ordered.push(path.clone());
+            }
             roles.insert(path, next);
         }
     }
@@ -585,9 +663,24 @@ mod tests {
         };
         let receipts = vec![
             mk("c1", "read", r#"{"path":"src/main.rs"}"#, false, false)?,
+            mk("c1b", "read", r#"{"path":"src/missing.rs"}"#, true, false)?,
             mk("c2", "edit", r#"{"file_path":"src/main.rs"}"#, false, false)?,
             mk("c3", "edit", r#"{"file_path":"src/denied.rs"}"#, true, false)?,
             mk("c4", "write", r#"{"path":"src/uncertain.rs"}"#, true, true)?,
+            mk(
+                "c4b",
+                "patch",
+                r#"{"operations":[{"op":"update","path":"src/partial_a.rs"},{"op":"update","path":"src/partial_b.rs"}]}"#,
+                true,
+                false,
+            )?,
+            mk(
+                "c4c",
+                "apply_patch",
+                "{\"patch\":\"*** Begin Patch\\n*** Update File: src/ap_a.rs\\n*** Add File: src/ap_b.rs\\n@@\\n\"}",
+                true,
+                false,
+            )?,
             mk(
                 "c5",
                 "apply_patch",
@@ -602,6 +695,10 @@ mod tests {
                 ("src/main.rs".to_owned(), FileRole::Edited),
                 ("src/denied.rs".to_owned(), FileRole::EditAttemptFailed),
                 ("src/uncertain.rs".to_owned(), FileRole::EditEffectUnknown),
+                ("src/partial_a.rs".to_owned(), FileRole::EditEffectUnknown),
+                ("src/partial_b.rs".to_owned(), FileRole::EditEffectUnknown),
+                ("src/ap_a.rs".to_owned(), FileRole::EditEffectUnknown),
+                ("src/ap_b.rs".to_owned(), FileRole::EditEffectUnknown),
                 ("src/lib.rs".to_owned(), FileRole::Edited),
             ]
         );
@@ -614,9 +711,12 @@ mod tests {
         let text = build_minimal_checkpoint(
             EventSeq::new(42),
             Some(&objective),
-            10,
-            6,
-            2,
+            MinimalCounts {
+                settled: 10,
+                artifacts: 6,
+                failures: 2,
+                omitted_calls: false,
+            },
             Some(&PriorSummary::Text(String::new())),
             MAX_MINIMAL_CHECKPOINT_BYTES,
         );
@@ -626,6 +726,25 @@ mod tests {
         assert!(text.contains("Prior summary omitted (minimal budget)."));
         assert!(text.contains("history({})"));
         assert!(text.len() <= MAX_MINIMAL_CHECKPOINT_BYTES);
+
+        let bounded = build_minimal_checkpoint(
+            EventSeq::new(88),
+            Some("keep going"),
+            MinimalCounts {
+                settled: 32,
+                artifacts: 12,
+                failures: 3,
+                omitted_calls: true,
+            },
+            None,
+            MAX_MINIMAL_CHECKPOINT_BYTES,
+        );
+        assert!(
+            bounded
+                .contains("Newest 32 settled calls (earlier omitted; artifacts: 12, failures: 3)"),
+            "{bounded}"
+        );
+        assert!(bounded.len() <= MAX_MINIMAL_CHECKPOINT_BYTES);
     }
 
     #[test]
@@ -929,14 +1048,19 @@ mod tests {
         Ok(())
     }
 
+    struct CommitSpec<'a> {
+        input: &'a MessageId,
+        seq: u64,
+        epoch: u64,
+        text: &'a str,
+        is_fallback: bool,
+    }
+
     fn commit_text_compaction(
         inbox: &mut Inbox,
         artifacts: &FilesystemArtifactStore,
         session: &SessionId,
-        input: &MessageId,
-        seq: u64,
-        epoch: u64,
-        text: &str,
+        spec: CommitSpec<'_>,
     ) -> Result<(), Box<dyn std::error::Error>> {
         use grapt_store::artifact::{ArtifactKind, ArtifactStore, CaptureBound, Sensitivity};
         use grapt_store::write::AppendInput;
@@ -946,6 +1070,13 @@ mod tests {
             CompactionTrigger, ContextEpoch, ContextWindowId, EventId, EventVersion,
             NextRequestRef, RetainedHistory, RetentionPolicyVersion, StepNumber,
         };
+        let CommitSpec {
+            input,
+            seq,
+            epoch,
+            text,
+            is_fallback,
+        } = spec;
         let bound = CaptureBound::new(64 * 1024, 4096).ok_or("bound")?;
         let capture = |s: &str| -> Result<grapt_types::ArtifactRef, Box<dyn std::error::Error>> {
             Ok(artifacts
@@ -959,6 +1090,17 @@ mod tests {
                 .clone())
         };
         let cid = CompactionId::new(format!("cmp_chain3_{epoch}")).ok_or("cmp")?;
+        let (summary_plan, policy_name) = if is_fallback {
+            (
+                crate::continuation::retained::SummaryPlan::DeterministicFallback,
+                crate::continuation::retained::DETERMINISTIC_FALLBACK_RETENTION_POLICY,
+            )
+        } else {
+            (
+                crate::continuation::retained::SummaryPlan::Warm,
+                crate::continuation::retained::RETENTION_POLICY,
+            )
+        };
         let sel_ref = capture(
             &crate::continuation::retained::Selection {
                 session: session.clone(),
@@ -968,9 +1110,7 @@ mod tests {
                 source_head: seq,
                 admission: None,
                 server: None,
-                summary_plan: Some(
-                    crate::continuation::retained::SummaryPlan::DeterministicFallback,
-                ),
+                summary_plan: Some(summary_plan),
             }
             .encode()
             .to_string(),
@@ -983,10 +1123,7 @@ mod tests {
             target_window: ContextWindowId::new(format!("cwn_chain3_{epoch}")).ok_or("cwn")?,
             target_epoch: ContextEpoch::new(epoch),
             trigger: CompactionTrigger::PolicyThreshold,
-            retention_policy: RetentionPolicyVersion::new(
-                crate::continuation::retained::DETERMINISTIC_FALLBACK_RETENTION_POLICY,
-            )
-            .ok_or("policy")?,
+            retention_policy: RetentionPolicyVersion::new(policy_name).ok_or("policy")?,
             summary: CompactionSummary::ClientReadable { artifact: sum_ref },
             retained: RetainedHistory::DeterministicSelection {
                 descriptor: sel_ref.clone(),
@@ -1029,15 +1166,18 @@ mod tests {
         let long_obj = format!("Primary objective: {}", "A".repeat(400));
         let msg1: MessageId = "msg_ch3_1".parse()?;
         let seq1 = promote_test_msg(&mut inbox, &session, &msg1, &long_obj)?;
-        let original_summary = "Decision: preserve wire v2 ABI; Plan: finish parser migration.";
+        let original_summary = "Decision: preserve wire v2 ABI.\n\n### State\n- Parser v2 green.\n\n### Open items\n- Finish migration tests.";
         commit_text_compaction(
             &mut inbox,
             &artifacts,
             &session,
-            &msg1,
-            seq1,
-            1,
-            original_summary,
+            CommitSpec {
+                input: &msg1,
+                seq: seq1,
+                epoch: 1,
+                text: original_summary,
+                is_fallback: false,
+            },
         )?;
 
         let mut last_checkpoint = String::new();
@@ -1055,26 +1195,58 @@ mod tests {
                 MAX_CHECKPOINT_BYTES,
             )?;
             assert!(ckpt.contains(original_summary), "round {round}: {ckpt}");
+            assert!(ckpt.contains("### State"), "round {round}: {ckpt}");
+            assert!(ckpt.contains("### Open items"), "round {round}: {ckpt}");
             assert_eq!(
                 ckpt.matches(FALLBACK_HEADING).count(),
                 1,
                 "nested header on round {round}"
             );
-            commit_text_compaction(&mut inbox, &artifacts, &session, &msg, seq, round, &ckpt)?;
+            commit_text_compaction(
+                &mut inbox,
+                &artifacts,
+                &session,
+                CommitSpec {
+                    input: &msg,
+                    seq,
+                    epoch: round,
+                    text: &ckpt,
+                    is_fallback: true,
+                },
+            )?;
             last_checkpoint = ckpt;
         }
         assert!(last_checkpoint.contains("### Prior Summary"));
         assert!(last_checkpoint.contains(original_summary));
+        assert!(last_checkpoint.contains("### State"));
+        assert!(last_checkpoint.contains("### Open items"));
         assert_eq!(
-            unwrap_prior_summary(&format!("{FALLBACK_HEADING}\nno prior\n")),
+            unwrap_prior_summary(&format!("{FALLBACK_HEADING}\nno prior\n"), true),
             None
+        );
+        // Model-written summary with subheadings stops only at generated checkpoint delimiters.
+        let synthetic_fallback = format!(
+            "{FALLBACK_HEADING}\nintro\n\n### Prior Summary\n{original_summary}\n\n### Active Files & Edits\n- src/lib.rs (edited)\n"
+        );
+        assert_eq!(
+            unwrap_prior_summary(&synthetic_fallback, true).as_deref(),
+            Some(original_summary)
+        );
+        // Non-fallback provenance is never stripped even if text starts with FALLBACK_HEADING.
+        let model_literal = format!("{FALLBACK_HEADING}\nuser discussed this heading");
+        assert_eq!(
+            unwrap_prior_summary(&model_literal, false).as_deref(),
+            Some(model_literal.as_str())
         );
         let opaque_min = build_minimal_checkpoint(
             EventSeq::new(10),
             Some("obj"),
-            2,
-            1,
-            0,
+            MinimalCounts {
+                settled: 2,
+                artifacts: 1,
+                failures: 0,
+                omitted_calls: false,
+            },
             Some(&PriorSummary::ProviderOpaque),
             MAX_MINIMAL_CHECKPOINT_BYTES,
         );

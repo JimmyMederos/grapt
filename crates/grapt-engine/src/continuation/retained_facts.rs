@@ -30,6 +30,13 @@ const MAX_LEDGER_CALLS: usize = 32;
 const MAX_ARGUMENT_PREVIEW: usize = 256;
 const EXIT_CODE_PROBE_BYTES: u64 = 512;
 const MAX_EXIT_CODE_CHUNK_BYTES: u64 = 256 * 1024;
+const HOOK_ANNOTATION_SEPARATOR: &str = "\n\n[Lifecycle hook annotations]\n";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ShellStatus {
+    Exited(i64),
+    Signaled,
+}
 
 mod labels {
     pub const FACTS_LABEL: &str = "[Harness-retained facts from durable history before the continuation summary. These are exact records, not model-written. Earlier user inputs are quoted verbatim, oldest first; the current user input remains authoritative.]\n";
@@ -238,10 +245,14 @@ pub fn collect_tool_receipts(
         };
         let arguments_preview = sanitize_receipt_preview(&arguments);
         let artifact_ref = terminal_artifact_ref(fact.outcome());
-        let exit_code = artifact_ref
+        let shell_status = artifact_ref
             .filter(|_| is_shell_tool(&tool))
-            .and_then(|reference| probe_exit_code(artifacts, reference));
-        let outcome_text = receipt_outcome(fact.outcome(), exit_code);
+            .and_then(|reference| probe_shell_status(artifacts, reference));
+        let exit_code = match shell_status {
+            Some(ShellStatus::Exited(code)) => Some(code),
+            Some(ShellStatus::Signaled) | None => None,
+        };
+        let outcome_text = receipt_outcome(fact.outcome(), shell_status);
         let effect_unknown = matches!(
             fact.outcome(),
             ToolTerminalOutcome::Failed {
@@ -250,7 +261,11 @@ pub fn collect_tool_receipts(
             }
         );
         let is_failure = !matches!(fact.outcome(), ToolTerminalOutcome::Completed { .. })
-            || exit_code.is_some_and(|code| code != 0);
+            || match shell_status {
+                Some(ShellStatus::Exited(code)) => code != 0,
+                Some(ShellStatus::Signaled) => true,
+                None => false,
+            };
         receipts.push(SettledToolReceipt {
             call_id,
             artifact_id: artifact_ref.map(|reference| reference.id().clone()),
@@ -380,10 +395,14 @@ fn terminal_artifact_ref(outcome: &ToolTerminalOutcome) -> Option<&ArtifactRef> 
     }
 }
 
-/// Bounded chunk-aligned O(1) probe of a shell output artifact's tail (and
-/// chunk 0 for small JSON envelopes) to surface exit status in decayed
-/// receipts without violating artifact chunk-alignment or budget contracts.
-fn probe_exit_code(artifacts: &FilesystemArtifactStore, reference: &ArtifactRef) -> Option<i64> {
+/// Bounded chunk-aligned O(1) probe of a shell output artifact's closing status
+/// footer (and chunk 0 for JSON terminal envelopes) to surface exit or signal
+/// status in decayed receipts without violating artifact chunk-alignment or
+/// budget contracts.
+fn probe_shell_status(
+    artifacts: &FilesystemArtifactStore,
+    reference: &ArtifactRef,
+) -> Option<ShellStatus> {
     let len = reference.length();
     if len == 0 {
         return None;
@@ -417,19 +436,19 @@ fn probe_exit_code(artifacts: &FilesystemArtifactStore, reference: &ArtifactRef)
         tail_utf8_slice(tail_bytes, probe_len)
     };
     let tail_text = String::from_utf8_lossy(tail_window);
-    if let Some(code) = parse_exit_code_footer(&tail_text) {
-        return Some(code);
+    if let Some(status) = parse_shell_status_footer(&tail_text) {
+        return Some(status);
     }
     if last_offset == 0 {
         let head_end = tail_bytes.len().min(probe_len);
         let head_text = String::from_utf8_lossy(&tail_bytes[..head_end]);
-        return parse_exit_code_json_head(&head_text);
+        return parse_exit_code_json_head(&head_text).map(ShellStatus::Exited);
     }
     let head_page = artifacts.fetch(reference, 0, budget).ok()?;
     let head_bytes = head_page.bytes();
     let head_end = head_bytes.len().min(probe_len);
     let head_text = String::from_utf8_lossy(&head_bytes[..head_end]);
-    parse_exit_code_json_head(&head_text)
+    parse_exit_code_json_head(&head_text).map(ShellStatus::Exited)
 }
 
 fn tail_utf8_slice(bytes: &[u8], max_bytes: usize) -> &[u8] {
@@ -440,19 +459,34 @@ fn tail_utf8_slice(bytes: &[u8], max_bytes: usize) -> &[u8] {
     &bytes[start..]
 }
 
-fn parse_exit_code_footer(text: &str) -> Option<i64> {
-    for line in text.lines().rev() {
-        let trimmed = line.trim();
-        if let Some(rest) = trimmed.strip_prefix("Command exited with code ") {
-            if let Some(code) = rest.strip_suffix('.').and_then(|s| s.parse::<i64>().ok()) {
-                return Some(code);
-            }
-        }
-        if let Some(rest) = trimmed.strip_prefix("Exit code: ") {
-            if let Ok(code) = rest.trim().parse::<i64>() {
-                return Some(code);
-            }
-        }
+/// Inspect ONLY the authoritative closing status footer (after stripping any
+/// trailing `[Lifecycle hook annotations]` block) so earlier stdout lines
+/// printing e.g. `Exit code: 0` cannot mask signal termination or nonzero exit.
+fn parse_shell_status_footer(text: &str) -> Option<ShellStatus> {
+    let body = match text.rsplit_once(HOOK_ANNOTATION_SEPARATOR) {
+        Some((before, _)) => before,
+        None => text,
+    };
+    let last_line = body
+        .lines()
+        .rev()
+        .map(str::trim)
+        .find(|line| !line.is_empty())?;
+    if let Some(rest) = last_line.strip_prefix("Command exited with code ") {
+        return rest
+            .strip_suffix('.')
+            .and_then(|s| s.parse::<i64>().ok())
+            .map(ShellStatus::Exited);
+    }
+    if last_line.starts_with("Command terminated by signal")
+        || last_line.starts_with("Command killed by signal")
+        || last_line.starts_with("terminated by signal")
+        || last_line.starts_with("killed by signal")
+    {
+        return Some(ShellStatus::Signaled);
+    }
+    if let Some(rest) = last_line.strip_prefix("Exit code: ") {
+        return rest.trim().parse::<i64>().ok().map(ShellStatus::Exited);
     }
     None
 }
@@ -493,13 +527,17 @@ fn outcome(outcome: &ToolTerminalOutcome) -> String {
     }
 }
 
-fn receipt_outcome(outcome: &ToolTerminalOutcome, exit_code: Option<i64>) -> String {
+fn receipt_outcome(outcome: &ToolTerminalOutcome, status: Option<ShellStatus>) -> String {
     match outcome {
         ToolTerminalOutcome::Completed {
             output: Some(output),
-        } => match exit_code {
-            Some(code) => format!(
+        } => match status {
+            Some(ShellStatus::Exited(code)) => format!(
                 "completed (exit {code}), {} output bytes",
+                output.reference().length()
+            ),
+            Some(ShellStatus::Signaled) => format!(
+                "completed (terminated by signal), {} output bytes",
                 output.reference().length()
             ),
             None => format!("completed, {} output bytes", output.reference().length()),
@@ -510,13 +548,16 @@ fn receipt_outcome(outcome: &ToolTerminalOutcome, exit_code: Option<i64>) -> Str
             ..
         } => "effect state unknown; verify before repeating it".to_owned(),
         ToolTerminalOutcome::Failed { reason, detail } => {
-            let status = match exit_code {
-                Some(code) => format!("failed ({reason:?}, exit {code})"),
+            let label = match status {
+                Some(ShellStatus::Exited(code)) => format!("failed ({reason:?}, exit {code})"),
+                Some(ShellStatus::Signaled) => {
+                    format!("failed ({reason:?}, terminated by signal)")
+                }
                 None => format!("failed ({reason:?})"),
             };
             match detail {
-                Some(detail) => format!("{status}, {} detail bytes", detail.reference().length()),
-                None => status,
+                Some(detail) => format!("{label}, {} detail bytes", detail.reference().length()),
+                None => label,
             }
         }
         ToolTerminalOutcome::Cancelled { by } => format!("cancelled ({by:?})"),
@@ -691,8 +732,8 @@ mod tests {
         assert!(plain.contains("[call=call_edit_2] edit"));
         assert!(!plain.contains("artifact="));
         assert_eq!(
-            parse_exit_code_footer("ok\nCommand exited with code 0.\n"),
-            Some(0)
+            parse_shell_status_footer("ok\nCommand exited with code 0.\n"),
+            Some(ShellStatus::Exited(0))
         );
         assert_eq!(
             parse_exit_code_json_head(r#"{"status":"exited","exit_code":101,"output":"fail"}"#),
@@ -702,8 +743,33 @@ mod tests {
             parse_exit_code_json_head("plain text \"exit_code\": 99"),
             None
         );
-        assert_eq!(parse_exit_code_footer("Exit code: 2\n"), Some(2));
-        assert_eq!(parse_exit_code_footer("no exit status"), None);
+        assert_eq!(
+            parse_shell_status_footer("Exit code: 2\n"),
+            Some(ShellStatus::Exited(2))
+        );
+        assert_eq!(parse_shell_status_footer("no exit status"), None);
+        // Earlier stdout lines printing `Exit code: 0` MUST NOT mask signal
+        // termination, a real nonzero footer, or subsequent non-footer output.
+        assert_eq!(
+            parse_shell_status_footer("Exit code: 0\nCommand terminated by signal (signal: 9).\n"),
+            Some(ShellStatus::Signaled)
+        );
+        assert_eq!(
+            parse_shell_status_footer(
+                "Exit code: 0\nCommand terminated by signal (signal: 15).\n\n[Lifecycle hook annotations]\n[\"hook note\"]\n"
+            ),
+            Some(ShellStatus::Signaled)
+        );
+        assert_eq!(
+            parse_shell_status_footer(
+                "Exit code: 0\nCommand exited with code 1.\n\n[Lifecycle hook annotations]\n[\"hook note\"]\n"
+            ),
+            Some(ShellStatus::Exited(1))
+        );
+        assert_eq!(
+            parse_shell_status_footer("Exit code: 0\nmore stdout lines after it\n"),
+            None
+        );
         Ok(())
     }
 
@@ -780,8 +846,8 @@ mod tests {
         // 2 KiB output ending with shell footer.
         let small = format!("{}\nCommand exited with code 0.\n", "x".repeat(2048));
         assert_eq!(
-            probe_exit_code(&store, &capture(small.as_bytes())?),
-            Some(0)
+            probe_shell_status(&store, &capture(small.as_bytes())?),
+            Some(ShellStatus::Exited(0))
         );
 
         // 70 KiB multi-chunk output with a 4-byte UTF-8 char straddling the 64 KiB seam.
@@ -790,7 +856,10 @@ mod tests {
         seam.extend_from_slice(&vec![b'b'; 5_000]);
         seam.extend_from_slice(b"\nCommand exited with code 42.\n");
         assert!(seam.len() > 70_000);
-        assert_eq!(probe_exit_code(&store, &capture(&seam)?), Some(42));
+        assert_eq!(
+            probe_shell_status(&store, &capture(&seam)?),
+            Some(ShellStatus::Exited(42))
+        );
 
         // 70 KiB JSON envelope: chunk 0 carries {"exit_code": 7, ...}.
         let json_blob = format!(
@@ -798,14 +867,14 @@ mod tests {
             "z".repeat(70_000)
         );
         assert_eq!(
-            probe_exit_code(&store, &capture(json_blob.as_bytes())?),
-            Some(7)
+            probe_shell_status(&store, &capture(json_blob.as_bytes())?),
+            Some(ShellStatus::Exited(7))
         );
 
         // 70 KiB non-JSON text containing `"exit_code":` does NOT false-positive.
         let plain_blob = format!("log line \"exit_code\": 99\n{}", "w".repeat(70_000));
         assert_eq!(
-            probe_exit_code(&store, &capture(plain_blob.as_bytes())?),
+            probe_shell_status(&store, &capture(plain_blob.as_bytes())?),
             None
         );
 
@@ -813,7 +882,17 @@ mod tests {
         let mut split_footer = vec![b's'; 65_520];
         split_footer.extend_from_slice(b"\nCommand exited with code 17.\n");
         assert!(split_footer.len() > 65_536 && split_footer.len() < 65_536 + 32);
-        assert_eq!(probe_exit_code(&store, &capture(&split_footer)?), Some(17));
+        assert_eq!(
+            probe_shell_status(&store, &capture(&split_footer)?),
+            Some(ShellStatus::Exited(17))
+        );
+
+        // Stdout containing `Exit code: 0` followed by signal termination + hook annotations.
+        let signaled = b"Exit code: 0\nCommand terminated by signal (signal: 9).\n\n[Lifecycle hook annotations]\n[\"post-tool\"]\n";
+        assert_eq!(
+            probe_shell_status(&store, &capture(signaled)?),
+            Some(ShellStatus::Signaled)
+        );
         Ok(())
     }
 
