@@ -25,7 +25,7 @@ pub(super) mod stored;
 pub struct MessageHistory {
     order: Vec<MessageId>,
     messages: HashMap<MessageId, Opened>,
-    items: HashMap<MessageId, Vec<CapturedContentItem>>,
+    content: HashMap<MessageId, CollectedContent>,
     terminals: HashMap<u32, StepTerminal>,
     terminal_positions: HashMap<u32, CommittedPosition>,
     completion_observations:
@@ -52,9 +52,18 @@ pub struct MessageHistory {
     // A pre-visibility retry can open a block under the existing Step message.
     message_attempts: HashMap<MessageId, Vec<PhysicalAttemptId>>,
     attempt_messages: HashMap<PhysicalAttemptId, MessageId>,
+    // Size of the union of attempt_messages and usage keys. Neither map removes entries.
+    attempt_count: usize,
+    max_usage_observations: usize,
     /// The message that carries each model-visible tool call, so a tool
     /// terminal can bind a retry that produced only tool calls.
     call_messages: HashMap<ToolCallId, MessageId>,
+}
+
+#[derive(Debug)]
+struct CollectedContent {
+    items: Vec<CapturedContentItem>,
+    highest: ContentOrdinal,
 }
 
 #[derive(Debug, Clone)]
@@ -156,11 +165,10 @@ impl MessageHistory {
         attempt: &PhysicalAttemptId,
         seq: u64,
     ) -> Result<(), HistoryError> {
-        if self
-            .attempt_messages
-            .get(attempt)
-            .is_some_and(|prior| prior != message)
-        {
+        if let Some(prior) = self.attempt_messages.get(attempt) {
+            if prior == message {
+                return Ok(());
+            }
             return Err(HistoryError::Contradiction {
                 kind: "session.content-block.opened",
                 seq,
@@ -169,9 +177,12 @@ impl MessageHistory {
         }
         self.attempt_messages
             .insert(attempt.clone(), message.clone());
-        let attempts = self.message_attempts.entry(message.clone()).or_default();
-        if !attempts.contains(attempt) {
-            attempts.push(attempt.clone());
+        self.message_attempts
+            .entry(message.clone())
+            .or_default()
+            .push(attempt.clone());
+        if !self.usage.contains_key(attempt) {
+            self.attempt_count += 1;
         }
         Ok(())
     }
@@ -230,14 +241,27 @@ impl MessageHistory {
             self.call_messages.insert(call.clone(), message.clone());
         }
         let ordinal = fact.item().ordinal();
-        let items = self.items.entry(message.clone()).or_default();
-        if items.iter().any(|held| held.item.ordinal() == ordinal) {
+        let content = self
+            .content
+            .entry(message)
+            .or_insert_with(|| CollectedContent {
+                items: Vec::new(),
+                highest: ordinal,
+            });
+        // An out-of-order item can fill a gap or repeat any earlier ordinal.
+        if ordinal <= content.highest
+            && content
+                .items
+                .iter()
+                .any(|held| held.item.ordinal() == ordinal)
+        {
             return Err(HistoryError::DuplicateOrdinal {
-                message: message.as_str().to_owned(),
+                message: fact.message().as_str().to_owned(),
                 ordinal: ordinal.value(),
             });
         }
-        items.push(CapturedContentItem {
+        content.highest = content.highest.max(ordinal);
+        content.items.push(CapturedContentItem {
             item: fact.item().clone(),
             disposition: fact.disposition(),
             committed,
@@ -276,7 +300,12 @@ impl MessageHistory {
                 RecordedAttemptUsage::V2(fact.usage().clone()),
             )
         };
-        self.usage.entry(attempt.clone()).or_default().push(usage);
+        let observations = self.usage.entry(attempt.clone()).or_default();
+        observations.push(usage);
+        if observations.len() == 1 && !self.attempt_messages.contains_key(&attempt) {
+            self.attempt_count += 1;
+        }
+        self.max_usage_observations = self.max_usage_observations.max(observations.len());
         if let Some(committed) = committed {
             self.usage_positions
                 .entry(attempt)
@@ -428,7 +457,11 @@ impl MessageHistory {
     }
 
     pub(super) fn attempt_count(&self) -> usize {
-        self.attempt_messages.len() + self.usage_without_message().count()
+        self.attempt_count
+    }
+
+    pub(super) fn max_usage_observations(&self) -> usize {
+        self.max_usage_observations
     }
 
     fn usage_without_message(&self) -> impl Iterator<Item = &PhysicalAttemptId> {
@@ -506,10 +539,11 @@ impl MessageHistory {
                 // together in `open`. Represented rather than unwrapped.
                 None => continue,
             };
-            let content = match self.items.get(message) {
+            let collected = self.content.get(message);
+            let content = match collected {
                 None => None,
-                Some(items) => {
-                    let mut items = items.clone();
+                Some(content) => {
+                    let mut items = content.items.clone();
                     items.sort_by_key(|held| held.item.ordinal().value());
                     Some(
                         MessageContent::new(items).ok_or_else(|| HistoryError::SparseContent {
@@ -518,7 +552,7 @@ impl MessageHistory {
                     )
                 }
             };
-            let updated = self.message_updated(opened, message);
+            let (updated, updated_ms) = self.message_updated(opened, message, collected);
             let usage_attempt = self
                 .message_usage_attempt(message)
                 .unwrap_or(&opened.attempt);
@@ -538,59 +572,39 @@ impl MessageHistory {
                     .copied(),
                 usage_attempt: usage_attempt.clone(),
                 usage: self.usage.get(usage_attempt).cloned().unwrap_or_default(),
-                updated_ms: self.message_updated_ms(opened, message),
+                updated_ms,
                 updated,
             });
         }
         Ok(out)
     }
 
-    fn message_updated(&self, opened: &Opened, message: &MessageId) -> Option<CommittedPosition> {
-        let opening = opened.committed.iter();
-        let content = self
-            .items
-            .get(message)
+    fn message_updated(
+        &self,
+        opened: &Opened,
+        message: &MessageId,
+        collected: Option<&CollectedContent>,
+    ) -> (Option<CommittedPosition>, Option<i64>) {
+        let content = collected
             .into_iter()
-            .flatten()
+            .flat_map(|content| &content.items)
             .filter_map(|held| held.committed.as_ref());
-        let usage = self.message_usage_positions(message);
-        let terminal = self
-            .terminal_positions
-            .get(&opened.step.value())
-            .into_iter();
-        opening
+        let positions = opened
+            .committed
+            .iter()
             .chain(content)
-            .chain(usage)
-            .chain(terminal)
-            .max_by_key(|committed| committed.seq)
-            .cloned()
-    }
-
-    fn message_updated_ms(&self, opened: &Opened, message: &MessageId) -> Option<i64> {
-        let opening = opened.committed.as_ref().map(|held| held.created_ms);
-        let content = self
-            .items
-            .get(message)
-            .into_iter()
-            .flatten()
-            .filter_map(|held| {
-                held.committed
-                    .as_ref()
-                    .map(|committed| committed.created_ms)
-            });
-        let usage = self
-            .message_usage_positions(message)
-            .map(|committed| committed.created_ms);
-        let terminal = self
-            .terminal_positions
-            .get(&opened.step.value())
-            .map(|committed| committed.created_ms);
-        opening
-            .into_iter()
-            .chain(content)
-            .chain(usage)
-            .chain(terminal)
-            .max()
+            .chain(self.message_usage_positions(message))
+            .chain(self.terminal_positions.get(&opened.step.value()));
+        // Commit timestamps need not advance with sequence numbers.
+        let mut latest: Option<&CommittedPosition> = None;
+        let mut updated_ms = None;
+        for position in positions {
+            if latest.is_none_or(|prior| position.seq >= prior.seq) {
+                latest = Some(position);
+            }
+            updated_ms = updated_ms.max(Some(position.created_ms));
+        }
+        (latest.cloned(), updated_ms)
     }
 
     /// The first ordinal a new content item for this message may claim.
@@ -599,13 +613,9 @@ impl MessageHistory {
     /// DURABLE rather than from a counter the owner keeps, so a restarted
     /// owner resumes at the true position instead of overwriting ordinal zero.
     pub fn next_ordinal(&self, message: &MessageId) -> ContentOrdinal {
-        let highest = self
-            .items
-            .get(message)
-            .and_then(|items| items.iter().map(|held| held.item.ordinal().value()).max());
-        match highest {
+        match self.content.get(message) {
             None => ContentOrdinal::FIRST,
-            Some(value) => ContentOrdinal::new(value.saturating_add(1)),
+            Some(content) => ContentOrdinal::new(content.highest.value().saturating_add(1)),
         }
     }
 }

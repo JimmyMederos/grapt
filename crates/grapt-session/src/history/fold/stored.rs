@@ -1,6 +1,6 @@
 //! Assemble selected durable rows, retaining named omissions.
 use super::MessageHistory;
-use crate::history::kinds::{classify_row, is_request_cache_kind, owned_kind};
+use crate::history::kinds::{classify_row, is_request_cache_kind, transcript_kind, TranscriptKind};
 use crate::history::model::{CommittedPosition, HistoryError, HistoryRow};
 use crate::history::omission::{HistoryOmission, HistoryOmissionClass};
 use crate::history::read_contract::{HistoryReadError, MAX_HISTORY_DATA_BYTES};
@@ -33,7 +33,8 @@ pub(in crate::history) fn assemble_history(
         // at a coordinate it cannot locate leaves the binding absent, as an
         // undecodable terminal already does, and another cluster's row is
         // not this fold's business.
-        let owned = owned_kind(versioned);
+        let kind = transcript_kind(versioned);
+        let owned = kind == TranscriptKind::Owned;
         let omitted_at = match u64::try_from(*seq) {
             Ok(seq) => seq,
             Err(_) if !owned => continue,
@@ -78,6 +79,11 @@ pub(in crate::history) fn assemble_history(
                     limit,
                 });
             }
+        }
+        // Unrelated data still consumes the window budget, but the transcript
+        // never needs its JSON. Accounting has its own event identity checks.
+        if kind == TranscriptKind::Unrelated {
+            continue;
         }
         let row = match classify_row(versioned, *seq, data) {
             Ok(Some(row)) => row,

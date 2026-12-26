@@ -63,3 +63,24 @@ fn fork_accounting_refuses_missing_boundaries_but_accepts_empty_prefix() -> Test
     assert_eq!(conn.read("ses_empty")?.attempts.len(), 1);
     conn.finish()
 }
+
+#[test]
+fn frozen_parent_usage_is_bounded_at_the_fork_coordinate() -> TestResult {
+    let conn = Fixture::new("fork-observations")?;
+    schema(&conn)?;
+    for seq in 0..65 {
+        usage(&conn, "ses_parent", seq, "pat_parent", 1)?;
+    }
+    fork(&conn, "ses_at_limit", "ses_parent", 63)?;
+    fork(&conn, "ses_over", "ses_parent", 64)?;
+    assert!(conn.read("ses_at_limit")?.attempts.is_empty());
+    let refusal = conn
+        .read("ses_over")
+        .err()
+        .ok_or("accepted 65 observations")?;
+    assert_eq!(
+        refusal.to_string(),
+        "inherited attempt exceeds 64 usage observations"
+    );
+    conn.finish()
+}

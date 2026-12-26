@@ -44,7 +44,8 @@ fn usage(seq: u64, at: &str, input: u64) -> Row {
 }
 
 #[test]
-fn cq_a_tool_only_retry_carries_its_usage_to_the_step_message() {
+fn cq_a_tool_only_retry_carries_its_usage_to_the_step_message(
+) -> Result<(), Box<dyn std::error::Error>> {
     let rows = [
         // The refused attempt opened the message and reported nothing.
         opened(1, "msg_retry", "pat_refused", 1),
@@ -68,6 +69,25 @@ fn cq_a_tool_only_retry_carries_its_usage_to_the_step_message() {
     assert_eq!(first[0].usage.len(), 1);
     // A restart folds the same rows to the same projection.
     assert_eq!(messages(&folded(&rows)), first);
+
+    // The stored transcript must also read the terminal, even though it is
+    // unowned and the retry already contributed usage before it was bound.
+    let conn = stored(&[]);
+    for row in rows {
+        conn.execute(
+            "INSERT INTO event VALUES (?1, 'session', 'ses_df0a', ?2, 0, ?3, ?4)",
+            rusqlite::params![
+                format!("evt_{}", row.seq),
+                i64::try_from(row.seq)?,
+                format!("{}.{}", row.kind_name, row.kind_version),
+                row.data.to_string()
+            ],
+        )?;
+    }
+    let history = SessionHistoryStore::new(&conn).fold(&session())?;
+    assert_eq!(history.attempt_count(), 3);
+    assert_eq!(history.messages()?[0].usage, first[0].usage);
+    Ok(())
 }
 
 #[test]

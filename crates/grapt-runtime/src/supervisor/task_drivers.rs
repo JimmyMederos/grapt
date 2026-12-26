@@ -66,7 +66,7 @@ pub(super) async fn pump_reader<R: ProviderReader>(
             shared: &shared,
         };
         let fragment = match read_next(&mut reader, &mut delivery).await {
-            Ok(ReadStep::Fragment(fragment)) => *fragment,
+            Ok(fragment) => fragment,
             Err(Stopped) => return,
         };
         let Some(mut fragment) = fragment else {
@@ -105,12 +105,6 @@ struct Delivery<'a> {
     shared: &'a SharedDiagnostics,
 }
 
-/// What one read produced. A read is retained until it completes, so there is
-/// no "try again" outcome: only a fragment or a stop.
-enum ReadStep {
-    Fragment(Box<Option<AttemptFragment>>),
-}
-
 /// Read the next fragment, or flush the coalesced one first when output is
 /// pending. Cancellation outranks provider I/O at every wait.
 ///
@@ -125,7 +119,7 @@ enum ReadStep {
 async fn read_next<R: ProviderReader>(
     reader: &mut R,
     delivery: &mut Delivery<'_>,
-) -> Result<ReadStep, Stopped> {
+) -> Result<Option<AttemptFragment>, Stopped> {
     let mut next = std::pin::pin!(reader.next());
     // Coalesce a ready burst, but never wait for provider I/O while holding
     // visible output. Keep the SAME next future alive across this flush;
@@ -136,7 +130,7 @@ async fn read_next<R: ProviderReader>(
         Poll::Pending
     };
     match immediate {
-        Poll::Ready(fragment) => return Ok(ReadStep::Fragment(Box::new(fragment))),
+        Poll::Ready(fragment) => return Ok(fragment),
         Poll::Pending => {}
     }
     if let Some(held) = delivery.pending.take() {
@@ -176,7 +170,7 @@ async fn read_next<R: ProviderReader>(
                     }
                 }
             }
-            fragment = &mut next => return Ok(ReadStep::Fragment(Box::new(fragment))),
+            fragment = &mut next => return Ok(fragment),
         }
     }
 }

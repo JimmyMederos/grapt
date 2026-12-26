@@ -35,19 +35,23 @@ pub(super) struct ClassifiedRow<'a> {
     pub(super) value: Value,
 }
 
-/// Whether a stored `type` belongs to a kind this fold owns, at any version or
-/// even with an unparsable one.
-///
-/// This is the ownership question alone, splitting the same way
-/// [`classify_row`] does, so a caller that must decide "can this row become a
-/// named gap" cannot drift from the fold's own answer. It is not the question
-/// "does this fold read the row": binding evidence is read without being owned.
-pub(super) fn owned_kind(versioned: &str) -> bool {
-    match versioned.rsplit_once('.') {
-        Some((name, version)) => {
-            owns_kind(name) || (version.parse::<u32>().is_err() && owns_kind(versioned))
-        }
-        None => owns_kind(versioned),
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum TranscriptKind {
+    Owned,
+    BindingEvidence,
+    Unrelated,
+}
+
+/// Match ownership exactly as in [`classify_row`], including an owned name
+/// with a missing or malformed version. Only owned rows can become gaps.
+pub(super) fn transcript_kind(versioned: &str) -> TranscriptKind {
+    let (name, version) = versioned.rsplit_once('.').unwrap_or((versioned, ""));
+    if owns_kind(name) || (owns_kind(versioned) && version.parse::<u32>().is_err()) {
+        TranscriptKind::Owned
+    } else if BINDING_EVIDENCE_KINDS.contains(&name) {
+        TranscriptKind::BindingEvidence
+    } else {
+        TranscriptKind::Unrelated
     }
 }
 

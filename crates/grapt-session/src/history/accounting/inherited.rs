@@ -73,7 +73,7 @@ pub(super) fn read(
             data: &row.value,
         })?;
         check_attempt_bound(&parent, 0)?;
-        if parent.usage_attempts().any(|(_, values)| values.len() > 64) {
+        if parent.max_usage_observations() > 64 {
             return Err(AccountingError::Bound(
                 "inherited attempt exceeds 64 usage observations",
             ));
