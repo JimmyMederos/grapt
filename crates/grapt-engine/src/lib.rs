@@ -69,6 +69,7 @@ pub mod response_order;
 pub mod tool_lens;
 pub mod usage_accounting;
 pub mod wake_custody;
+pub mod working_state;
 
 use grapt_types::{ArtifactId, EventSeq, MessageId, ToolCallId};
 

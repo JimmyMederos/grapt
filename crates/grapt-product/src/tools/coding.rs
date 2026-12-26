@@ -66,6 +66,7 @@ tool_arguments! {
         optional start_column: BoundedU64<1, 1_048_577>,
         optional line_count: BoundedU64<1, 2000>,
         optional structured: bool,
+        flat_nullable force: bool,
     }
 }
 #[derive(Debug, Deserialize, PartialEq, Eq)]

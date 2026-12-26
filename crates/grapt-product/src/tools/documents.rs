@@ -409,6 +409,7 @@ pub(super) fn prepare_edit(
         "operation": args.operation_name(),
         "beforeBytes": before.len(),
         "afterBytes": after.len(),
+        "sha256": coding::patch::sha256(&after),
         "cells": notebook.read_cells().len(),
     })
     .to_string()

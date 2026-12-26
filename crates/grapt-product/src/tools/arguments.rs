@@ -109,12 +109,22 @@ where
     T::deserialize(deserializer).map(Some)
 }
 
+pub(super) fn flat_nullable_schema(mut schema: serde_json::Value) -> serde_json::Value {
+    if let Some(object) = schema.as_object_mut() {
+        if let Some(kind) = object.get("type").and_then(serde_json::Value::as_str) {
+            object.insert("type".to_owned(), serde_json::json!([kind, "null"]));
+        }
+    }
+    schema
+}
+
 macro_rules! tool_arguments {
     (
         $visibility:vis struct $name:ident => $tool_name:ident {
             $(required $required_field:ident: $required_type:ty,)*
             $(optional $optional_field:ident: $optional_type:ty,)*
             $(nullable $nullable_field:ident: $nullable_type:ty,)*
+            $(flat_nullable $flat_nullable_field:ident: $flat_nullable_type:ty,)*
         }
     ) => {
         #[derive(Debug, Deserialize, PartialEq, Eq)]
@@ -128,6 +138,10 @@ macro_rules! tool_arguments {
             $(
                 #[serde(default)]
                 $visibility $nullable_field: Option<$nullable_type>,
+            )*
+            $(
+                #[serde(default)]
+                $visibility $flat_nullable_field: Option<$flat_nullable_type>,
             )*
         }
 
@@ -155,6 +169,14 @@ macro_rules! tool_arguments {
                             <$nullable_type as ProviderFieldSchema>::provider_schema(),
                             {"type": "null"}
                         ]}),
+                    );
+                )*
+                $(
+                    properties.insert(
+                        stringify!($flat_nullable_field).to_owned(),
+                        $crate::tools::arguments::flat_nullable_schema(
+                            <$flat_nullable_type as ProviderFieldSchema>::provider_schema(),
+                        ),
                     );
                 )*
                 serde_json::json!({

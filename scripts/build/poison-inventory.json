@@ -2406,7 +2406,7 @@
   },
   {
    "file": "crates/grapt-product/src/execution/chain.rs",
-   "line": 163,
+   "line": 167,
    "function": "admit",
    "guard": "providers.first_target",
    "kind": "std-lock",

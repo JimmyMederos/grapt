@@ -191,9 +191,12 @@ pub(in crate::tools) fn prepare_write(
                     when: "after authorization",
                 });
             }
-            let output = patch::encode_output(
-                &serde_json::json!({"path":args.path.as_str(),"bytes":args.content.len(),"created":true}),
-            )?;
+            let output = patch::encode_output(&serde_json::json!({
+                "path": args.path.as_str(),
+                "bytes": args.content.len(),
+                "sha256": patch::sha256(args.content.as_bytes()),
+                "created": true,
+            }))?;
             (
                 path,
                 Check::Create {
@@ -211,10 +214,15 @@ pub(in crate::tools) fn prepare_write(
                     "filePath":args.path.as_str(),"patch":"","additions":null,"deletions":null,
                     "countsAvailable":false,"patchOmitted":true,"omittedReason":"binary content replaced; no diff"}),
             };
-            let output = patch::encode_output(
-                &serde_json::json!({"path":args.path.as_str(),"bytes":args.content.len(),
-                "created":false,"overwritten":true,"beforeBytes":old.len(),"files":[file]}),
-            )?;
+            let output = patch::encode_output(&serde_json::json!({
+                "path": args.path.as_str(),
+                "bytes": args.content.len(),
+                "sha256": patch::sha256(args.content.as_bytes()),
+                "created": false,
+                "overwritten": true,
+                "beforeBytes": old.len(),
+                "files": [file],
+            }))?;
             (
                 path.clone(),
                 Check::Overwrite {
