@@ -167,6 +167,24 @@ fn drop_unaccepted(request: &mut crate::ProviderRequest, accepts: &Accepts) -> V
         position += 1;
         keep
     });
+    if !removed.is_empty() {
+        if let crate::ProviderRequest::AnthropicMessages(anthropic)
+        | crate::ProviderRequest::VertexAnthropic(anthropic) = request
+        {
+            if let crate::AnthropicPromptCache::StablePrefixWithAnchor {
+                conversation,
+                prefix_items,
+            } = anthropic.prompt_cache
+            {
+                if removed.partition_point(|pos| *pos < prefix_items) > 0 {
+                    // Removing items inside `[0..prefix_items)` mutates the
+                    // preserved prefix and invalidates its anchor boundary.
+                    anthropic.prompt_cache =
+                        crate::AnthropicPromptCache::StablePrefix { conversation };
+                }
+            }
+        }
+    }
     removed
 }
 

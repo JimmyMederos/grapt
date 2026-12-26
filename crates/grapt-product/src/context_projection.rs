@@ -1,6 +1,8 @@
 //! A bounded request view that preserves governing context and live tool pairs.
 use crate::continuation::admission::{input, input_mut};
+use grapt_engine::continuation::tool_outputs::failure_line;
 use grapt_provider::{CodexInputItem, InputMessage, MessageRole, ProviderRequest};
+use grapt_types::ToolFailureReason;
 use std::collections::BTreeSet;
 
 mod last_resorts;
@@ -44,6 +46,12 @@ pub(crate) struct Provenance {
     /// facts digest, recovery reference, summary) that ordinary exchange
     /// dropping must never delete.
     pub(crate) generated_prefix: BTreeSet<usize>,
+    /// Exact projected index of the committed labelled summary, known by
+    /// durable origin rather than scanning until the first assistant response.
+    pub(crate) summary: Option<usize>,
+    /// Index of the final item belonging to a preserved warm prefix (`None`
+    /// when no warm prefix is active).
+    pub(crate) preserved_prefix_last: Option<usize>,
 }
 
 impl Provenance {
@@ -58,6 +66,8 @@ impl Provenance {
             references: each(&self.references),
             verified_evidence: each(&self.verified_evidence),
             generated_prefix: each(&self.generated_prefix),
+            summary: self.summary.and_then(&to),
+            preserved_prefix_last: self.preserved_prefix_last.and_then(&to),
         }
     }
 
@@ -230,7 +240,7 @@ fn project_pass(
     let mut projected = original.clone();
     let request = &mut projected;
     let (history_start, protected_from, provenance) =
-        strip_bedrock_thinking(request, history_start, protected_from, provenance);
+        strip_prefix_bound_thinking(request, history_start, protected_from, provenance);
     let mut candidates =
         complete_candidates(input(request), history_start, protected_from, &provenance);
     // Hold the newest complete exchange aside until oversized summaries or
@@ -276,8 +286,12 @@ fn project_pass(
         .flatten()
         .map(|(start, end)| (start + 1 - removed, end + 1 - removed));
     let mut end = protected_from + 1 - removed - latest_dropped_first;
-    let mut summary_at =
-        summary_position(&input(request)[history_start + 1..end]).map(|o| history_start + 1 + o);
+    let mut summary_at = provenance
+        .summary
+        .filter(|&at| at > history_start && at < end)
+        .or_else(|| {
+            summary_position(&input(request)[history_start + 1..end]).map(|o| history_start + 1 + o)
+        });
     if after > limit {
         (after, end) = trim_before_last_resorts(
             request,
@@ -349,22 +363,20 @@ fn complete_candidates(
     users.push(protected_from);
     users
         .windows(2)
-        .filter(|pair| {
-            if primary.is_some_and(|at| at >= pair[0] && at < pair[1]) {
-                return false;
-            }
-            if provenance
+        .filter_map(|pair| {
+            let start = pair[0];
+            let end = provenance
                 .generated_prefix
-                .range(pair[0]..pair[1])
+                .range(start..pair[1])
                 .next()
-                .is_some()
-            {
-                return false;
+                .copied()
+                .unwrap_or(pair[1]);
+            if end <= start || primary.is_some_and(|at| at >= start && at < end) {
+                return None;
             }
-            let answered = provenance.recorded.range(pair[0]..pair[1]).next().is_some();
-            complete_exchange(&rows[pair[0]..pair[1]], answered)
+            let answered = provenance.recorded.range(start..end).next().is_some();
+            complete_exchange(&rows[start..end], answered).then_some((start, end))
         })
-        .map(|pair| (pair[0], pair[1]))
         .collect()
 }
 
@@ -425,9 +437,8 @@ fn trim_before_last_resorts(
     Ok((after, end))
 }
 
-/// Completed model exchange immediately following the governing objective (and
-/// before the next user prompt or `end`), droppable when earlier optional turns
-/// alone did not fit while keeping the governing objective itself verbatim.
+/// The governing objective's response ends at the first generated item,
+/// next user prompt or `end`. Drop it before shortening the objective.
 fn primary_exchange_range(
     rows: &[CodexInputItem],
     history_start: usize,
@@ -441,20 +452,10 @@ fn primary_exchange_range(
     }
     let resp_end = (resp_start..end)
         .find(|index| {
-            is_user(&rows[*index])
-                && !provenance.recorded.contains(index)
-                && !provenance.generated_prefix.contains(index)
+            provenance.generated_prefix.contains(index)
+                || (is_user(&rows[*index]) && !provenance.recorded.contains(index))
         })
         .unwrap_or(end);
-    if resp_start >= resp_end
-        || provenance
-            .generated_prefix
-            .range(resp_start..resp_end)
-            .next()
-            .is_some()
-    {
-        return None;
-    }
     let answered = provenance
         .recorded
         .range(resp_start..resp_end)
@@ -516,28 +517,57 @@ fn repack_drained(
     Ok((after, end))
 }
 
-fn strip_bedrock_thinking(
+fn strip_prefix_bound_thinking(
     request: &mut ProviderRequest,
     history_start: usize,
     protected_from: usize,
     provenance: &Provenance,
 ) -> (usize, usize, Provenance) {
-    let ProviderRequest::BedrockConverse(bedrock) = request else {
-        return (history_start, protected_from, provenance.clone());
-    };
-    // Converse binds reasoning to all preceding messages. The projection
-    // adds a system instruction and can also remove preceding exchanges.
     let mut index = 0;
     let mut stripped = Vec::new();
-    bedrock.messages.retain(|item| {
-        let keep =
-            !matches!(item, CodexInputItem::ProviderReplay(replay) if replay.is_bedrock_thinking());
-        if !keep {
-            stripped.push(index);
+    match request {
+        ProviderRequest::BedrockConverse(bedrock) => {
+            // Converse binds reasoning to all preceding messages. The projection
+            // adds a system instruction and can also remove preceding exchanges.
+            bedrock.messages.retain(|item| {
+                let keep = !matches!(
+                    item,
+                    CodexInputItem::ProviderReplay(replay) if replay.is_bedrock_thinking()
+                );
+                if !keep {
+                    stripped.push(index);
+                }
+                index += 1;
+                keep
+            });
         }
-        index += 1;
-        keep
-    });
+        ProviderRequest::AnthropicMessages(anthropic)
+        | ProviderRequest::VertexAnthropic(anthropic) => {
+            // Trim inserts a System label and can drop exchanges, mutating the
+            // prefix behind signed Anthropic thinking blocks and invalidating
+            // any pre-trim preserved-prefix cache anchor index.
+            if let grapt_provider::AnthropicPromptCache::StablePrefixWithAnchor {
+                conversation,
+                ..
+            } = anthropic.prompt_cache
+            {
+                anthropic.prompt_cache =
+                    grapt_provider::AnthropicPromptCache::StablePrefix { conversation };
+            }
+            anthropic.messages.retain(|item| {
+                let keep = !matches!(
+                    item,
+                    CodexInputItem::ProviderReplay(replay) if replay.is_anthropic_thinking()
+                );
+                if !keep {
+                    stripped.push(index);
+                }
+                index += 1;
+                keep
+            });
+        }
+        _ => return (history_start, protected_from, provenance.clone()),
+    }
     let shift = |at: usize| at - stripped.partition_point(|removed| *removed < at);
     let provenance = provenance.moved(|at| stripped.binary_search(&at).is_err().then(|| shift(at)));
     (shift(history_start), shift(protected_from), provenance)
@@ -605,6 +635,18 @@ fn complete_exchange(items: &[CodexInputItem], recorded: bool) -> bool {
             }
             CodexInputItem::ToolCall { call, .. } | CodexInputItem::TextToolCall { call, .. }
                 if !calls.insert(call) =>
+            {
+                return false;
+            }
+            // A preserved terminal can be the only warning: the engine omits
+            // its separate notice when the output is already in the prefix.
+            CodexInputItem::ToolOutput {
+                output,
+                is_error: true,
+                ..
+            } if output
+                .as_str()
+                .starts_with(&failure_line(ToolFailureReason::EffectUnknown)) =>
             {
                 return false;
             }
@@ -1563,35 +1605,64 @@ mod tests {
 
     #[test]
     fn primary_tool_exchange_drops_before_shortening_governing_objective() -> TestResult {
+        check_primary_exchange_trim(false)
+    }
+
+    #[test]
+    fn preserved_primary_exchange_drops_without_disturbing_generated_items() -> TestResult {
+        check_primary_exchange_trim(true)
+    }
+
+    fn tool_exchange(id: &str, output: &str, is_error: bool) -> TestResult<[CodexInputItem; 3]> {
+        let call = ToolCallId::new(id).ok_or("call")?;
+        Ok([
+            CodexInputItem::AssistantResponseStart,
+            CodexInputItem::ToolCall {
+                call: call.clone(),
+                tool: grapt_provider::ToolName::new("read").ok_or("tool")?,
+                arguments: text("{}")?,
+            },
+            CodexInputItem::ToolOutput {
+                call,
+                output: text(output)?,
+                is_error,
+            },
+        ])
+    }
+
+    fn check_primary_exchange_trim(preserved: bool) -> TestResult {
         let model = crate::production::tests::projection_target()?
             .model_ref()
             .clone();
-        let call = ToolCallId::new("call_primary_big").ok_or("call")?;
         let objective = format!("GOVERNING OBJECTIVE: {}", "keep verbatim ".repeat(250));
         assert!(objective.len() > 3_000);
-        let base = request(
-            &model,
-            vec![
-                message(MessageRole::System, "instructions"),
-                message(MessageRole::User, &objective),
-                CodexInputItem::AssistantResponseStart,
-                CodexInputItem::ToolCall {
-                    call: call.clone(),
-                    tool: grapt_provider::ToolName::new("read").ok_or("tool")?,
-                    arguments: text("{}")?,
-                },
-                CodexInputItem::ToolOutput {
-                    call,
-                    output: text(&"t".repeat(40_000))?,
-                    is_error: false,
-                },
-                message(MessageRole::User, "current input"),
-            ],
-        );
-        let provenance = Provenance {
+        let mut rows = vec![
+            message(MessageRole::System, "instructions"),
+            message(MessageRole::User, &objective),
+        ];
+        rows.extend(tool_exchange(
+            "call_primary_big",
+            &"t".repeat(40_000),
+            false,
+        )?);
+        let mut provenance = Provenance {
             retained: BTreeSet::from([1]),
             ..Provenance::default()
         };
+        if preserved {
+            rows.extend([
+                message(MessageRole::User, "tool ledger"),
+                message(MessageRole::Assistant, "recovery reference"),
+                message(MessageRole::Assistant, "summary"),
+            ]);
+            provenance.preserved_prefix_last = Some(4);
+            provenance.generated_prefix = BTreeSet::from([5, 6, 7]);
+            provenance.references = BTreeSet::from([6]);
+            provenance.summary = Some(7);
+        }
+        let current = rows.len();
+        rows.push(message(MessageRole::User, "current input"));
+        let base = request(&model, rows);
         let encoding = grapt_provider::RequestEncoding::default();
         let mut trimmed = base.clone();
         // Tight enough to require dropping the 40 KB tool exchange, while
@@ -1599,7 +1670,7 @@ mod tests {
         let limit = encoding.estimate(&base)?.saturating_sub(25_000);
         trim_beside(
             &mut trimmed,
-            (1, 5, 0),
+            (1, current, 0),
             &provenance,
             "trimmed",
             &encoding,
@@ -1612,9 +1683,49 @@ mod tests {
                 .any(|i| matches!(i, CodexInputItem::Message(m) if m.content == objective)),
             "governing objective was shortened despite dropping its tool exchange"
         );
-        assert!(!rows
-            .iter()
-            .any(|i| matches!(i, CodexInputItem::ToolOutput { .. })));
+        assert!(!rows.iter().any(|i| matches!(
+            i,
+            CodexInputItem::ToolCall { .. } | CodexInputItem::ToolOutput { .. }
+        )));
+        if preserved {
+            assert!(rows.ends_with(&input(&base)[5..]));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn preserved_primary_and_later_unknown_effect_outputs_survive_the_trim_floor() -> TestResult {
+        let model = crate::production::tests::projection_target()?
+            .model_ref()
+            .clone();
+        let warning = failure_line(ToolFailureReason::EffectUnknown);
+        let mut rows = vec![
+            message(MessageRole::System, "instructions"),
+            message(MessageRole::User, "objective"),
+        ];
+        let primary = tool_exchange("call_primary", &warning, true)?;
+        let later = tool_exchange("call_later", &format!("{warning}\ndetail"), true)?;
+        rows.extend(primary.clone());
+        rows.push(message(MessageRole::User, "ordinary exchange"));
+        rows.extend(tool_exchange("call_ordinary", &warning, false)?);
+        rows.push(message(MessageRole::User, "another attempt"));
+        rows.extend(later.clone());
+        rows.push(message(MessageRole::Assistant, "summary"));
+        rows.push(message(MessageRole::User, "current input"));
+        let provenance = Provenance {
+            retained: BTreeSet::from([1]),
+            preserved_prefix_last: Some(12),
+            generated_prefix: BTreeSet::from([13]),
+            summary: Some(13),
+            ..Provenance::default()
+        };
+        let base = request(&model, rows);
+        let encoding = grapt_provider::RequestEncoding::default();
+        let trimmed = floor(&base, 1, 14, &provenance, "trimmed", &encoding)?;
+        let kept = input(&trimmed);
+        assert!(kept.windows(3).any(|group| group == primary));
+        assert!(kept.windows(3).any(|group| group == later));
+        assert!(!kept.contains(&message(MessageRole::User, "ordinary exchange")));
         Ok(())
     }
 
@@ -1684,6 +1795,93 @@ mod tests {
         assert!(!kept.iter().any(|c| c.starts_with(EVIDENCE_LABEL)));
         assert!(kept.iter().any(|c| c.starts_with(REFERENCE_LABEL)));
         assert!(kept.iter().any(|c| c.starts_with(SUMMARY_LABEL)));
+        Ok(())
+    }
+
+    #[test]
+    fn warm_prefix_summary_shortens_by_provenance_and_trim_strips_anthropic_thinking() -> TestResult
+    {
+        use grapt_provider::{
+            AnthropicInstructionMode, AnthropicMessagesRequest, AnthropicPromptCache,
+            MaxOutputTokens, ProtocolFamily, ThinkingConfig,
+        };
+        let model =
+            crate::production::tests::projection_targets(ProtocolFamily::AnthropicMessages)?
+                .issue()?
+                .model_ref()
+                .clone();
+        let thinking = replay(
+            &model,
+            serde_json::json!({
+                "kind": "anthropic-thinking-v1", "thinking": "signed",
+                "signature": "sig_trim_test", "binding": vec![0u8; 32]
+            }),
+        )?;
+        let summary_text = format!(
+            "{}{}",
+            grapt_engine::continuation::retained_users::SUMMARY_LABEL,
+            "summary detail ".repeat(800)
+        );
+        let mut req = ProviderRequest::AnthropicMessages(AnthropicMessagesRequest {
+            uncached_system_suffix: None,
+            effort: Default::default(),
+            model,
+            messages: vec![
+                message(MessageRole::System, "instructions"),
+                message(MessageRole::User, "governing objective"),
+                CodexInputItem::AssistantResponseStart,
+                thinking,
+                message(MessageRole::Assistant, "turn 1 reply"),
+                message(
+                    MessageRole::User,
+                    "[Harness notice: unknown effect call_unk_wp]",
+                ),
+                message(MessageRole::User, &"droppable turn ".repeat(200)),
+                CodexInputItem::AssistantResponseStart,
+                message(MessageRole::Assistant, "droppable reply"),
+                CodexInputItem::AssistantResponseStart,
+                message(MessageRole::Assistant, &summary_text),
+                message(MessageRole::User, "current input"),
+            ],
+            max_tokens: MaxOutputTokens::new(4096).ok_or("max")?,
+            thinking: Some(ThinkingConfig::Adaptive),
+            instruction_mode: AnthropicInstructionMode::SystemPrefix,
+            prompt_cache: AnthropicPromptCache::StablePrefixWithAnchor {
+                conversation: grapt_types::PromptCacheTtl::FiveMinutes,
+                prefix_items: 6,
+            },
+            tools: Vec::new(),
+            web_search: None,
+            tool_choice: None,
+        });
+        let prov = Provenance {
+            retained: BTreeSet::from([1]),
+            generated_prefix: BTreeSet::from([5, 9, 10]),
+            summary: Some(10),
+            preserved_prefix_last: Some(5),
+            ..Provenance::default()
+        };
+        let enc = grapt_provider::RequestEncoding::default();
+        let lim = enc.estimate(&req)?.saturating_sub(13_500);
+        trim_beside(&mut req, (1, 11, 0), &prov, "trimmed", &enc, lim)?.ok_or("fit")?;
+        let ProviderRequest::AnthropicMessages(t) = &req else {
+            return Err("expected Anthropic request".into());
+        };
+        let has = |s: &str| {
+            t.messages
+                .iter()
+                .any(|i| matches!(i, CodexInputItem::Message(m) if m.content.contains(s)))
+        };
+        let has_think = t
+            .messages
+            .iter()
+            .any(|i| matches!(i, CodexInputItem::ProviderReplay(r) if r.is_anthropic_thinking()));
+        assert!(matches!(t.prompt_cache, AnthropicPromptCache::StablePrefix { .. }) && !has_think);
+        assert!(
+            has("unknown effect call_unk_wp")
+                && !has("droppable turn")
+                && has("[Summary shortened to fit.")
+        );
         Ok(())
     }
 }

@@ -139,7 +139,7 @@ impl ProductCompactor {
             target_epoch,
             trigger,
             retention_policy: RetentionPolicyVersion::new(retention_policy_for(
-                prepared.selection.summary_plan,
+                &prepared.selection,
             ))
             .ok_or(CompactionCommitError::InvalidRetentionPolicy)?,
             summary,
@@ -174,11 +174,13 @@ impl ProductCompactor {
     }
 }
 
-fn retention_policy_for(plan: Option<retained::SummaryPlan>) -> &'static str {
-    if plan == Some(retained::SummaryPlan::DeterministicFallback) {
+fn retention_policy_for(selection: &retained::Selection) -> &'static str {
+    if selection.summary_plan == Some(retained::SummaryPlan::DeterministicFallback) {
         retained::DETERMINISTIC_FALLBACK_RETENTION_POLICY
-    } else {
+    } else if selection.preserved_prefix_until.is_some() {
         retained::RETENTION_POLICY
+    } else {
+        retained::LEGACY_ORIGINAL_USERS_POLICY
     }
 }
 

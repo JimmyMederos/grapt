@@ -29,20 +29,7 @@ impl PreparedRequest {
     }
 }
 
-/// Leave out the definitions the provider cannot carry, naming each with its
-/// reason. The eligibility owner judges; this names the result for the notice.
-fn judge_definitions(
-    tools: Vec<grapt_provider::ToolDefinition>,
-    excluded: &mut Vec<(String, &'static str)>,
-) -> Vec<grapt_provider::ToolDefinition> {
-    let (kept, left_out) = grapt_provider::tool_eligibility::admissible(tools);
-    excluded.extend(
-        left_out
-            .into_iter()
-            .map(|(name, reason)| (name, reason.as_str())),
-    );
-    kept
-}
+use provider_request::judge_definitions;
 
 impl ProductPlan {
     pub(super) fn coding_request(
@@ -115,14 +102,7 @@ impl ProductPlan {
     ) -> Result<PreparedRequest, PlanRefusal> {
         // A provider compaction is only ever sent to the target that made it,
         // and a body limit binds only the target that refused it.
-        if let PlanContext::Durable(continuation) = &self.context {
-            continuation.select_target_with_effort(
-                target,
-                self.route.family,
-                self.route.targets.effort_policy(),
-            );
-            continuation.select_context_tokens(self.route.targets.context_tokens());
-        }
+        self.bind_durable_target(target);
         self.refresh_durable_trim_recovery()?;
         self.prepare_request_accounting();
         // Judge every offered definition BEFORE the instruction epoch freezes
@@ -163,8 +143,6 @@ impl ProductPlan {
             epochs,
             native_epoch_candidate && !epochs,
         )?;
-        // Hold any trailing mid-turn EffortUpdate aside until cues and mail
-        // are appended so live order matches post-commit replay verbatim.
         let trailing_effort = matches!(
             input.last(),
             Some(grapt_provider::CodexInputItem::EffortUpdate(_))
@@ -208,8 +186,11 @@ impl ProductPlan {
         .map_err(|detail| PlanRefusal::new(detail.to_string(), None))?;
         #[cfg(test)]
         crate::continuation::tests::response_groups::assert_coding_final_turn(&input);
+        let preserved_prefix_items =
+            provider_request::preserved_prefix_items(&boundary.provenance, input.len());
         let request = self.provider_request(provider_request::Shaped {
             target,
+            preserved_prefix_items,
             input,
             tools,
             web_search,
@@ -292,6 +273,11 @@ impl ProductPlan {
                 references: shift(indices.references),
                 verified_evidence: shift(indices.verified_evidence),
                 generated_prefix: shift(indices.generated_prefix),
+                summary: indices.summary.map(|index| offset + index),
+                preserved_prefix_last: indices
+                    .preserved_prefix_items
+                    .checked_sub(1)
+                    .map(|last| offset + last),
             },
             overlay,
             unknown_notices: indices.unknown_notices,

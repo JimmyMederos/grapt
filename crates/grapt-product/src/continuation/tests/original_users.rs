@@ -348,33 +348,14 @@ fn lifetime_history_beyond_one_page_continues_after_compacted_restart() -> Resul
     // Commit it through the same typed descriptor/artifact owner as the other
     // replay witnesses, without requiring an overflowing uncompacted request.
     let id = grapt_types::CompactionId::new("original-long-restart").ok_or("id")?;
-    let selected = super::super::summarization::SummaryPreparation {
-        text: "bounded long-history fixture".to_owned(),
-        selection: super::super::retained::Selection {
-            session: fixture.session.clone(),
-            input: current.clone(),
-            compaction: id.clone(),
-            from: cut,
-            source_head: cut,
-            admission: None,
-            server: None,
-            summary_plan: None,
-        },
+    let selected = fixture_preparation(
+        &fixture,
+        &current,
+        id.clone(),
+        cut,
         prefix,
-        tool_ledger_index: None,
-        retained: vec![CodexInputItem::Message(InputMessage {
-            role: MessageRole::User,
-            content: "current objective".to_owned(),
-        })],
-        protected_minimum: Vec::new(),
-        recent: Vec::new(),
-        previous_generation: None,
-        source_epoch: grapt_types::ContextEpoch::FIRST,
-        removed_bytes: 30_000,
-        retained_bytes: "current objective".len(),
-        quote: None,
-        replaced: Vec::new(),
-    };
+        "bounded long-history fixture",
+    );
     super::summary_tests::commit_selection(&fixture, &selected, id)?;
     let continuation = fixture.continuation(current.clone())?;
     let before = continuation.request_input("current objective", false)?;
@@ -687,6 +668,48 @@ async fn an_over_budget_seed_falls_back_to_summary_without_failing_continuation(
     Ok(())
 }
 
+fn fixture_preparation(
+    fixture: &Fixture,
+    current: &MessageId,
+    id: grapt_types::CompactionId,
+    cut: u64,
+    prefix: Vec<CodexInputItem>,
+    text: &str,
+) -> super::super::summarization::SummaryPreparation {
+    super::super::summarization::SummaryPreparation {
+        text: text.to_owned(),
+        selection: super::super::retained::Selection {
+            session: fixture.session.clone(),
+            input: current.clone(),
+            compaction: id,
+            from: cut,
+            source_head: cut,
+            preserved_prefix_until: None,
+            admission: None,
+            server: None,
+            summary_plan: None,
+        },
+        preserved_prefix: Vec::new(),
+        preserved_plan: Default::default(),
+        tool_ledger_index: None,
+        prefix,
+        retained: vec![CodexInputItem::Message(InputMessage {
+            role: MessageRole::User,
+            content: "current objective".to_owned(),
+        })],
+        protected_minimum: Vec::new(),
+        protected_minimum_seed: Default::default(),
+        recent: Vec::new(),
+        previous_generation: None,
+        source_epoch: grapt_types::ContextEpoch::FIRST,
+        removed_bytes: 30_000,
+        base_removed_bytes: 30_000,
+        retained_bytes: "current objective".len(),
+        quote: None,
+        replaced: Vec::new(),
+    }
+}
+
 /// A compacted history keeps a large earlier input by its opening, with a
 /// note that names `read_history` where the request offers it. The history
 /// is planned, and shown to a context hook, before the hook decides the tools
@@ -714,33 +737,14 @@ fn a_hook_that_removes_read_history_leaves_no_note_naming_it() -> Result<(), Str
         )?;
         let (cut, prefix) = original_prefix(&fixture, &current)?;
         let id = grapt_types::CompactionId::new("original-hook-history").ok_or("id")?;
-        let selected = super::super::summarization::SummaryPreparation {
-            text: "hook history fixture".to_owned(),
-            selection: super::super::retained::Selection {
-                session: fixture.session.clone(),
-                input: current.clone(),
-                compaction: id.clone(),
-                from: cut,
-                source_head: cut,
-                admission: None,
-                server: None,
-                summary_plan: None,
-            },
+        let selected = fixture_preparation(
+            &fixture,
+            &current,
+            id.clone(),
+            cut,
             prefix,
-            tool_ledger_index: None,
-            retained: vec![CodexInputItem::Message(InputMessage {
-                role: MessageRole::User,
-                content: "current objective".to_owned(),
-            })],
-            protected_minimum: Vec::new(),
-            recent: Vec::new(),
-            previous_generation: None,
-            source_epoch: grapt_types::ContextEpoch::FIRST,
-            removed_bytes: 30_000,
-            retained_bytes: "current objective".len(),
-            quote: None,
-            replaced: Vec::new(),
-        };
+            "hook history fixture",
+        );
         super::summary_tests::commit_selection(&fixture, &selected, id)?;
         let targets = crate::production::tests::projection_targets(
             grapt_provider::ProtocolFamily::ChatGptCodex,

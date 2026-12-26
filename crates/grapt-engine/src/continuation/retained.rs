@@ -8,7 +8,8 @@ use grapt_types::{
     CaptureDisposition, CompactionSummary, EventId, EventSeq, MessageId, RetainedHistory, SessionId,
 };
 
-pub const RETENTION_POLICY: &str = "scc-original-users-v4";
+pub const LEGACY_ORIGINAL_USERS_POLICY: &str = "scc-original-users-v4";
+pub const RETENTION_POLICY: &str = "scc-warm-prefix-v5";
 pub use grapt_types::DETERMINISTIC_FALLBACK_RETENTION_POLICY;
 pub const MAX_SELECTION_BYTES: u64 = 16 * 1024;
 pub const MAX_SUMMARY_BYTES: u64 = 64 * 1024;
@@ -35,6 +36,10 @@ pub struct Selection {
     pub compaction: grapt_types::CompactionId,
     pub from: u64,
     pub source_head: u64,
+    /// Exclusive upper sequence bound of the contiguous leading prefix
+    /// `[0..preserved_prefix_until)` kept verbatim ahead of this compaction's
+    /// boundary delta and summary (`scc-warm-prefix-v5`).
+    pub preserved_prefix_until: Option<u64>,
     pub admission: Option<AdmissionDiagnosis>,
     /// What provider compaction did for this descriptor, when it was asked to.
     pub server: Option<ServerOutcome>,
@@ -182,6 +187,9 @@ impl Selection {
         if let (Some(root), Some(plan)) = (value.as_object_mut(), self.summary_plan) {
             root.insert("summaryPlan".to_owned(), plan.name().into());
         }
+        if let (Some(root), Some(until)) = (value.as_object_mut(), self.preserved_prefix_until) {
+            root.insert("preservedPrefixUntil".to_owned(), until.into());
+        }
         value
     }
 
@@ -191,7 +199,8 @@ impl Selection {
         let object = value.as_object().ok_or(SelectionDecodeError::NotAnObject)?;
         let optional = usize::from(object.contains_key("admission"))
             + usize::from(object.contains_key("serverSide"))
-            + usize::from(object.contains_key("summaryPlan"));
+            + usize::from(object.contains_key("summaryPlan"))
+            + usize::from(object.contains_key("preservedPrefixUntil"));
         if object.len() != 5 + optional {
             return Err(SelectionDecodeError::InvalidCoordinates);
         }
@@ -212,6 +221,14 @@ impl Selection {
                     .ok_or(SelectionDecodeError::InvalidPlan)
             })
             .transpose()?;
+        let preserved_prefix_until = object
+            .get("preservedPrefixUntil")
+            .map(|until| {
+                until
+                    .as_u64()
+                    .ok_or(SelectionDecodeError::InvalidPreservedPrefixUntil)
+            })
+            .transpose()?;
         Ok(Self {
             session: string("session")?
                 .parse::<SessionId>()
@@ -229,6 +246,7 @@ impl Selection {
                 .get("source_head")
                 .and_then(serde_json::Value::as_u64)
                 .ok_or(SelectionDecodeError::InvalidHead)?,
+            preserved_prefix_until,
             admission,
             server,
             summary_plan,
@@ -296,6 +314,9 @@ pub struct RetainedContext {
     /// when the cut lies after its promotion. It stays in the exact tail.
     pub input: MessageId,
     pub from: EventSeq,
+    /// Exclusive upper sequence bound of the verbatim preserved leading prefix,
+    /// strictly below `from`, when `scc-warm-prefix-v5` preserved one.
+    pub preserved_prefix_until: Option<EventSeq>,
     /// The newest durable event the committed compaction had seen.
     pub source_head: EventSeq,
     /// The durable event that replaced the conversation prefix.
@@ -323,39 +344,14 @@ impl RetainedContext {
             policy,
             RETENTION_POLICY
                 | DETERMINISTIC_FALLBACK_RETENTION_POLICY
+                | LEGACY_ORIGINAL_USERS_POLICY
                 | "scc-working-tail-v3"
                 | "scc-completed-prefix-v2"
                 | "scc-recent-step-v1"
         ) {
             return Err(RetainedError::UnsupportedPolicy);
         }
-        let RetainedHistory::DeterministicSelection {
-            descriptor: selection,
-        } = descriptor.retained()
-        else {
-            return Err(RetainedError::MissingSelection);
-        };
-        if descriptor.baseline() != selection || descriptor.next_request().context() != selection {
-            return Err(RetainedError::SelectionMismatch);
-        }
-        if selection.length() > MAX_SELECTION_BYTES {
-            return Err(RetainedError::SelectionTooLarge);
-        }
-        let raw = read_artifact_text(
-            artifacts,
-            selection,
-            CaptureDisposition::Complete,
-            "retained selection",
-        )?;
-        let selection =
-            Selection::decode(raw.as_str()).map_err(RetainedError::MalformedSelection)?;
-        if &selection.session != session
-            || &selection.compaction != descriptor.id()
-            || selection.from > selection.source_head
-            || selection.source_head >= committed.value()
-        {
-            return Err(RetainedError::ForeignLineage);
-        }
+        let selection = read_validated_selection(artifacts, session, committed, &descriptor)?;
         let selected = inbox
             .promoted_input(session, &selection.input)
             .map_err(RetainedError::UnreadableInput)?;
@@ -381,12 +377,15 @@ impl RetainedContext {
             generation,
             original_users: matches!(
                 policy,
-                RETENTION_POLICY | DETERMINISTIC_FALLBACK_RETENTION_POLICY
+                RETENTION_POLICY
+                    | LEGACY_ORIGINAL_USERS_POLICY
+                    | DETERMINISTIC_FALLBACK_RETENTION_POLICY
             ),
             omit_tool_ledger: policy == DETERMINISTIC_FALLBACK_RETENTION_POLICY
                 || selection.summary_plan == Some(SummaryPlan::DeterministicFallback),
             input: selection.input,
             from: EventSeq::new(selection.from),
+            preserved_prefix_until: selection.preserved_prefix_until.map(EventSeq::new),
             source_head: EventSeq::new(selection.source_head),
             rewritten_at: committed,
             summary,
@@ -442,6 +441,49 @@ fn load_verified_evidence(
     )
     .ok()?;
     evidence_rehydration::decode_snapshot(raw.as_str()).ok()
+}
+
+fn read_validated_selection(
+    artifacts: &FilesystemArtifactStore,
+    session: &SessionId,
+    committed: EventSeq,
+    descriptor: &grapt_types::CompactionDescriptor,
+) -> Result<Selection, RetainedError> {
+    let RetainedHistory::DeterministicSelection {
+        descriptor: selection,
+    } = descriptor.retained()
+    else {
+        return Err(RetainedError::MissingSelection);
+    };
+    if descriptor.baseline() != selection || descriptor.next_request().context() != selection {
+        return Err(RetainedError::SelectionMismatch);
+    }
+    if selection.length() > MAX_SELECTION_BYTES {
+        return Err(RetainedError::SelectionTooLarge);
+    }
+    let raw = read_artifact_text(
+        artifacts,
+        selection,
+        CaptureDisposition::Complete,
+        "retained selection",
+    )?;
+    let selection = Selection::decode(raw.as_str()).map_err(RetainedError::MalformedSelection)?;
+    if &selection.session != session
+        || &selection.compaction != descriptor.id()
+        || selection.from > selection.source_head
+        || selection.source_head >= committed.value()
+    {
+        return Err(RetainedError::ForeignLineage);
+    }
+    if let Some(until) = selection.preserved_prefix_until {
+        if descriptor.retention_policy().as_str() != RETENTION_POLICY
+            || until == 0
+            || until >= selection.from
+        {
+            return Err(RetainedError::ForeignLineage);
+        }
+    }
+    Ok(selection)
 }
 
 /// The compaction items a provider-bound descriptor committed, restored for
@@ -557,6 +599,8 @@ pub enum SelectionDecodeError {
     MissingOrOversizedId,
     #[error("selection summary plan is invalid")]
     InvalidPlan,
+    #[error("selection preserved prefix bound is invalid")]
+    InvalidPreservedPrefixUntil,
     #[error("selection compaction identity is invalid")]
     InvalidCompactionId,
     #[error("selection start is invalid")]

@@ -31,6 +31,7 @@ fn scc_selection_rejects_corrupt_coordinates_before_history_lookup() -> Result<(
         compaction: CompactionId::new("scc-selection").ok_or("compaction")?,
         from: 1,
         source_head: 2,
+        preserved_prefix_until: None,
         admission: Some(AdmissionDiagnosis {
             trigger: CompactionTrigger::PolicyThreshold,
             estimate_basis: "confirmed-prefix",
@@ -107,6 +108,23 @@ fn cache07_the_summary_plan_round_trips_and_an_unknown_plan_is_refused() -> Resu
             "accepted summary plan {bad}"
         );
     }
+    let mut with_prefix = good.clone();
+    with_prefix["preservedPrefixUntil"] = serde_json::json!(1);
+    let decoded = Selection::decode(&with_prefix.to_string())?;
+    assert_eq!(decoded.preserved_prefix_until, Some(1));
+    assert_eq!(decoded.encode(), with_prefix);
+    for bad in [
+        serde_json::json!(-1),
+        serde_json::json!("1"),
+        serde_json::Value::Null,
+    ] {
+        let mut with = good.clone();
+        with["preservedPrefixUntil"] = bad.clone();
+        assert!(
+            Selection::decode(&with.to_string()).is_err(),
+            "accepted corrupt preservedPrefixUntil {bad}"
+        );
+    }
     Ok(())
 }
 
@@ -179,6 +197,7 @@ fn record_retained_compaction(
         compaction: CompactionId::new(cid).ok_or("cid")?,
         from: 1,
         source_head: u64::try_from(head)?,
+        preserved_prefix_until: None,
         admission: None,
         server: None,
         summary_plan: None,

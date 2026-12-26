@@ -267,9 +267,14 @@ pub use anthropic_model::{
     ClaudeLine, ClaudeVersion,
 };
 
+mod preserved_prefix;
 mod protocol;
 mod replay;
 mod replay_filter;
+pub use preserved_prefix::{
+    validate_preserved_prefix, validate_preserved_prefix_join, PrefixTailRole,
+    PreservedPrefixError, PreservedPrefixSummary,
+};
 pub use replay_filter::drop_foreign_replays;
 pub mod request;
 pub use request::{CohereChatRequest, GoogleGeminiRequest};
@@ -319,7 +324,7 @@ pub(crate) mod routes {
     mod image_content;
     pub(crate) mod request_fingerprint;
     pub(crate) mod request_validation;
-    mod response_groups;
+    pub(crate) mod response_groups;
     pub(crate) mod responses;
     mod responses_terminal;
 
@@ -436,6 +441,7 @@ pub use route::{
     EndpointConfig, EndpointSource, ProviderEndpoint, ResolvedEndpoint, RouteConfigError,
 };
 pub use routes::request_fingerprint::{RequestDelta, RequestFingerprint};
+pub use routes::response_groups::validate as validate_response_groups;
 pub use transport::adapter::{AttemptInput, ProviderAdapter, ProviderOpen};
 /// The public capture seam for raw-byte storage consumers.
 ///

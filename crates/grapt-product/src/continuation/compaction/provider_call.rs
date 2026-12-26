@@ -420,14 +420,36 @@ impl ProductCompactor {
     pub(super) fn judge_text_with_optional_evidence(
         &self,
         trigger: CompactionTrigger,
-        prepared: &SummaryPreparation,
+        mut prepared: SummaryPreparation,
         text: &str,
         evidence: &mut Option<VerifiedEvidenceSnapshot>,
         budget: u64,
-    ) -> Result<Judged, CompactionFailure> {
-        judge_optional_evidence(evidence, |ev| {
-            self.judged_summary(trigger, prepared, text, ev, budget)
-        })
+    ) -> Result<(SummaryPreparation, Judged), CompactionFailure> {
+        loop {
+            // A shorter prefix may fit evidence that this cut had to shed.
+            let mut candidate_ev = evidence.clone();
+            let judged = judge_optional_evidence(&mut candidate_ev, |ev| {
+                self.judged_summary(trigger, &prepared, text, ev, budget)
+            })?;
+            if matches!(judged, Judged::Commit(_))
+                || prepared.selection.preserved_prefix_until.is_none()
+            {
+                *evidence = candidate_ev;
+                return Ok((prepared, judged));
+            }
+            prepared = self.try_step_down_prefix(prepared)?;
+        }
+    }
+
+    /// Rebuild the boundary delta and fit accounting at the next shorter cut.
+    pub(super) fn try_step_down_prefix(
+        &self,
+        prepared: SummaryPreparation,
+    ) -> Result<SummaryPreparation, CompactionFailure> {
+        self.continuation
+            .step_down_preserved_prefix(prepared)
+            .map(|(updated, _)| updated)
+            .map_err(CompactionFailure::failed_source)
     }
 
     /// What a summary of `prepared` as `text` leaves, judged before it
@@ -443,6 +465,11 @@ impl ProductCompactor {
         evidence: Option<&VerifiedEvidenceSnapshot>,
         budget: u64,
     ) -> Result<Judged, CompactionFailure> {
+        if text.len() >= prepared.removed_bytes {
+            return Ok(Judged::Keep(
+                "summary does not reduce retained context".to_owned(),
+            ));
+        }
         let rebuilt_input = prepared.rebuilt_input_with_evidence(text, evidence);
         if let Some(why) = self.unshrinking(trigger, prepared, &rebuilt_input, budget)? {
             return Ok(Judged::Keep(why));

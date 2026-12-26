@@ -54,7 +54,7 @@ pub fn message_anchor(message: &AssistantMessage) -> Option<u64> {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct ResponseOrder(BTreeMap<u64, Position>);
 
 impl ResponseOrder {

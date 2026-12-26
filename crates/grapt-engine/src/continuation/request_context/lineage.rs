@@ -123,12 +123,26 @@ pub(super) fn push_subagent_boundary(
 /// bound a newer item is not replayed.
 pub const MAX_REASONING_REPLAY_BYTES: usize = 1024 * 1024;
 
+/// Durable verbatim prefix `[0..until)` carried ahead of a compaction's
+/// boundary delta and summary (`scc-warm-prefix-v5`).
+#[derive(Debug, Default)]
+pub struct PreservedPrefixContext {
+    pub until: Option<u64>,
+    pub rows: Vec<(u64, CodexInputItem)>,
+    pub response_order: ResponseOrder,
+    pub efforts: BTreeMap<u64, ReasoningEffort>,
+    /// Durable sequence numbers of unknown-effect notices carried inside the
+    /// preserved prefix so `ContextProjection` protects them as generated items.
+    pub unknown_notices: std::collections::BTreeSet<u64>,
+}
+
 #[derive(Debug)]
 pub struct RequestContext {
     pub current_input: u64,
     pub child_input: Option<u64>,
     pub ceiling: u64,
     pub identity: Option<RequestContextIdentity>,
+    pub preserved: PreservedPrefixContext,
     pub rows: Vec<(u64, CodexInputItem)>,
     pub response_order: ResponseOrder,
     pub efforts: BTreeMap<u64, ReasoningEffort>,
@@ -190,9 +204,15 @@ pub struct PlannedHistoryIndices {
     /// before recovery references and summary on ultra-tight later turns.
     pub verified_evidence: std::collections::BTreeSet<usize>,
     /// Generated prefix items (tool ledger, consolidated uncertainty notice,
-    /// facts digest, recovery reference, summary) that ordinary exchange
-    /// dropping must never delete.
+    /// facts digest, recovery reference, summary, boundary response start)
+    /// that ordinary exchange dropping must never delete.
     pub generated_prefix: std::collections::BTreeSet<usize>,
+    /// Exact projected index of the committed labelled summary, known by
+    /// durable origin rather than text scanning.
+    pub summary: Option<usize>,
+    /// Exact count of leading items belonging to the preserved warm prefix
+    /// (`0` when no warm prefix is active).
+    pub preserved_prefix_items: usize,
     /// Unknown-effect notices with their durable sequence numbers, kept apart
     /// from generic overlay so pre-commit rebuilds filter out pre-cut notices
     /// already consolidated into the compaction boundary.
@@ -203,6 +223,48 @@ pub struct PlannedHistoryIndices {
 type Positioned = Vec<(Option<u64>, CodexInputItem)>;
 
 impl RequestContext {
+    /// Emit the leading verbatim durable region in exact wire order without
+    /// consuming `self`, merging any uncompacted pre-cut unknown-effect notices
+    /// BEFORE `ResponseOrder::emit_positioned` so nested unknown-effect notices
+    /// never split a `[ToolCall, ToolOutput]` response group.
+    pub(crate) fn emit_leading_positioned_with_notices(
+        &self,
+        extra_notices: Vec<(u64, CodexInputItem)>,
+    ) -> Positioned {
+        let mut child_started = false;
+        if self.preserved.until.is_some() {
+            // Preserved unknown-effect notices were merged before response ordering.
+            emit_segment(
+                self.preserved.rows.clone(),
+                &self.preserved.response_order,
+                &self.preserved.efforts,
+                self.child_input,
+                &mut child_started,
+            )
+        } else if self.summary.is_none() && self.provider.is_empty() {
+            let mut rows = self.rows.clone();
+            if !extra_notices.is_empty() {
+                let existing: std::collections::BTreeSet<u64> =
+                    rows.iter().map(|(seq, _)| *seq).collect();
+                for (seq, notice) in extra_notices {
+                    if !existing.contains(&seq) {
+                        rows.push((seq, notice));
+                    }
+                }
+                rows.sort_by_key(|(seq, _)| *seq);
+            }
+            emit_segment(
+                rows,
+                &self.response_order,
+                &self.efforts,
+                self.child_input,
+                &mut child_started,
+            )
+        } else {
+            Vec::new()
+        }
+    }
+
     /// [`Self::into_positioned_input`] as a planned request carries it: the
     /// current input's position, and the positions of its proven failed
     /// users before it, its retained objectives, its history mail, its
@@ -213,35 +275,81 @@ impl RequestContext {
         let failed = std::mem::take(&mut self.trimmable_failed_users);
         let omitted = std::mem::take(&mut self.omitted_failed_users);
         let mail = std::mem::take(&mut self.mail);
+        let preserved_unknown = std::mem::take(&mut self.preserved.unknown_notices);
         let (current, compacted) = (
             self.current_input,
             self.summary.is_some() || !self.provider.is_empty(),
         );
-        let first = self.first_user.filter(|_| !compacted);
+        let has_preserved = self.preserved.until.is_some();
+        let first = self.first_user.filter(|_| !compacted || has_preserved);
+        let recorded: std::collections::BTreeSet<u64> = (self.preserved.rows.iter())
+            .map(|(seq, _)| *seq)
+            .filter(|seq| self.preserved.response_order.recorded(*seq))
+            .chain(
+                (self.rows.iter())
+                    .map(|(seq, _)| *seq)
+                    .filter(|seq| self.response_order.recorded(*seq)),
+            )
+            .collect();
+        let shortened = std::mem::take(&mut self.shortened_retained_users);
+        let prefix_len = self.prefix.len();
+        let retained_users_count = self.retained_users;
+        let retained_in_prefix: Vec<usize> = (self.prefix.iter().take(retained_users_count))
+            .enumerate()
+            .filter(|(_, item)| super::user_input_item(item))
+            .map(|(index, _)| index)
+            .collect();
+        let reference = self.reference;
+        let verified_evidence = self.verified_evidence;
+        let has_summary = self.summary.is_some();
+        let preserved_len = self.preserved_item_count();
+        let boundary_start = usize::from(
+            crate::continuation::prefix_preservation::boundary_needs_response_start(
+                has_preserved,
+                &self.prefix,
+                has_summary,
+            ),
+        );
+        let delta_start = preserved_len + boundary_start;
+        let positioned = self.into_positioned_input();
         let mut generated_prefix: std::collections::BTreeSet<usize> =
-            (self.retained_users..self.prefix.len()).collect();
-        if self.summary.is_some() {
-            generated_prefix.insert(self.prefix.len());
+            ((delta_start + retained_users_count)..(delta_start + prefix_len)).collect();
+        if boundary_start == 1 {
+            generated_prefix.insert(preserved_len);
+        }
+        let summary = has_summary.then_some(delta_start + prefix_len);
+        if let Some(summary_index) = summary {
+            generated_prefix.insert(summary_index);
         }
         let mut indices = PlannedHistoryIndices {
-            shortened_retained_users: std::mem::take(&mut self.shortened_retained_users),
-            retained_users: (self.prefix.iter().take(self.retained_users).enumerate())
-                .filter(|(_, item)| super::user_input_item(item))
-                .map(|(index, _)| index)
+            shortened_retained_users: shortened
+                .into_iter()
+                .map(|index| delta_start + index)
                 .collect(),
-            references: self.reference.into_iter().collect(),
-            verified_evidence: self.verified_evidence.into_iter().collect(),
+            retained_users: retained_in_prefix
+                .into_iter()
+                .map(|index| delta_start + index)
+                .collect(),
+            references: reference
+                .map(|index| delta_start + index)
+                .into_iter()
+                .collect(),
+            verified_evidence: verified_evidence
+                .map(|index| delta_start + index)
+                .into_iter()
+                .collect(),
             generated_prefix,
+            summary,
+            preserved_prefix_items: preserved_len,
             ..PlannedHistoryIndices::default()
         };
-        let recorded: std::collections::BTreeSet<u64> = (self.rows.iter())
-            .map(|(seq, _)| *seq)
-            .filter(|seq| self.response_order.recorded(*seq))
-            .collect();
-        let positioned = self.into_positioned_input();
         let protected = positioned.iter().position(|(seq, _)| *seq == Some(current));
         for (index, (seq, item)) in positioned.iter().enumerate() {
             let Some(seq) = seq else { continue };
+            if index < preserved_len && preserved_unknown.contains(seq) {
+                indices.generated_prefix.insert(index);
+                continue;
+            }
             if (failed.contains(seq) || omitted.contains(seq))
                 && protected.is_some_and(|at| index < at)
             {
@@ -261,8 +369,46 @@ impl RequestContext {
         (positioned, protected, indices)
     }
 
+    fn preserved_item_count(&self) -> usize {
+        if self.preserved.until.is_none() {
+            return 0;
+        }
+        let child_in_preserved = self.child_input.is_some_and(|child| {
+            self.preserved
+                .rows
+                .iter()
+                .any(|(seq, item)| *seq == child && user_input_item(item))
+        });
+        self.preserved.rows.len()
+            + self.preserved.response_order.boundaries()
+            + self.preserved.efforts.len()
+            + usize::from(child_in_preserved)
+    }
+
     pub fn into_positioned_input(self) -> Vec<(Option<u64>, CodexInputItem)> {
-        let mut input: Vec<_> = self.prefix.into_iter().map(|item| (None, item)).collect();
+        let mut child_started = false;
+        let has_preserved = self.preserved.until.is_some();
+        let needs_boundary_start =
+            crate::continuation::prefix_preservation::boundary_needs_response_start(
+                has_preserved,
+                &self.prefix,
+                self.summary.is_some(),
+            );
+        let mut input = if has_preserved {
+            emit_segment(
+                self.preserved.rows,
+                &self.preserved.response_order,
+                &self.preserved.efforts,
+                self.child_input,
+                &mut child_started,
+            )
+        } else {
+            Vec::new()
+        };
+        if needs_boundary_start {
+            input.push((None, CodexInputItem::AssistantResponseStart));
+        }
+        input.extend(self.prefix.into_iter().map(|item| (None, item)));
         if let Some(summary) = self.summary {
             input.push((
                 None,
@@ -273,33 +419,47 @@ impl RequestContext {
             ));
         }
         input.extend(self.provider.into_iter().map(|item| (None, item)));
-        let mut items = self
-            .response_order
-            .emit_positioned(self.rows, &self.efforts)
-            .into_iter()
-            .peekable();
-        let mut started = false;
-        while let Some((seq, item)) = items.next() {
-            // A forked child's turn starts before its prompt's effort update:
-            // the update belongs to that turn, never to the inherited prefix.
-            if !started && self.child_input == Some(seq) {
-                let opens = match &item {
-                    CodexInputItem::EffortUpdate(_) => {
-                        items.peek().is_some_and(|(next, next_item)| {
-                            *next == seq && user_input_item(next_item)
-                        })
-                    }
-                    other => user_input_item(other),
-                };
-                if opens {
-                    input.push((None, CodexInputItem::UserTurnStart));
-                    started = true;
-                }
-            }
-            input.push((Some(seq), item));
-        }
+        input.extend(emit_segment(
+            self.rows,
+            &self.response_order,
+            &self.efforts,
+            self.child_input,
+            &mut child_started,
+        ));
         input
     }
+}
+
+fn emit_segment(
+    rows: Vec<(u64, CodexInputItem)>,
+    response_order: &ResponseOrder,
+    efforts: &BTreeMap<u64, ReasoningEffort>,
+    child_input: Option<u64>,
+    started: &mut bool,
+) -> Positioned {
+    let mut input = Vec::with_capacity(rows.len() + efforts.len());
+    let mut items = response_order
+        .emit_positioned(rows, efforts)
+        .into_iter()
+        .peekable();
+    while let Some((seq, item)) = items.next() {
+        // A forked child's turn starts before its prompt's effort update:
+        // the update belongs to that turn, never to the inherited prefix.
+        if !*started && child_input == Some(seq) {
+            let opens = match &item {
+                CodexInputItem::EffortUpdate(_) => items
+                    .peek()
+                    .is_some_and(|(next, next_item)| *next == seq && user_input_item(next_item)),
+                other => user_input_item(other),
+            };
+            if opens {
+                input.push((None, CodexInputItem::UserTurnStart));
+                *started = true;
+            }
+        }
+        input.push((Some(seq), item));
+    }
+    input
 }
 
 #[cfg(test)]
@@ -313,11 +473,7 @@ mod tests {
         }
     }
 
-    /// Only the durable users a compaction kept are retained objectives: the
-    /// tool ledger generated after them stands for no durable message, so no
-    /// projection promises `read_history` can retrieve it whole.
-    #[test]
-    fn a_generated_tool_ledger_is_no_retained_objective() -> Result<(), String> {
+    fn compacted_context() -> Result<RequestContext, String> {
         let user = |text: String| {
             CodexInputItem::Message(InputMessage {
                 role: MessageRole::User,
@@ -327,11 +483,12 @@ mod tests {
         let rows = vec![(7, user("now".into()))];
         let response_order = ResponseOrder::prepare(&rows, &[], &NoCalls, &BTreeMap::new())
             .map_err(|error| error.to_string())?;
-        let context = RequestContext {
+        Ok(RequestContext {
             current_input: 7,
             child_input: None,
             ceiling: 8,
             identity: None,
+            preserved: PreservedPrefixContext::default(),
             rows,
             response_order,
             efforts: BTreeMap::new(),
@@ -351,9 +508,47 @@ mod tests {
             mail: Default::default(),
             first_user: None,
             consolidated_unknown_before: None,
-        };
+        })
+    }
+
+    /// Only the durable users a compaction kept are retained objectives: the
+    /// tool ledger generated after them stands for no durable message, so no
+    /// projection promises `read_history` can retrieve it whole.
+    #[test]
+    fn a_generated_tool_ledger_is_no_retained_objective() -> Result<(), String> {
+        let context = compacted_context()?;
         let (_, _, indices) = context.into_marked_input();
         assert_eq!(indices.retained_users, [0].into());
+        Ok(())
+    }
+
+    #[test]
+    fn evidence_follows_the_preserved_prefix_and_response_boundary() -> Result<(), String> {
+        let mut context = compacted_context()?;
+        context.preserved.until = Some(3);
+        context.preserved.rows.push((1, context.prefix.remove(0)));
+        context.retained_users = 0;
+        context.prefix = vec![
+            CodexInputItem::Message(InputMessage {
+                role: MessageRole::Assistant,
+                content: "reference".into(),
+            }),
+            CodexInputItem::Message(InputMessage {
+                role: MessageRole::User,
+                content: "frozen evidence".into(),
+            }),
+        ];
+        context.reference = Some(0);
+        context.verified_evidence = Some(1);
+        let (items, _, indices) = context.into_marked_input();
+        assert_eq!(indices.preserved_prefix_items, 1);
+        assert_eq!(indices.references, [2].into());
+        assert_eq!(indices.verified_evidence, [3].into());
+        assert_eq!(indices.summary, Some(4));
+        assert_eq!(indices.generated_prefix, [1, 2, 3, 4].into());
+        assert!(
+            matches!(&items[3].1, CodexInputItem::Message(m) if m.content == "frozen evidence")
+        );
         Ok(())
     }
 }

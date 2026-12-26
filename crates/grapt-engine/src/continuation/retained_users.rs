@@ -141,7 +141,7 @@ pub(crate) fn prefix_marked<S: ExposedStore>(
     artifacts: &FilesystemArtifactStore,
     host: &dyn ToolOutputFormatHost,
     (session, current): (&SessionId, &MessageId),
-    until: EventSeq,
+    (from_seq, until): (Option<EventSeq>, EventSeq),
     policy: PrefixPolicy,
     budget: RetainedBudget,
 ) -> Result<RetainedPrefix, RetainedUsersError> {
@@ -151,9 +151,12 @@ pub(crate) fn prefix_marked<S: ExposedStore>(
                 .into_iter()
                 .map(user)
                 .collect();
-        if let Some(notice) =
-            protected_minimum::consolidated_uncertainty_notice(inbox.store(), session, until)?
-        {
+        if let Some(notice) = protected_minimum::consolidated_uncertainty_notice(
+            inbox.store(),
+            session,
+            from_seq,
+            until,
+        )? {
             items.push(notice);
         }
         return Ok((items, std::collections::BTreeSet::new(), 0, None));
@@ -163,6 +166,7 @@ pub(crate) fn prefix_marked<S: ExposedStore>(
         artifacts,
         host,
         (session, current),
+        from_seq,
         until,
         budget.selection(),
     )?;
@@ -173,16 +177,24 @@ pub(crate) fn prefix_marked<S: ExposedStore>(
         // A ledger contains text about completed calls, never replayed calls or
         // results. Exact tail exchanges retain their existing indivisible cut.
         let mut facts = String::new();
-        retained_facts::tool_ledger(inbox.store(), artifacts, host, session, until, &mut facts)?;
+        retained_facts::tool_ledger(
+            inbox.store(),
+            artifacts,
+            host,
+            session,
+            from_seq,
+            until,
+            &mut facts,
+        )?;
         if !facts.is_empty() {
             tool_ledger = Some(input.len());
             input.push(user(format!("{LEDGER_LABEL}{facts}")));
         }
     }
-    // Consolidate all pre-boundary unknown-effect warnings into at most one
-    // bounded uncertainty notice per compacted epoch.
+    // Consolidate all pre-boundary unknown-effect warnings in `[from_seq..until)`
+    // into at most one bounded uncertainty notice per compacted epoch.
     if let Some(notice) =
-        protected_minimum::consolidated_uncertainty_notice(inbox.store(), session, until)?
+        protected_minimum::consolidated_uncertainty_notice(inbox.store(), session, from_seq, until)?
     {
         input.push(notice);
     }
@@ -324,7 +336,7 @@ pub fn prefix<S: ExposedStore>(
         artifacts,
         host,
         ids,
-        until,
+        (None, until),
         PrefixPolicy {
             original_users,
             omit_tool_ledger: false,
@@ -349,7 +361,7 @@ pub(crate) fn prefix<S: ExposedStore>(
         artifacts,
         host,
         ids,
-        until,
+        (None, until),
         PrefixPolicy {
             original_users,
             omit_tool_ledger: false,

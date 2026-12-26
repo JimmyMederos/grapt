@@ -3,7 +3,7 @@
 use crate::{CodexInputItem, MessageRole};
 use std::collections::BTreeSet;
 
-pub(super) fn validate(items: &[CodexInputItem]) -> Result<(), &'static str> {
+pub fn validate(items: &[CodexInputItem]) -> Result<(), &'static str> {
     if !items.iter().any(|item| {
         matches!(
             item,
