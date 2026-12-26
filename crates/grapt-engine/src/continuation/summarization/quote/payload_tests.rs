@@ -156,13 +156,13 @@ fn image_output(index: usize) -> Result<CodexInputItem, String> {
 }
 
 /// The newest start at which `budget` rows still fit, with each row costing one.
-fn start_with(items: &[CodexInputItem], budget: usize) -> Result<Option<usize>, String> {
+fn start_with(items: &[CodexInputItem], budget: usize) -> Option<usize> {
     let rows: Vec<_> = items
         .iter()
         .enumerate()
         .map(|(seq, item)| (seq as u64, item))
         .collect();
-    quote_start(&rows, |skip| Ok(rows.len() - skip <= budget)).map_err(String::from)
+    quote_start(&rows, |skip| rows.len() - skip <= budget)
 }
 
 /// Calls and outputs interleave in commit order. A quote that starts after
@@ -175,18 +175,18 @@ fn dropping_the_oldest_rows_never_strands_an_output_without_its_call() -> Result
     // Room for three rows: the head quoted B and both outputs. Starting at B
     // would keep outA without call A, and starting at outA keeps it too.
     assert_eq!(
-        start_with(&items, 3)?,
+        start_with(&items, 3),
         None,
         "an output kept its call dropped"
     );
     // Room for all four: nothing is dropped.
-    assert_eq!(start_with(&items, 4)?, Some(0));
+    assert_eq!(start_with(&items, 4), Some(0));
     // Sequential exchanges drop whole: [call A, outA, call B, outB].
     let sequential = [call(0)?, output(0)?, call(1)?, output(1)?];
-    assert_eq!(start_with(&sequential, 2)?, Some(2));
+    assert_eq!(start_with(&sequential, 2), Some(2));
     // A single row of room cannot hold an exchange of two, and a start on an
     // output alone is never offered.
-    assert_eq!(start_with(&sequential, 1)?, None);
+    assert_eq!(start_with(&sequential, 1), None);
     Ok(())
 }
 
@@ -195,12 +195,55 @@ fn dropping_the_oldest_rows_never_strands_an_output_without_its_call() -> Result
 fn an_image_output_leaves_with_its_call() -> Result<(), String> {
     // [call A, call B, image output A, output B]
     let items = [call(0)?, call(1)?, image_output(0)?, output(1)?];
-    assert_eq!(
-        start_with(&items, 3)?,
-        None,
-        "an image output lost its call"
-    );
+    assert_eq!(start_with(&items, 3), None, "an image output lost its call");
     let sequential = [call(0)?, image_output(0)?, call(1)?, output(1)?];
-    assert_eq!(start_with(&sequential, 2)?, Some(2));
+    assert_eq!(start_with(&sequential, 2), Some(2));
     Ok(())
+}
+
+#[test]
+fn counted_grants_match_encoded_bytes() -> Result<(), Box<dyn std::error::Error>> {
+    let session = session()?;
+    for (seq, item) in outputs(1, 20_000)? {
+        for grant in [0, 15, OUTPUT_FLOOR, OUTPUT_CEILING, 20_000] {
+            let value = summary_item(&item, &session, seq, grant, Prose::Whole)?;
+            assert_eq!(
+                encoded_item_bytes(&value)?,
+                serde_json::to_vec(&value)?.len()
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn exact_quote_budget_keeps_the_longest_fitting_suffix() -> Result<(), Box<dyn std::error::Error>> {
+    let quote = Quote {
+        previous: Some("earlier 話".into()),
+        session: session()?,
+        prompt: "continue".into(),
+        rows: outputs(3, 2000)?,
+    };
+    let rows: Vec<_> = quote.rows.iter().map(|(seq, item)| (*seq, item)).collect();
+    let expected = encode_summary_payload(
+        quote.previous.as_deref(),
+        &quote.session,
+        &quote.prompt,
+        &rows[1..],
+        &[0, 0],
+        Prose::Whole,
+    )?;
+    assert_eq!(
+        quote.text(SUMMARY_INSTRUCTION.len() + expected.len())?,
+        Some(expected)
+    );
+    Ok(())
+}
+
+#[test]
+fn counting_writer_refuses_overflow_without_advancing() {
+    use std::io::Write;
+    let mut writer = CountingWriter(usize::MAX - 1);
+    assert!(writer.write_all(b"ab").is_err());
+    assert_eq!(writer.0, usize::MAX - 1);
 }

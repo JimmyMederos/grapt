@@ -3,9 +3,9 @@
 //! Separates avoidable local prefix drift from required boundary resets and
 //! unknown provider-side cache drops without touching network or storage.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 
-use grapt_session::history::accounting::{AccountingAttempt, AccountingOperation};
+use grapt_session::history::accounting::AccountingAttempt;
 use grapt_session::history::compaction_eval::CompactionBoundaryEval;
 use grapt_types::request_cache::{
     ContextDiagnosticKind, PrefixBoundaryReason, PrefixBreakClass, RequestCacheComparison,
@@ -113,70 +113,61 @@ pub struct PrefixBreakSummary {
     pub required_by_reason: BTreeMap<&'static str, u64>,
 }
 
-/// Summarize coding-to-coding prefix breaks across reconciled attempts,
-/// counting each `PhysicalAttemptId` at most once and feeding closed-enum
-/// break counters into `diagnostics`.
-pub fn summarize_prefix_breaks(
-    attempts: &[AccountingAttempt],
+pub(crate) fn coding_break(
+    attempt: &AccountingAttempt,
+    attempts_by_id: &HashMap<&str, &AccountingAttempt>,
     boundaries: &[CompactionBoundaryEval],
-    diagnostics: &ContextDiagnostics,
-) -> PrefixBreakSummary {
-    let attempts_by_id: HashMap<&str, &AccountingAttempt> =
-        attempts.iter().map(|a| (a.attempt.as_str(), a)).collect();
-    let mut summary = PrefixBreakSummary::default();
-    let mut seen = BTreeSet::new();
-    for attempt in attempts {
-        if attempt.operation != AccountingOperation::Assistant {
-            continue;
-        }
-        if !seen.insert(attempt.attempt.as_str()) {
-            continue;
-        }
-        let Some(request) = attempt.request_cache.as_ref() else {
-            continue;
-        };
-        let resolved_reason = resolve_boundary_reason(attempt, &attempts_by_id, boundaries);
-        if request.previous_coding_attempt.is_none()
-            && !resolved_reason.is_some_and(PrefixBoundaryReason::is_required)
-        {
-            continue;
-        }
-        let observed_cache_read = attempt.usage.cache_read().map(|f| f.count().value());
-        let class = classify_break(
-            request.coding_comparison.as_ref(),
-            resolved_reason,
-            observed_cache_read,
-        );
+) -> Option<PrefixBreakClass> {
+    let request = attempt.request_cache.as_ref()?;
+    let reason = resolve_boundary_reason(attempt, attempts_by_id, boundaries);
+    if request.previous_coding_attempt.is_none()
+        && !reason.is_some_and(PrefixBoundaryReason::is_required)
+    {
+        return None;
+    }
+    Some(classify_break(
+        request.coding_comparison.as_ref(),
+        reason,
+        attempt
+            .usage
+            .cache_read()
+            .map(|field| field.count().value()),
+    ))
+}
+
+impl PrefixBreakSummary {
+    pub(crate) fn publish(&self, diagnostics: &ContextDiagnostics) {
+        diagnostics.add(ContextDiagnosticKind::PrefixBreakAvoidable, self.avoidable);
+        diagnostics.add(ContextDiagnosticKind::PrefixBreakRequired, self.required);
+        diagnostics.add(ContextDiagnosticKind::PrefixBreakUnknown, self.unknown);
+    }
+
+    pub(crate) fn record(&mut self, class: PrefixBreakClass) {
         match class {
             PrefixBreakClass::Unchanged => {
-                summary.unchanged = summary.unchanged.saturating_add(1);
+                self.unchanged = self.unchanged.saturating_add(1);
             }
             PrefixBreakClass::Avoidable => {
-                summary.avoidable = summary.avoidable.saturating_add(1);
-                diagnostics.record(ContextDiagnosticKind::PrefixBreakAvoidable);
+                self.avoidable = self.avoidable.saturating_add(1);
             }
             PrefixBreakClass::Required(reason) => {
-                summary.required = summary.required.saturating_add(1);
-                let count = summary
-                    .required_by_reason
-                    .entry(reason.as_str())
-                    .or_insert(0);
+                self.required = self.required.saturating_add(1);
+                let count = self.required_by_reason.entry(reason.as_str()).or_insert(0);
                 *count = count.saturating_add(1);
-                diagnostics.record(ContextDiagnosticKind::PrefixBreakRequired);
             }
             PrefixBreakClass::Unknown => {
-                summary.unknown = summary.unknown.saturating_add(1);
-                diagnostics.record(ContextDiagnosticKind::PrefixBreakUnknown);
+                self.unknown = self.unknown.saturating_add(1);
             }
         }
     }
-    summary
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use grapt_session::history::accounting::AccountingRequest;
+    use grapt_session::history::accounting::{
+        AccountingOperation, AccountingRequest, AccountingSnapshot,
+    };
     use grapt_session::history::compaction_eval::CompactionRecoveryWindow;
     use grapt_store::event::request_cache::RequestCacheFact;
     use grapt_store::event::session_message::AssistantSelection;
@@ -326,10 +317,10 @@ mod tests {
         );
     }
 
-    #[test]
-    fn provenance_resolver_classifies_v1_compaction_model_switch_unknown_and_v2_avoidable(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let attempts = vec![
+    fn report_with_predecessors(
+        duplicate: bool,
+    ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+        let mut attempts = vec![
             make_attempt("a1", 1, None, None, None, Some(("openai", "gpt-5")))?,
             // v1 crossing compaction boundary at seq 5 -> Required(Compaction).
             make_attempt(
@@ -376,16 +367,77 @@ mod tests {
             window_5: dummy_window(5),
             window_10: dummy_window(10),
         }];
-        let diag = ContextDiagnostics::default();
-        let summary = summarize_prefix_breaks(&attempts, &boundaries, &diag);
-        assert_eq!(summary.required, 2);
-        assert_eq!(summary.required_by_reason.get("compaction"), Some(&1));
+        if duplicate {
+            attempts.reverse();
+            attempts.push(make_attempt("a2", 26, Some("a1"), None, None, None)?);
+        }
+        let snapshot = AccountingSnapshot {
+            session: "ses_breaks".parse()?,
+            last_seq: Some(26),
+            events_read: 6,
+            bytes_read: 100,
+            enumeration_complete: true,
+            operational_coverage_complete: true,
+            attempts,
+        };
+        let eval = grapt_session::history::compaction_eval::CompactionEvalSnapshot {
+            boundaries,
+            lifecycle: Default::default(),
+            rows_read: 1,
+            bytes_read: 10,
+            complete: true,
+        };
+        Ok(serde_json::to_value(crate::usage_accounting::report(
+            snapshot,
+            Some(&eval),
+            None,
+        )?)?)
+    }
+
+    #[test]
+    fn provenance_resolver_classifies_v1_compaction_model_switch_unknown_and_v2_avoidable(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let report = report_with_predecessors(false)?;
+        let recovery = &report["compaction_recovery"];
+        let summary = &recovery["prefix_breaks"];
+        assert_eq!(summary["required"], 2);
+        assert_eq!(summary["required_by_reason"]["compaction"], 1);
+        assert_eq!(summary["required_by_reason"]["model-or-route-switch"], 1);
+        assert_eq!(summary["unknown"], 1);
+        assert_eq!(summary["avoidable"], 1);
+        let counters = &recovery["diagnostics"]["counters"];
+        assert_eq!(counters["context_prefix_break_required"], 2);
+        assert_eq!(counters["context_prefix_break_unknown"], 1);
+        assert_eq!(counters["context_prefix_break_avoidable"], 1);
+        Ok(())
+    }
+
+    #[test]
+    fn first_coding_break_counts_but_last_selection_resolves_predecessors(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // The last a2 lacks a selection, so a3 can no longer prove a model switch.
+        let report = report_with_predecessors(true)?;
+        let summary = &report["compaction_recovery"]["prefix_breaks"];
+        assert_eq!(summary["required"], 1);
         assert_eq!(
-            summary.required_by_reason.get("model-or-route-switch"),
-            Some(&1)
+            summary["required_by_reason"],
+            serde_json::json!({"compaction": 1})
         );
-        assert_eq!(summary.unknown, 1);
-        assert_eq!(summary.avoidable, 1);
+        assert_eq!(summary["unknown"], 2);
+        assert_eq!(summary["avoidable"], 1);
+        assert_eq!(summary["unchanged"], 0);
+        assert_eq!(
+            report["compaction_recovery"]["reconciled_attempts"]["coding"],
+            5
+        );
+        assert_eq!(
+            report["attempts"][3]["request_cache"]["prefix_break"]["reason"],
+            "compaction"
+        );
+        assert_eq!(
+            report["attempts"][5]["request_cache"]["prefix_break"]["class"],
+            "unknown"
+        );
         Ok(())
     }
 }

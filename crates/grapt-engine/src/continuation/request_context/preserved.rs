@@ -4,22 +4,17 @@
 use std::collections::BTreeSet;
 
 use grapt_provider::CodexInputItem;
-use grapt_session::inbox::{ExposedStore, Inbox, PromotedInputKind, PromotedMessage};
+use grapt_session::inbox::{ExposedStore, Inbox, PromotedMessage};
 use grapt_types::EventSeq;
 
 use crate::response_order::ResponseOrder;
 
-use super::assistant::{self, AssistantScope};
-use super::exchanges;
-use super::lineage::{self, ForkLineage};
-use super::{
-    push_delivered_rows, refuse_declared_overflow, Conversation, RequestContextConfig, UserWindow,
-};
+use super::lineage::ForkLineage;
+use super::{Kind, RequestContextConfig, Segment, UserWindow};
 use crate::continuation::context_error::ContextError;
 use crate::continuation::retained::RetainedContext;
 use crate::continuation::rows::{context_item_sizes, ContextBytes, MAX_CONTINUATION_ROWS};
 use crate::continuation::tool_outputs::ToolOutputFormatHost;
-use crate::continuation::user_input::{self, FailedInputDisposition};
 
 /// Durable items reconstructed verbatim for `[0..until)` ahead of a compaction
 /// boundary delta and summary.
@@ -135,54 +130,6 @@ pub(crate) fn has_promoted_instruction_updates(
     Ok(count > 1)
 }
 
-fn load_prefix_users<S: ExposedStore>(
-    config: &RequestContextConfig<'_>,
-    inbox: &Inbox<S>,
-    prefix_until: EventSeq,
-    ceiling: u64,
-    current_input_seq: u64,
-) -> Result<(UserWindow, Option<u64>), ContextError> {
-    let mut users = inbox
-        .promoted_messages_window(config.session, prefix_until, MAX_CONTINUATION_ROWS)
-        .map_err(ContextError::UserHistoryUnreadable)?;
-    users.retain(|user| user.seq < ceiling);
-    users.sort_by_key(|user| user.seq);
-    let mut trimmable_failed_users = BTreeSet::new();
-    let mut omitted_failed_users = BTreeSet::new();
-    for user in &mut users {
-        match user_input::omit_failed_input(
-            inbox,
-            config.artifacts,
-            config.session,
-            config.input,
-            user,
-        )? {
-            FailedInputDisposition::TrimmableOnOverflow => {
-                trimmable_failed_users.insert(user.seq);
-            }
-            FailedInputDisposition::Omitted => {
-                omitted_failed_users.insert(user.seq);
-            }
-            FailedInputDisposition::Keep => {}
-        }
-    }
-    let first_user = users
-        .iter()
-        .find(|user| user.kind == PromotedInputKind::User)
-        .map(|user| user.seq)
-        .filter(|seq| *seq != current_input_seq);
-    Ok((
-        UserWindow {
-            users,
-            ceiling,
-            current_input: current_input_seq,
-            trimmable_failed_users,
-            omitted_failed_users,
-        },
-        first_user,
-    ))
-}
-
 /// Reconstruct `[0..prefix_until)` using the exact durable projection rules so
 /// post-compaction and post-restart wire bytes match the pre-compaction prefix.
 fn assemble_preserved_prefix<S: ExposedStore>(
@@ -195,127 +142,39 @@ fn assemble_preserved_prefix<S: ExposedStore>(
     reasoning_bytes: &mut usize,
 ) -> Result<AssembledPreservedPrefix, ContextError> {
     let ceiling = prefix_until.value().min(window_ceiling);
-    let (prefix_window, first_user) =
-        load_prefix_users(config, inbox, prefix_until, ceiling, current_input_seq)?;
-    refuse_declared_overflow(config, host, inbox, None, Some(prefix_until))?;
-    let history = exchanges::durable_history(config, host, inbox, None, Some(prefix_until))?;
-    let mut conversation = Conversation::default();
-    for user in &prefix_window.users {
-        conversation.push(user.seq, user_input::input(config.artifacts, user, host)?)?;
-    }
-    lineage::push_subagent_boundary(
-        config,
-        &mut conversation,
-        lineage,
-        ceiling,
-        None,
-        Some(prefix_until),
-    )?;
-    let scope = AssistantScope {
-        ceiling,
-        inherited_before: lineage.inherited_before,
-        summarized: Some(retained.source_head.value()),
-        rewritten_at: Some(retained.rewritten_at),
-        preserved_prefix_until: Some(prefix_until),
-    };
-    let projection = assistant::push_assistant_content(
-        config,
-        &mut conversation,
-        &history,
-        host.builtin_tools(),
-        &scope,
-        reasoning_bytes,
-    )?;
-    let _ = exchanges::push_tool_exchanges(
+    let mut users = inbox
+        .promoted_messages_window(config.session, prefix_until, MAX_CONTINUATION_ROWS)
+        .map_err(ContextError::UserHistoryUnreadable)?;
+    users.retain(|user| user.seq < ceiling);
+    users.sort_by_key(|user| user.seq);
+    let prefix_window = UserWindow::project(config, inbox, users, ceiling, current_input_seq)?;
+    let projected = Segment::load(
         config,
         host,
         inbox,
-        &mut conversation,
-        &history,
-        &prefix_window,
-        &projection.native_search_calls,
-    )?;
-    push_delivered_rows(
+        None,
+        Some(prefix_until),
+        Kind::Preserved(retained),
+    )?
+    .project(
         config,
+        host,
         inbox,
-        &mut conversation,
-        &history.messages,
-        (None, Some(prefix_until)),
-        ceiling,
+        &prefix_window,
+        lineage,
+        reasoning_bytes,
     )?;
-    // Merge preserved unknown-effect notices BEFORE ResponseOrder::prepare and
-    // target/join validation so nested unknown effects never split tool groups
-    // and `is_valid_for_target` checks the exact emitted sequence.
-    let shown: BTreeSet<u64> = conversation.rows.iter().map(|(seq, _)| *seq).collect();
-    let mut unknown_notices = BTreeSet::new();
-    for (seq, notice) in crate::continuation::unknown_effects::notices_in_prefix(
-        inbox.store(),
-        config.session,
-        ceiling,
-        &shown,
-    )? {
-        conversation.push(seq, notice)?;
-        unknown_notices.insert(seq);
-    }
-    finalize_preserved_prefix(
-        prefix_until.value(),
-        conversation,
-        history,
-        prefix_window,
-        first_user,
-        unknown_notices,
-    )
-}
-
-fn finalize_preserved_prefix(
-    until: u64,
-    conversation: Conversation,
-    history: exchanges::DurableHistory,
-    prefix_window: UserWindow,
-    first_user: Option<u64>,
-    unknown_notices: BTreeSet<u64>,
-) -> Result<AssembledPreservedPrefix, ContextError> {
-    let Conversation {
-        mut rows,
-        mut bytes,
-        mail,
-        recorded,
-        unknown_effects,
-    } = conversation;
-    rows.sort_by_key(|(seq, _)| *seq);
-    if rows.windows(2).any(|pair| pair[0].0 == pair[1].0) {
-        return Err("two preserved prefix items claim the same durable sequence".into());
-    }
-    let mut response_order = ResponseOrder::prepare(
-        &rows,
-        &history.messages,
-        &history.calls.as_slice(),
-        &recorded,
-    )
-    .map_err(|error| error.to_string())?;
-    let stranded = response_order.take_stranded_reasoning(&rows);
-    rows.retain(|(seq, item)| {
-        let kept = !stranded.contains(seq);
-        if !kept {
-            bytes = bytes.saturating_sub(context_item_sizes(item));
-        }
-        kept
-    });
-    let messages = history
-        .messages
-        .into_iter()
-        .filter(|message| response_order.contains_message(message))
-        .collect();
+    let first_user = prefix_window.first_user();
     Ok(AssembledPreservedPrefix {
-        until,
+        until: prefix_until.value(),
         users: prefix_window.users,
-        messages,
-        rows,
-        bytes,
-        response_order,
-        mail,
-        unknown_notices,
-        unknown_effects,
+        messages: projected.messages,
+        rows: projected.rows,
+        bytes: projected.bytes,
+        response_order: projected.response_order,
+        mail: projected.mail,
+        unknown_notices: projected.unknown_notices,
+        unknown_effects: projected.unknown_effects,
         trimmable_failed_users: prefix_window.trimmable_failed_users,
         omitted_failed_users: prefix_window.omitted_failed_users,
         first_user,
@@ -478,10 +337,8 @@ pub(super) fn finalize_preserved_and_retained<S: ExposedStore>(
     tail: TailProjection<'_>,
     mut state: PreservedRetainedState<'_>,
 ) -> Result<FinalizedPreserved, ContextError> {
-    use crate::continuation::context_error::Bound;
-    use crate::continuation::rows::{
-        MAX_CONTEXT_BYTES, MAX_CONTEXT_IMAGE_BYTES, MAX_CONTEXT_ITEMS, MAX_REQUEST_IMAGES,
-    };
+    use crate::continuation::context_error::{check_bytes, Bound};
+    use crate::continuation::rows::MAX_CONTEXT_ITEMS;
     let check_and_parts = |preserved: Option<&AssembledPreservedPrefix>,
                            prefix_efforts: &EffortMap,
                            efforts: &EffortMap|
@@ -496,21 +353,7 @@ pub(super) fn finalize_preserved_and_retained<S: ExposedStore>(
                 .map(|value| value.as_str().len())
                 .sum::<usize>(),
         );
-        if bytes.text > MAX_CONTEXT_BYTES {
-            return Err(ContextError::over_bytes(Bound::Conversation, bytes.text));
-        }
-        if bytes.images > MAX_CONTEXT_IMAGE_BYTES {
-            return Err(ContextError::over_image_bytes(
-                Bound::Conversation,
-                bytes.images,
-            ));
-        }
-        if bytes.image_count > MAX_REQUEST_IMAGES {
-            return Err(ContextError::over_images(
-                Bound::Conversation,
-                bytes.image_count,
-            ));
-        }
+        check_bytes(Bound::Conversation, bytes)?;
         let grouped = preserved.map_or(0, |p| p.rows.len() + p.response_order.boundaries())
             + tail.rows.len()
             + tail.response_order.boundaries()

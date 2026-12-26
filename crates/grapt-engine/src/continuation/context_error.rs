@@ -195,6 +195,21 @@ impl ContextError {
     }
 }
 
+/// All projections report the first exceeded byte or image limit before
+/// checking item counts, retaining the caller's compaction boundary.
+pub(crate) fn check_bytes(bound: Bound, bytes: ContextBytes) -> Result<(), ContextError> {
+    if bytes.text > MAX_CONTEXT_BYTES {
+        return Err(ContextError::over_bytes(bound, bytes.text));
+    }
+    if bytes.images > MAX_CONTEXT_IMAGE_BYTES {
+        return Err(ContextError::over_image_bytes(bound, bytes.images));
+    }
+    if bytes.image_count > MAX_REQUEST_IMAGES {
+        return Err(ContextError::over_images(bound, bytes.image_count));
+    }
+    Ok(())
+}
+
 pub(crate) fn push_context(
     rows: &mut Vec<(u64, CodexInputItem)>,
     bytes: &mut ContextBytes,
@@ -205,21 +220,7 @@ pub(crate) fn push_context(
     let next = bytes
         .checked_add(length)
         .ok_or("conversation byte count overflowed")?;
-    if next.text > MAX_CONTEXT_BYTES {
-        return Err(ContextError::over_bytes(Bound::Conversation, next.text));
-    }
-    if next.images > MAX_CONTEXT_IMAGE_BYTES {
-        return Err(ContextError::over_image_bytes(
-            Bound::Conversation,
-            next.images,
-        ));
-    }
-    if next.image_count > MAX_REQUEST_IMAGES {
-        return Err(ContextError::over_images(
-            Bound::Conversation,
-            next.image_count,
-        ));
-    }
+    check_bytes(Bound::Conversation, next)?;
     if rows.len() >= MAX_CONTEXT_ITEMS {
         return Err(ContextError::over_items(
             Bound::Conversation,
@@ -261,24 +262,7 @@ fn retained_fit_inner(
     let retained_sizes = bytes
         .saturating_add(summary_sizes)
         .saturating_add(prefix_sizes);
-    if retained_sizes.text > MAX_CONTEXT_BYTES {
-        return Err(ContextError::over_bytes(
-            Bound::SummaryAndRetained,
-            retained_sizes.text,
-        ));
-    }
-    if retained_sizes.images > MAX_CONTEXT_IMAGE_BYTES {
-        return Err(ContextError::over_image_bytes(
-            Bound::SummaryAndRetained,
-            retained_sizes.images,
-        ));
-    }
-    if retained_sizes.image_count > MAX_REQUEST_IMAGES {
-        return Err(ContextError::over_images(
-            Bound::SummaryAndRetained,
-            retained_sizes.image_count,
-        ));
-    }
+    check_bytes(Bound::SummaryAndRetained, retained_sizes)?;
     if exceeds_item_bound(items, prefix.len(), summary, provider) {
         let retained = retained_items(items, prefix.len(), summary, provider);
         return Err(ContextError::over_items(

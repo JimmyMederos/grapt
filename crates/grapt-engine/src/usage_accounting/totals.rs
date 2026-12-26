@@ -1,82 +1,112 @@
 use grapt_session::history::accounting::{
     AccountingAttempt, AccountingOperation, AccountingSnapshot,
 };
+use grapt_types::{TokenCount, TokenCountError};
 use serde_json::{json, Value};
 
-/// Whether no more of this attempt can be observed. A cache refresh has no
-/// Step to end it: without its usage, its bill stays unknown.
-fn settled(attempt: &AccountingAttempt) -> bool {
-    match attempt.operation {
-        AccountingOperation::CacheRefresh { .. } => true,
-        AccountingOperation::Assistant
-        | AccountingOperation::Compaction
-        | AccountingOperation::Unknown => attempt.step_terminal.is_some(),
-    }
+const FIELDS: [&str; 8] = [
+    "input_total",
+    "input_fresh",
+    "legacy_input_ambiguous",
+    "output",
+    "reasoning",
+    "cache_read",
+    "cache_write",
+    "total",
+];
+
+#[derive(Default)]
+struct Subtotal {
+    // Preserve the first failure of each field until all price and latency
+    // checks have succeeded. Missing observations must stay distinct from zero.
+    tokens: Option<Result<TokenCount, TokenCountError>>,
+    observed: usize,
+    unavailable: usize,
 }
 
-pub(super) fn unbilled_refresh(attempt: &AccountingAttempt) -> bool {
-    attempt.unbilled && matches!(attempt.operation, AccountingOperation::CacheRefresh { .. })
+#[derive(Default)]
+pub(super) struct Totals {
+    fields: [Subtotal; FIELDS.len()],
+    dispatched: usize,
+    observed: usize,
+    unavailable: usize,
+    pending: usize,
 }
 
-pub(super) fn usage_outcome(attempt: &AccountingAttempt) -> Value {
-    let usage = &attempt.usage;
-    if [
-        usage.input_total(),
-        usage.input_fresh(),
-        usage.legacy_input(),
-        usage.output(),
-        usage.reasoning(),
-        usage.cache_read(),
-        usage.cache_write(),
-        usage.total(),
-    ]
-    .iter()
-    .any(|field| field.is_some())
-    {
-        json!({"status":"observed"})
-    } else if unbilled_refresh(attempt) {
-        json!({"status":"unbilled","reason":"provider-refused-unbilled"})
-    } else if settled(attempt) {
-        json!({"status":"unavailable","reason":"provider-usage-not-recorded"})
-    } else {
-        json!({"status":"pending","reason":"attempt-not-terminal"})
-    }
-}
-
-pub(super) fn session(snapshot: &AccountingSnapshot, subtotals: &Value) -> Value {
-    let mut observed = 0;
-    let mut unavailable = 0;
-    let mut pending = 0;
-    for attempt in &snapshot.attempts {
-        if !settled(attempt) {
-            pending += 1;
+impl Totals {
+    /// Account for a physical attempt and emit its outcome at the same time.
+    pub(super) fn observe(&mut self, attempt: &AccountingAttempt) -> Value {
+        let usage = &attempt.usage;
+        let refresh = matches!(attempt.operation, AccountingOperation::CacheRefresh { .. });
+        let unbilled = refresh && attempt.unbilled;
+        // A cache refresh has no Step to end it. An unsettled attempt can
+        // already have observed usage and still prevent complete coverage.
+        let settled = refresh || attempt.step_terminal.is_some();
+        self.dispatched += usize::from(attempt.send_permitted);
+        self.pending += usize::from(!settled);
+        let mut observed = false;
+        let fields = [
+            usage.input_total(),
+            usage.input_fresh(),
+            usage.legacy_input(),
+            usage.output(),
+            usage.reasoning(),
+            usage.cache_read(),
+            usage.cache_write(),
+            usage.total(),
+        ];
+        for (sum, field) in self.fields.iter_mut().zip(fields) {
+            if let Some(field) = field {
+                observed = true;
+                sum.observed += 1;
+                sum.tokens = Some(match sum.tokens {
+                    Some(prior) => prior.and_then(|count| count.checked_add(field.count())),
+                    None => Ok(field.count()),
+                });
+            } else if !unbilled {
+                sum.unavailable += 1;
+            }
         }
-        match usage_outcome(attempt)["status"].as_str() {
-            Some("observed") => observed += 1,
-            Some("unavailable") => unavailable += 1,
-            _ => {}
+        if observed {
+            self.observed += 1;
+            json!({"status":"observed"})
+        } else if unbilled {
+            json!({"status":"unbilled","reason":"provider-refused-unbilled"})
+        } else if settled {
+            self.unavailable += 1;
+            json!({"status":"unavailable","reason":"provider-usage-not-recorded"})
+        } else {
+            json!({"status":"pending","reason":"attempt-not-terminal"})
         }
     }
-    let complete =
-        snapshot.enumeration_complete && snapshot.operational_coverage_complete && pending == 0;
-    let mut tokens = serde_json::Map::new();
-    if let Some(fields) = subtotals.as_object() {
-        for (name, field) in fields {
-            let known =
-                complete && field["unavailable_attempts"] == 0 && !field["tokens"].is_null();
-            tokens.insert(name.clone(), if known {
-                json!({"status":"observed","tokens":field["tokens"]})
+
+    pub(super) fn finish(
+        self,
+        snapshot: &AccountingSnapshot,
+    ) -> Result<(Value, Value), TokenCountError> {
+        let complete = snapshot.enumeration_complete
+            && snapshot.operational_coverage_complete
+            && self.pending == 0;
+        let mut subtotals = serde_json::Map::new();
+        let mut tokens = serde_json::Map::new();
+        for (name, sum) in FIELDS.into_iter().zip(self.fields) {
+            let count = sum.tokens.transpose()?.map(|v| v.value());
+            subtotals.insert(name.into(), json!({"tokens":count,"observed_attempts":sum.observed,
+                "unavailable_attempts":sum.unavailable,"scope":"enumerated-attempts-observed-usage-only"}));
+            tokens.insert(name.into(), if complete && sum.unavailable == 0 && count.is_some() {
+                json!({"status":"observed","tokens":count})
             } else {
                 json!({"status":"unavailable","reason":"usage-not-observed-for-every-dispatched-attempt"})
             });
         }
+        let session = json!({"status":if complete {"complete"} else {"incomplete"},
+            "scope":"dispatched-attempt-outcomes",
+            "reason":if !snapshot.enumeration_complete {Some("event-page-bound")}
+                else if !snapshot.operational_coverage_complete {Some("historical-attempt-coverage-unavailable")}
+                else if self.pending != 0 {Some("attempt-not-terminal")} else {None},
+            "dispatched_attempts":self.dispatched,
+            "observed_usage_attempts":self.observed,"unavailable_usage_attempts":self.unavailable,
+            "pending_attempts":self.pending,"tokens":tokens});
+        Ok((session, Value::Object(subtotals)))
     }
-    json!({"status":if complete {"complete"} else {"incomplete"},
-        "scope":"dispatched-attempt-outcomes",
-        "reason":if !snapshot.enumeration_complete {Some("event-page-bound")}
-            else if !snapshot.operational_coverage_complete {Some("historical-attempt-coverage-unavailable")}
-            else if pending != 0 {Some("attempt-not-terminal")} else {None},
-        "dispatched_attempts":snapshot.attempts.iter().filter(|a|a.send_permitted).count(),
-        "observed_usage_attempts":observed,"unavailable_usage_attempts":unavailable,
-        "pending_attempts":pending,"tokens":tokens})
 }
