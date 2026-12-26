@@ -79,6 +79,16 @@ impl crate::response_order::CallPositions for &[StoredCall] {
             .find(|held| held.call == *call)
             .map(|held| EventSeq::new(held.seq))
     }
+
+    fn lookup(&self) -> impl Fn(&ToolCallId) -> Option<EventSeq> {
+        let mut positions = std::collections::HashMap::with_capacity(self.len());
+        for held in *self {
+            positions
+                .entry(&held.call)
+                .or_insert(EventSeq::new(held.seq));
+        }
+        move |call| positions.get(call).copied()
+    }
 }
 
 /// Read provenance for public image causes, derived from durable identities.

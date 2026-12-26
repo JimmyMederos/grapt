@@ -8,17 +8,17 @@
 
 use std::fmt::Write as _;
 
-use grapt_provider::ToolName;
 use grapt_session::inbox::Inbox;
 use grapt_store::artifact::{ArtifactStore, FilesystemArtifactStore, ReadBudget};
-use grapt_store::event::session_tool_terminal::{self, StoredTerminal};
+#[cfg(test)]
+use grapt_store::event::session_tool_terminal;
 use grapt_store::write::EventStore;
 use grapt_types::{ArtifactId, ArtifactRef, MessageId, SessionId, ToolCallId, ToolTerminalOutcome};
 
 use crate::continuation::output_bounding::is_shell_tool;
-use crate::continuation::reused::{ReusedCalls, ReusedCallsError};
-use crate::continuation::rows::{BoundedWindow, WindowError, MAX_CONTINUATION_ROWS};
-use crate::continuation::tool_history;
+use crate::continuation::reused::ReusedCallsError;
+use crate::continuation::rows::{WindowError, MAX_CONTINUATION_ROWS};
+use crate::continuation::tool_history::ToolWindow;
 use crate::continuation::tool_outputs::ToolOutputFormatHost;
 
 const MAX_USER_BYTES: usize = 16 * 1024;
@@ -239,16 +239,23 @@ pub fn collect_tool_receipts(
     session: &SessionId,
     until: grapt_types::EventSeq,
 ) -> Result<(Vec<SettledToolReceipt>, bool), RetainedFactsError> {
-    let terminals = model_terminals(store, session, None, until, MAX_LEDGER_CALLS + 1)?;
+    let window = model_terminals(store, session, None, until, MAX_LEDGER_CALLS + 1)?;
+    let terminals = &window.rows;
     if terminals.is_empty() {
         return Ok((Vec::new(), false));
     }
     let omitted = terminals.len() > MAX_LEDGER_CALLS;
-    let reused = ReusedCalls::read(store, session)?;
+    let reader = ToolWindow::read(store.into(), session, artifacts, host, window.bounds())?;
+    let targets: Vec<_> = terminals
+        .iter()
+        .take(MAX_LEDGER_CALLS)
+        .rev()
+        .map(|(seq, fact)| reader.reused.label(fact.call(), *seq))
+        .collect();
+    let calls = reader.select(&targets, &window.visibility)?;
     let mut receipts = Vec::with_capacity(terminals.len().min(MAX_LEDGER_CALLS));
-    for (seq, fact) in terminals.iter().take(MAX_LEDGER_CALLS).rev() {
-        let call_id = reused.label(fact.call(), *seq);
-        let (tool, arguments) = match called(store, artifacts, host, session, &call_id, until)? {
+    for ((_, fact), call_id) in terminals.iter().take(MAX_LEDGER_CALLS).rev().zip(targets) {
+        let (tool, arguments) = match calls.get(&call_id)? {
             Some((tool, arguments)) => (tool, arguments),
             None => ("unknown tool".to_owned(), String::new()),
         };
@@ -302,7 +309,8 @@ pub fn tool_ledger(
     let after = from_seq
         .and_then(|seq| seq.value().checked_sub(1))
         .map(grapt_types::EventSeq::new);
-    let terminals = model_terminals(store, session, after, until, MAX_LEDGER_CALLS + 1)?;
+    let window = model_terminals(store, session, after, until, MAX_LEDGER_CALLS + 1)?;
+    let terminals = &window.rows;
     if terminals.is_empty() {
         return Ok(());
     }
@@ -317,44 +325,18 @@ pub fn tool_ledger(
         },
         terminals.len().min(MAX_LEDGER_CALLS)
     );
+    // The ledger historically resolves the recorded id, unlike receipts
+    // which label it at the terminal's sequence.
+    let reader = window.reader(store, session, artifacts, host)?;
+    let calls = reader.select(&window.targets(MAX_LEDGER_CALLS), &window.visibility)?;
     for (_, fact) in terminals.iter().take(MAX_LEDGER_CALLS).rev() {
-        let (tool, arguments) = match called(store, artifacts, host, session, fact.call(), until)? {
+        let (tool, arguments) = match calls.get(fact.call())? {
             Some((tool, arguments)) => (tool, preview(&arguments)),
             None => ("unknown tool".to_owned(), String::new()),
         };
         let _ = writeln!(facts, "- {tool} {arguments} -> {}", outcome(fact.outcome()));
     }
     Ok(())
-}
-
-/// The recorded tool name and exact arguments of one call before `until`.
-pub(super) fn called(
-    store: &EventStore,
-    artifacts: &FilesystemArtifactStore,
-    host: &dyn ToolOutputFormatHost,
-    session: &SessionId,
-    call: &ToolCallId,
-    until: grapt_types::EventSeq,
-) -> Result<Option<(String, String)>, RetainedFactsError> {
-    let window = BoundedWindow {
-        from: None,
-        until: Some(until),
-        max_rows: MAX_CONTINUATION_ROWS,
-    };
-    Ok(
-        tool_history::stored_calls_for(store, session, artifacts, host, window, Some(call), None)?
-            .into_iter()
-            .next()
-            .map(|call| {
-                (
-                    call.tool
-                        .as_ref()
-                        .map_or("unknown tool", ToolName::as_str)
-                        .to_owned(),
-                    call.arguments.as_str().to_owned(),
-                )
-            }),
-    )
 }
 
 pub(super) fn preview(arguments: &str) -> String {
@@ -678,61 +660,8 @@ fn receipt_outcome(outcome: &ToolTerminalOutcome, status: Option<ShellStatus>) -
     }
 }
 
-/// The newest model-visible tool terminals in `(after, until)`, newest first,
-/// at most `limit`. Nested CodeMode effects are their parent call's business,
-/// as elsewhere in continuation, and rewound calls are excluded.
-pub(super) fn model_terminals(
-    store: &EventStore,
-    session: &SessionId,
-    after: Option<grapt_types::EventSeq>,
-    until: grapt_types::EventSeq,
-    limit: usize,
-) -> Result<Vec<(u64, session_tool_terminal::ToolTerminalFact)>, RetainedFactsError> {
-    let after = after
-        .map(|after| i64::try_from(after.value()))
-        .transpose()
-        .map_err(RetainedFactsError::WindowOutOfRange)?
-        .unwrap_or(-1);
-    let until = i64::try_from(until.value()).map_err(RetainedFactsError::CutOutOfRange)?;
-    let limit = i64::try_from(limit).map_err(RetainedFactsError::LedgerBoundOutOfRange)?;
-    let visible =
-        grapt_store::history_visibility::HistoryVisibility::read(store.connection(), session)?
-            .sql("e.seq");
-    let data = grapt_store::stored_terminal::bounded_column("e.data");
-    let mut statement = store
-        .connection()
-        .prepare(&format!(
-            "SELECT e.seq, {data} FROM event e
-             WHERE e.aggregate_family = 'session' AND e.aggregate_id = ?1
-               AND e.type = 'session.tool.terminal.1' AND e.seq > ?4 AND e.seq < ?2
-               AND {visible}
-               AND NOT EXISTS (SELECT 1 FROM event n WHERE n.aggregate_family = 'session'
-                   AND n.aggregate_id = e.aggregate_id AND n.type = 'session.tool.nested.started.1'
-                   AND json_valid(n.data) AND json_valid(e.data)
-                   AND json_extract(n.data, '$.attempt') = json_extract(e.data, '$.attempt')
-                   AND json_extract(n.data, '$.call') = json_extract(e.data, '$.call'))
-             ORDER BY e.seq DESC LIMIT ?3"
-        ))
-        .map_err(RetainedFactsError::Sqlite)?;
-    let rows = statement
-        .query_map((session.as_str(), until, limit, after), |row| {
-            Ok((
-                row.get::<_, i64>(0)?,
-                grapt_store::stored_terminal::classify(row, 1)?,
-            ))
-        })
-        .map_err(RetainedFactsError::UnreadableLedger)?;
-    let mut terminals = Vec::new();
-    for row in rows {
-        let (seq, data) = row.map_err(RetainedFactsError::Sqlite)?;
-        let seq = u64::try_from(seq).map_err(RetainedFactsError::NegativeTerminalSequence)?;
-        let StoredTerminal::Readable(fact) = data else {
-            continue;
-        };
-        terminals.push((seq, fact));
-    }
-    Ok(terminals)
-}
+mod ledger;
+pub(super) use ledger::model_terminals;
 
 #[derive(Debug, thiserror::Error)]
 pub enum RetainedFactsError {
@@ -771,6 +700,7 @@ impl From<RetainedFactsError> for String {
 
 #[cfg(test)]
 mod tests {
+    mod batch;
     use super::*;
 
     #[test]

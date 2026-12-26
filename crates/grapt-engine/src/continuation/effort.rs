@@ -191,7 +191,7 @@ pub(crate) fn surviving(input: &[CodexInputItem], turn_end: usize) -> Vec<CodexI
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use grapt_provider::{EffortMode, EffortPolicy, ProtocolFamily};
     use grapt_session::history::{AssistantMessage, HistoryRow, MessageHistory};
@@ -330,7 +330,7 @@ mod tests {
         )
     }
 
-    fn append_committed_assistant(
+    pub(crate) fn append_committed_assistant(
         store: &mut grapt_store::EventStore,
         session: &grapt_types::SessionId,
         writer: grapt_store::FencedWriter,

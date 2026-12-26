@@ -13,11 +13,10 @@ use grapt_session::inbox::Inbox;
 use grapt_session::SessionHistoryStore;
 use grapt_store::artifact::FilesystemArtifactStore;
 use grapt_store::event::session_tool_terminal;
-use grapt_store::write::EventStore;
 use grapt_types::{MessageId, SessionId, ToolTerminalOutcome};
 
 use crate::continuation::retained;
-use crate::continuation::retained_facts::{called, model_terminals, preview, RetainedFactsError};
+use crate::continuation::retained_facts::{model_terminals, preview, RetainedFactsError};
 use crate::continuation::rows::MAX_CONTINUATION_ROWS;
 use crate::continuation::tool_outputs::ToolOutputFormatHost;
 
@@ -122,16 +121,33 @@ pub fn repeated_since_compaction<S: grapt_session::inbox::ExposedStore>(
     let store = inbox.store();
     let open = grapt_types::EventSeq::new(i64::MAX.unsigned_abs());
     let since = model_terminals(store, session, Some(head), open, MAX_REPEAT_WINDOW + 1)?;
-    if since.is_empty() || since.len() > MAX_REPEAT_WINDOW {
+    if since.rows.is_empty() || since.rows.len() > MAX_REPEAT_WINDOW {
         return Ok(None);
     }
-    let summarized = model_terminals(store, session, None, retained.from, MAX_REPEAT_WINDOW)?
-        .iter()
-        .map(|(_, fact)| key(store, artifacts, host, session, fact, retained.from))
-        .collect::<Result<Vec<_>, RepetitionReadError>>()?;
+    let prior = model_terminals(store, session, None, retained.from, MAX_REPEAT_WINDOW)?;
+    let mut summarized = Vec::new();
+    if !prior.rows.is_empty() {
+        let reader = prior.reader(store, session, artifacts, host)?;
+        let calls = reader
+            .select(&prior.targets(MAX_REPEAT_WINDOW), &prior.visibility)
+            .map_err(RetainedFactsError::from)?;
+        for (_, fact) in &prior.rows {
+            summarized.push(key(
+                fact,
+                calls.get(fact.call()).map_err(RetainedFactsError::from)?,
+            )?);
+        }
+    }
+    let reader = since.reader(store, session, artifacts, host)?;
+    let calls = reader
+        .select(&since.targets(MAX_REPEAT_WINDOW), &since.visibility)
+        .map_err(RetainedFactsError::from)?;
     let mut repeated = None;
-    for (_, fact) in &since {
-        let key = key(store, artifacts, host, session, fact, open)?;
+    for (_, fact) in &since.rows {
+        let key = key(
+            fact,
+            calls.get(fact.call()).map_err(RetainedFactsError::from)?,
+        )?;
         if !summarized.contains(&key) {
             return Ok(None);
         }
@@ -142,7 +158,7 @@ pub fn repeated_since_compaction<S: grapt_session::inbox::ExposedStore>(
     Ok(repeated.map(|key| {
         format!(
             "the {} tool call(s) since the last compaction repeat results it already summarized ({} {}); compacting again would not make progress",
-            since.len(),
+            since.rows.len(),
             key.tool,
             preview(&key.arguments),
         )
@@ -150,15 +166,10 @@ pub fn repeated_since_compaction<S: grapt_session::inbox::ExposedStore>(
 }
 
 fn key(
-    store: &EventStore,
-    artifacts: &FilesystemArtifactStore,
-    host: &dyn ToolOutputFormatHost,
-    session: &SessionId,
     fact: &session_tool_terminal::ToolTerminalFact,
-    until: grapt_types::EventSeq,
+    call: Option<(String, String)>,
 ) -> Result<CallKey, RepetitionReadError> {
-    let (tool, arguments) = called(store, artifacts, host, session, fact.call(), until)?
-        .ok_or(RepetitionReadError::MissingCall)?;
+    let (tool, arguments) = call.ok_or(RepetitionReadError::MissingCall)?;
     let reference = |output: &Option<grapt_types::ToolTerminalArtifact>| {
         output.as_ref().map(|output| {
             (

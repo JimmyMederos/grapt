@@ -5,23 +5,31 @@
 use std::collections::{HashMap, HashSet};
 
 use grapt_provider::ToolName;
-use grapt_session::SessionHistoryStore;
 use grapt_store::artifact::FilesystemArtifactStore;
 use grapt_store::session_event_queries::{scoped_rows, Scope};
 use grapt_store::write::EventStore;
 use grapt_types::{EventSeq, MessageId, SessionId, ToolCallId, ToolExecution};
 
 use super::artifact_reads::{read_text as read_artifact_text, ArtifactReadError};
-use super::reused::{model_terminals, ReusedCalls, ReusedCallsError};
+use super::reused::{ReusedCalls, ReusedCallsError};
 use super::rows::{
     charge_recent, BoundedWindow, DurableToolHistory, LocalImageRead, PermissionCall, StoredCall,
-    StoredOutput, StoredToolProjection, WindowError, MAX_CONTEXT_BYTES, MAX_CONTINUATION_ROWS,
-    TOOL_CALL_LABEL,
+    StoredOutput, StoredToolProjection, WindowError, MAX_CONTINUATION_ROWS, TOOL_CALL_LABEL,
 };
-use super::tool_outputs::{self, PermissionAskRow, ToolOutputAssemblyError, ToolOutputFormatHost};
+use super::tool_outputs::{PermissionAskRow, ToolOutputAssemblyError, ToolOutputFormatHost};
 use super::tool_policies::{
     tool_matches_permission, EDIT_TOOL, READ_TOOL, SHELL_TOOL, VIEW_IMAGE_TOOL, WRITE_TOOL,
 };
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static PERMISSION_QUERIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+pub(super) mod selected;
+mod window;
+pub use window::ToolRead;
+pub(super) use window::ToolWindow;
 
 #[derive(Debug)]
 pub struct ToolIdentity {
@@ -114,22 +122,23 @@ impl From<ToolRowsError> for String {
     }
 }
 
-pub fn permission_calls(
-    store: &EventStore,
+pub fn permission_calls<'a>(
+    source: impl Into<ToolRead<'a>>,
     session: &SessionId,
     host: &dyn ToolOutputFormatHost,
     from: Option<EventSeq>,
     until: Option<EventSeq>,
 ) -> Result<Vec<PermissionCall>, ToolRowsError> {
-    let reused = ReusedCalls::read(store, session)?;
+    let source = source.into();
+    let labels = source.labels(session)?;
     permission_calls_for(
-        store,
+        source.store,
         session,
         host,
         (from, until),
         None,
         MAX_CONTINUATION_ROWS,
-        &reused,
+        &labels,
     )
 }
 
@@ -143,6 +152,8 @@ pub fn permission_calls_for(
     max_rows: usize,
     reused: &ReusedCalls,
 ) -> Result<Vec<PermissionCall>, ToolRowsError> {
+    #[cfg(test)]
+    PERMISSION_QUERIES.set(PERMISSION_QUERIES.get() + 1);
     let rows = scoped_rows(
         store,
         session,
@@ -269,14 +280,15 @@ pub fn tool_identities(
 }
 
 /// Read durable `session.tool.call.projected.1` records for the requested window.
-pub fn tool_projections(
-    store: &EventStore,
+pub fn tool_projections<'a>(
+    source: impl Into<ToolRead<'a>>,
     session: &SessionId,
     (from, until): (Option<EventSeq>, Option<EventSeq>),
     max_rows: usize,
 ) -> Result<HashMap<ToolCallId, StoredToolProjection>, ToolRowsError> {
+    let source = source.into();
     let rows = scoped_rows(
-        store,
+        source.store,
         session,
         "session.tool.call.projected.1",
         from,
@@ -287,7 +299,7 @@ pub fn tool_projections(
     if rows.is_empty() {
         return Ok(HashMap::new());
     }
-    let reused = ReusedCalls::read(store, session)?;
+    let reused = source.labels(session)?;
     let mut projections = HashMap::new();
     for (seq, raw) in rows {
         let value = serde_json::from_str(&raw).map_err(ToolRowsError::ProjectionJson)?;
@@ -376,28 +388,25 @@ pub fn ensure_paired(
     }
 }
 
-pub fn stored_calls(
-    store: &EventStore,
+pub fn stored_calls<'a>(
+    store: impl Into<ToolRead<'a>>,
     session: &SessionId,
     artifacts: &FilesystemArtifactStore,
     host: &dyn ToolOutputFormatHost,
     from: Option<EventSeq>,
     until: Option<EventSeq>,
 ) -> Result<Vec<StoredCall>, ToolRowsError> {
-    stored_calls_for(
-        store,
-        session,
-        artifacts,
-        host,
-        BoundedWindow {
-            from,
-            until,
-            max_rows: MAX_CONTINUATION_ROWS,
-        },
-        None,
-        None,
-    )
-    .map_err(ToolRowsError::from)
+    let source = store.into();
+    let window = BoundedWindow {
+        from,
+        until,
+        max_rows: MAX_CONTINUATION_ROWS,
+    };
+    ToolWindow::read(source, session, artifacts, host, window)
+        .map_err(ToolRowsError::from)
+        .map_err(WindowError::from)?
+        .read_calls(None, None, source.asks(session, window))
+        .map_err(ToolRowsError::from)
 }
 
 pub fn stored_calls_for(
@@ -409,61 +418,47 @@ pub fn stored_calls_for(
     target: Option<&ToolCallId>,
     budget: Option<&mut usize>,
 ) -> Result<Vec<StoredCall>, WindowError> {
-    let reused = ReusedCalls::read(store, session).map_err(ToolRowsError::from)?;
-    let shown = target;
-    let recorded = target.map(|target| reused.recorded(target));
-    let target = recorded.as_ref();
-    let history = SessionHistoryStore::over(store);
-    let page = match (target, window.from, window.until) {
-        (Some(target), _, _) => history.tool_call_page_for(session, target),
-        (None, Some(from), Some(until)) => {
-            if window.max_rows == grapt_session::MAX_TOOL_CALL_PAGE_ROWS {
-                history.tool_call_page_window_from(session, from, until)
-            } else {
-                history.tool_call_page_window_from_bounded(
-                    session,
-                    from,
-                    until,
-                    window.max_rows,
-                    MAX_CONTEXT_BYTES,
-                )
-            }
-        }
-        (None, Some(from), None) => history.tool_call_page_from(session, from),
-        (None, None, Some(until)) => history.tool_call_page_window(session, until),
-        (None, None, None) => history.tool_call_page(session),
-    }
-    .map_err(|source| WindowError::History {
-        prefix: "tool continuation history is unreadable",
-        source,
-    })?;
-    let permissions = permission_calls_for(
-        store,
-        session,
-        host,
-        (window.from, window.until),
-        target,
-        window.max_rows,
-        &reused,
-    )?;
-    let identities = tool_identities(
-        store,
-        session,
-        (window.from, window.until),
-        target,
-        window.max_rows,
-        &reused,
-    )?;
-    let mut calls = assemble_calls(page, permissions, identities, artifacts, budget, &reused)?;
-    if let Some(shown) = shown {
-        calls.retain(|call| call.call == *shown);
-    }
-    Ok(calls)
+    ToolWindow::read(store.into(), session, artifacts, host, window)
+        .map_err(ToolRowsError::from)?
+        .calls(target, budget)
 }
 
 pub fn assemble_calls(
     page: grapt_session::SessionToolCallPage,
-    permissions: Vec<PermissionCall>,
+    permissions: impl AsRef<[PermissionCall]>,
+    identities: Vec<ToolIdentity>,
+    artifacts: &FilesystemArtifactStore,
+    budget: Option<&mut usize>,
+    reused: &ReusedCalls,
+) -> Result<Vec<StoredCall>, WindowError> {
+    let rows = page.rows().iter().map(|row| CallContent {
+        seq: row.committed().seq,
+        call: row.call(),
+        message: row.message(),
+        payload: row.payload(),
+        disposition: row.disposition(),
+    });
+    assemble_content(
+        rows,
+        permissions.as_ref(),
+        identities,
+        artifacts,
+        budget,
+        reused,
+    )
+}
+
+pub(super) struct CallContent<'a> {
+    pub seq: u64,
+    pub call: &'a ToolCallId,
+    pub message: &'a MessageId,
+    pub payload: &'a grapt_types::ArtifactRef,
+    pub disposition: grapt_types::CaptureDisposition,
+}
+
+pub(super) fn assemble_content<'a>(
+    rows: impl ExactSizeIterator<Item = CallContent<'a>>,
+    permissions: &[PermissionCall],
     identities: Vec<ToolIdentity>,
     artifacts: &FilesystemArtifactStore,
     mut budget: Option<&mut usize>,
@@ -477,24 +472,18 @@ pub fn assemble_calls(
         .iter()
         .map(|permission| (&permission.call, permission))
         .collect();
-    let mut seen: HashSet<&ToolCallId> = HashSet::new();
-    let mut calls: Vec<StoredCall> = Vec::with_capacity(page.rows().len());
-    let labels: Vec<ToolCallId> = page
-        .rows()
-        .iter()
-        .map(|row| reused.label(row.call(), row.committed().seq))
-        .collect();
-    for (row, call) in page.rows().iter().zip(&labels) {
-        if !seen.insert(call) {
-            return Err(ToolRowsError::DuplicateCall(call.clone()).into());
+    let mut seen = HashSet::new();
+    let mut calls = Vec::with_capacity(rows.len());
+    for row in rows {
+        let call = reused.label(row.call, row.seq);
+        if !seen.insert(call.clone()) {
+            return Err(ToolRowsError::DuplicateCall(call).into());
         }
-        let identity = identities_by_call.get(call).copied();
-        if identity
-            .is_some_and(|held| held.message != *row.message() || held.seq >= row.committed().seq)
-        {
+        let identity = identities_by_call.get(&call).copied();
+        if identity.is_some_and(|held| held.message != *row.message || held.seq >= row.seq) {
             return Err(ToolRowsError::IdentityOutOfOrder.into());
         }
-        let permission = permissions_by_call.get(call).copied();
+        let permission = permissions_by_call.get(&call).copied();
         ensure_paired(identity, permission)?;
         let tool = identity
             .map(|held| held.tool.clone())
@@ -504,7 +493,7 @@ pub fn assemble_calls(
                 .len()
                 .checked_add(tool.as_ref().map_or(0, |name| name.as_str().len()))
                 .and_then(|value| value.checked_add(1))
-                .and_then(|value| value.checked_add(row.payload().length() as usize))
+                .and_then(|value| value.checked_add(row.payload.length() as usize))
                 .and_then(|value| value.checked_add(1))
                 .ok_or("recent tool calls overflow the request context bound")?;
             charge_recent(
@@ -513,17 +502,13 @@ pub fn assemble_calls(
                 "recent tool calls exceed the request context bound",
             )?;
         }
-        let arguments = read_artifact_text(
-            artifacts,
-            row.payload(),
-            row.disposition(),
-            "tool arguments",
-        )?;
+        let arguments =
+            read_artifact_text(artifacts, row.payload, row.disposition, "tool arguments")?;
         calls.push(StoredCall {
-            seq: row.committed().seq,
+            seq: row.seq,
             identity_seq: identity.map(|held| held.seq),
-            message: row.message().clone(),
-            call: call.clone(),
+            message: row.message.clone(),
+            call,
             tool,
             permission_tool: permission.map(|held| held.tool.clone()),
             arguments,
@@ -554,8 +539,8 @@ fn local_image_read(
     }
 }
 
-pub fn stored_outputs_projected(
-    store: &EventStore,
+pub fn stored_outputs_projected<'a>(
+    store: impl Into<ToolRead<'a>>,
     session: &SessionId,
     artifacts: &FilesystemArtifactStore,
     host: &dyn ToolOutputFormatHost,
@@ -563,16 +548,22 @@ pub fn stored_outputs_projected(
     until: Option<EventSeq>,
     calls: &[StoredCall],
 ) -> Result<Vec<StoredOutput>, ToolRowsError> {
-    let rows = model_terminals(store, session, (from, until), None, MAX_CONTINUATION_ROWS)?
-        .into_iter()
-        .map(|row| (row.seq, row.terminal))
-        .collect();
-    tool_outputs::assemble_outputs(host, rows, artifacts, None, Some(calls), true)
-        .map_err(ToolRowsError::from)
+    ToolWindow::read(
+        store.into(),
+        session,
+        artifacts,
+        host,
+        BoundedWindow {
+            from,
+            until,
+            max_rows: MAX_CONTINUATION_ROWS,
+        },
+    )?
+    .projected(calls)
 }
 
-pub fn stored_outputs_for(
-    store: &EventStore,
+pub fn stored_outputs_for<'a>(
+    store: impl Into<ToolRead<'a>>,
     session: &SessionId,
     artifacts: &FilesystemArtifactStore,
     host: &dyn ToolOutputFormatHost,
@@ -580,33 +571,9 @@ pub fn stored_outputs_for(
     target: Option<&ToolCallId>,
     budget: Option<(&mut usize, &[StoredCall])>,
 ) -> Result<Vec<StoredOutput>, WindowError> {
-    let rows = model_terminals(
-        store,
-        session,
-        (window.from, window.until),
-        target,
-        window.max_rows,
-    )
-    .map_err(ToolRowsError::from)?;
-    let context_calls = if target.is_none() && budget.is_none() {
-        Some(stored_calls_for(
-            store, session, artifacts, host, window, None, None,
-        )?)
-    } else {
-        None
-    };
-    let rows = rows
-        .into_iter()
-        .map(|row| (row.seq, row.terminal))
-        .collect();
-    tool_outputs::assemble_outputs(
-        host,
-        rows,
-        artifacts,
-        budget,
-        context_calls.as_deref(),
-        false,
-    )
+    ToolWindow::read(store.into(), session, artifacts, host, window)
+        .map_err(ToolRowsError::from)?
+        .outputs(target, budget)
 }
 
 pub fn durable_tool_rows(
@@ -617,10 +584,24 @@ pub fn durable_tool_rows(
     from: Option<EventSeq>,
     until: Option<EventSeq>,
 ) -> Result<DurableToolHistory, ToolRowsError> {
-    let permissions = permission_calls(store, session, host, from, until)?;
-    let calls = stored_calls(store, session, artifacts, host, from, until)?;
-    let outputs = stored_outputs_projected(store, session, artifacts, host, from, until, &calls)?;
-    let projections = tool_projections(store, session, (from, until), MAX_CONTINUATION_ROWS)?;
+    let reader = ToolWindow::read(
+        store.into(),
+        session,
+        artifacts,
+        host,
+        BoundedWindow {
+            from,
+            until,
+            max_rows: MAX_CONTINUATION_ROWS,
+        },
+    )?;
+    let source = reader.shared();
+    let permissions = permission_calls(source, session, host, from, until)?;
+    let mut with_asks = source;
+    with_asks.permissions = Some(&permissions);
+    let calls = stored_calls(with_asks, session, artifacts, host, from, until)?;
+    let outputs = stored_outputs_projected(source, session, artifacts, host, from, until, &calls)?;
+    let projections = tool_projections(source, session, (from, until), MAX_CONTINUATION_ROWS)?;
     validate_projections(&calls, &projections)?;
     Ok(DurableToolHistory {
         permissions,
