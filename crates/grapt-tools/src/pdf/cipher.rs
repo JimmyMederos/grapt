@@ -58,7 +58,7 @@ pub(super) fn md5(input: &[u8]) -> [u8; 16] {
     digest
 }
 
-pub(super) fn rc4(key: &[u8], data: &mut [u8]) -> Result<(), PdfError> {
+pub(super) fn rc4_schedule(key: &[u8]) -> Result<[u8; 256], PdfError> {
     if key.is_empty() {
         return Err(PdfError::Encrypted);
     }
@@ -68,14 +68,17 @@ pub(super) fn rc4(key: &[u8], data: &mut [u8]) -> Result<(), PdfError> {
         j = (j + usize::from(s[i]) + usize::from(key[i % key.len()])) % 256;
         s.swap(i, j);
     }
-    j = 0;
+    Ok(s)
+}
+
+pub(super) fn rc4(mut s: [u8; 256], data: &mut [u8]) {
+    let mut j = 0;
     for (n, byte) in data.iter_mut().enumerate() {
         let i = (n + 1) % 256;
         j = (j + usize::from(s[i])) % 256;
         s.swap(i, j);
         *byte ^= s[usize::from(s[i].wrapping_add(s[j]))];
     }
-    Ok(())
 }
 
 const fn xtime(x: u8) -> u8 {
@@ -118,7 +121,7 @@ const SBOX: ([u8; 256], [u8; 256]) = {
     (forward, inverse)
 };
 
-fn schedule(key: [u8; 16]) -> [[u8; 16]; 11] {
+pub(super) fn aes_schedule(key: [u8; 16]) -> [[u8; 16]; 11] {
     let mut keys = [[0; 16]; 11];
     keys[0] = key;
     let mut rcon = 1;
@@ -154,11 +157,13 @@ fn inverse_mix(column: &mut [u8]) {
     }
 }
 
-pub(super) fn aes_cbc(key: [u8; 16], data: &mut Vec<u8>) -> Result<(), PdfError> {
+pub(super) fn aes_cbc(keys: &[[u8; 16]; 11], data: &mut Vec<u8>) -> Result<(), PdfError> {
+    if data.is_empty() {
+        return Ok(());
+    }
     if data.len() < 32 || !data.len().is_multiple_of(16) {
         return Err(PdfError::Malformed("invalid AES stream length"));
     }
-    let keys = schedule(key);
     let mut prev = [0; 16];
     prev.copy_from_slice(&data[..16]);
     for block in data[16..].chunks_exact_mut(16) {

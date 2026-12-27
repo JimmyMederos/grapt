@@ -263,6 +263,11 @@ pub(super) fn run_document(
                 &PageRange::parse(args.pages.as_str())?,
             )?;
             let mut rendered = String::new();
+            if let Some(total) = pages.clamped_to {
+                rendered.push_str(&format!(
+                    "Note: document ends at page {total}. The requested range was shortened.\n"
+                ));
+            }
             for (number, reason) in pages.unreadable {
                 rendered.push_str(&format!("Warning: page {number} unreadable ({reason})\n"));
             }

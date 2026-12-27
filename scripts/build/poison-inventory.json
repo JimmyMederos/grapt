@@ -3690,7 +3690,7 @@
   },
   {
    "file": "crates/grapt-product/src/tools/read_history.rs",
-   "line": 46,
+   "line": 51,
    "function": "prepare",
    "guard": null,
    "kind": "unresolved",
@@ -3708,7 +3708,7 @@
   },
   {
    "file": "crates/grapt-product/src/tools/read_history.rs",
-   "line": 48,
+   "line": 53,
    "function": "prepare",
    "guard": null,
    "kind": "unresolved",
@@ -3726,7 +3726,7 @@
   },
   {
    "file": "crates/grapt-product/src/tools/read_history.rs",
-   "line": 72,
+   "line": 69,
    "function": "prepare",
    "guard": null,
    "kind": "unresolved",

@@ -229,7 +229,10 @@ async fn history_reads_answer_while_the_writer_is_held() -> TestResult {
             crate::tools::read_history::read(
                 &app,
                 &session,
-                crate::tools::read_history::Request::List { cursor: None },
+                crate::tools::read_history::Request::List {
+                    cursor: None,
+                    max_bytes: None,
+                },
             )
         }),
     )

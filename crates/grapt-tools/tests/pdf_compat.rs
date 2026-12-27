@@ -75,10 +75,10 @@ fn unicode_ranges_variable_width_and_surrogate_pairs() -> TestResult {
     assert_eq!(
         text(
             &stream("", b"BT /F 12 Tf <004103b2> Tj ET"),
-            b"<< /Subtype /Type0 /Encoding /Identity-V >>",
-            b"null"
+            b"<< /Subtype /Type0 /Encoding /Identity-H /ToUnicode 6 0 R >>",
+            &stream("", b"1 beginbfchar <0041> <03B1> endbfchar")
         )?,
-        "Aβ"
+        "α�"
     );
     let huge = stream(
         "",
@@ -215,14 +215,18 @@ fn reports_unreadable_pages_without_losing_later_pages() -> TestResult {
     Ok(())
 }
 
-fn modern(hybrid: bool, predictor: u8) -> TestResult<Vec<u8>> {
+fn modern(hybrid: bool, predictor: u8, padded: bool) -> TestResult<Vec<u8>> {
     let mut pdf = b"%PDF-1.7\n".to_vec();
     let header = format!(
         "1 0 2 {} 3 {} ",
         CATALOG.len() + 1,
         CATALOG.len() + PAGES.len() + 2
     );
-    let members = [header.as_bytes(), CATALOG, b" ", PAGES, b" ", PAGE].concat();
+    let mut members = [header.as_bytes(), CATALOG, b" ", PAGES, b" ", PAGE].concat();
+    if padded {
+        // The xref stream accounts for eight seven-byte rows and eight predictor tags.
+        members.resize(grapt_tools::pdf::MAX_DECODED_BYTES - 64, b' ');
+    }
     let group = stream(
         &format!(
             "/Type /ObjStm /N 3 /First {} /Filter /FlateDecode",
@@ -241,7 +245,7 @@ fn modern(hybrid: bool, predictor: u8) -> TestResult<Vec<u8>> {
         (2, 6, 0),
         (2, 6, 1),
         (2, 6, 2),
-        (1, content, 0),
+        if hybrid { (0, 0, 0) } else { (1, content, 0) },
         (1, font, 0),
         (1, container, 0),
         (1, xref, 0),
@@ -274,7 +278,7 @@ fn modern(hybrid: bool, predictor: u8) -> TestResult<Vec<u8>> {
     append(&mut pdf, 7, &stream(&params, &compressed(&data)?))?;
     let start = if hybrid {
         let classic = pdf.len();
-        writeln!(pdf,"xref\n0 4\n0000000000 65535 f \n0000000000 00000 f \n0000000000 00000 f \n0000000000 00000 f \ntrailer\n<< /Root 1 0 R /Size 8 /XRefStm {xref} >>")?;
+        writeln!(pdf,"xref\n0 5\n0000000000 65535 f \n0000000000 00000 f \n0000000000 00000 f \n0000000000 00000 f \n{content:010} 00000 n \ntrailer\n<< /Root 1 0 R /Size 8 /XRefStm {xref} >>")?;
         classic
     } else {
         xref
@@ -289,10 +293,17 @@ fn modern(hybrid: bool, predictor: u8) -> TestResult<Vec<u8>> {
 fn compressed_page_tree_hybrid_revisions_and_png_rows() -> TestResult {
     for hybrid in [true, false] {
         for predictor in 0..5 {
-            let pdf = modern(hybrid, predictor)?;
+            let pdf = modern(hybrid, predictor, false)?;
             assert_eq!(read_pages(&pdf, &PageRange::parse("1")?)?[0].text, "Modern");
         }
     }
+    Ok(())
+}
+
+#[test]
+fn compressed_page_tree_does_not_spend_the_content_budget() -> TestResult {
+    let pdf = modern(false, 0, true)?;
+    assert_eq!(read_pages(&pdf, &PageRange::parse("1")?)?[0].text, "Modern");
     Ok(())
 }
 
@@ -314,14 +325,260 @@ fn empty_user_password_requires_a_matching_user_entry() -> TestResult {
         };
         let bytes=cipher.as_bytes().chunks_exact(2).map(|s|->TestResult<u8>{Ok(u8::from_str_radix(std::str::from_utf8(s)?,16)?)}).collect::<TestResult<Vec<_>>>()?;
         let content=stream("",&bytes);
-        let build=|entry:&str|{
+        let build=|entry:&str, content:&[u8]|{
             let dict=format!("<< /Filter /Standard /R {revision} {options} /P -4 /O <{owner}> /U <{entry}> >>");
-            classic(&[CATALOG,PAGES,PAGE,&content,FONT,dict.as_bytes()],
+            classic(&[b"<< /Type /Catalog /Pages 2 0 R /Empty () >>",PAGES,PAGE,content,FONT,dict.as_bytes()],
             "/ID [<000102030405060708090a0b0c0d0e0f> <000102030405060708090a0b0c0d0e0f>] /Encrypt 6 0 R")
         };
         let range=PageRange::parse("1")?;
-        assert_eq!(read_pages(&build(user)?,&range)?[0].text,"Open");
-        assert!(matches!(read_pages(&build(&"0".repeat(64))?,&range),Err(PdfError::Encrypted)));
+        assert_eq!(read_pages(&build(user, &content)?,&range)?[0].text,"Open");
+        if aes {
+            assert!(read_pages(&build(user, &stream("", b""))?, &range)?[0].text.is_empty());
+            for length in [1, 16, 31, 33] {
+                assert!(matches!(read_pages(&build(user, &stream("", &vec![0;length]))?, &range), Err(PdfError::Malformed(_))));
+            }
+        }
+        assert!(matches!(read_pages(&build(&"0".repeat(64), &content)?,&range),Err(PdfError::Encrypted)));
     }
+    Ok(())
+}
+
+#[test]
+fn never_guesses_text_for_unknown_encodings() -> TestResult {
+    let content = stream("", b"BT /F 12 Tf (mm) Tj ET");
+    let cmap = stream("", b"begincmap 1 begincidchar <6d> 12 endcidchar endcmap");
+    for fields in [
+        "/Subtype /Type0 /Encoding /Identity-H",
+        "/Subtype /Type0 /Encoding /Identity-V",
+        "/Subtype /Type0 /Encoding 6 0 R",
+        "/Subtype /Type0 /ToUnicode 6 0 R",
+        "/Subtype /Type0",
+        "/Subtype /Type1 /BaseFont /Symbol",
+        "/Subtype /Type1 /BaseFont /ZapfDingbats",
+        "/Subtype /TrueType /BaseFont /Custom /Encoding << >>",
+        "/Subtype /Type1 /BaseFont /Helvetica /Encoding 17",
+    ] {
+        let font = format!("<< {fields} >>");
+        let pdf = classic(
+            &[CATALOG, PAGES, PAGE, &content, font.as_bytes(), &cmap],
+            "",
+        )?;
+        assert!(
+            matches!(
+                read_pages(&pdf, &PageRange::parse("1")?),
+                Err(PdfError::Unsupported("font encoding"))
+            ),
+            "{fields}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn simple_and_composite_code_widths_respect_byte_boundaries() -> TestResult {
+    let cmap = stream(
+        "",
+        b"1 begincodespacerange <0000> <FFFF> endcodespacerange
+        3 beginbfchar <41> <0058> <42> <0059> <4142> <005A> endbfchar",
+    );
+    assert_eq!(
+        text(
+            &stream("", b"BT /F 12 Tf (AB) Tj ET"),
+            b"<< /Subtype /TrueType /ToUnicode 6 0 R >>",
+            &cmap
+        )?,
+        "XY"
+    );
+    let cmap = stream(
+        "",
+        b"2 begincodespacerange <00> <7F> <8140> <9FFC> endcodespacerange
+        3 beginbfchar <20> <0041> <8220> <0042> <8240> <0043> endbfchar",
+    );
+    assert_eq!(
+        text(
+            &stream("", b"BT /F 12 Tf <82208240> Tj ET"),
+            b"<< /Subtype /Type0 /ToUnicode 6 0 R >>",
+            &cmap
+        )?,
+        "�AC"
+    );
+    Ok(())
+}
+
+#[test]
+fn indirect_arrays_and_a_broken_later_subtree() -> TestResult {
+    let pdf = classic(
+        &[
+            CATALOG,
+            b"<< /Type /Pages /Kids 6 0 R /Count 2 >>",
+            PAGE,
+            &stream("", b"BT /F 12 Tf (A) Tj ET"),
+            b"<< /Subtype /Type1 /BaseFont /Helvetica /Encoding << /Differences 7 0 R >> >>",
+            b"[3 0 R 8 0 R]",
+            b"[65 /Omega]",
+            b"<< /Type /Pages /Kids 8 0 R /Count 1 >>",
+        ],
+        "",
+    )?;
+    assert_eq!(read_pages(&pdf, &PageRange::parse("1")?)?[0].text, "Ω");
+    let report = read_page_report(&pdf, &PageRange::parse("1-2")?)?;
+    assert_eq!(report.pages[0].text, "Ω");
+    assert!(matches!(
+        report.unreadable.as_slice(),
+        [(2, PdfError::Malformed(_))]
+    ));
+    Ok(())
+}
+
+#[test]
+fn filtered_inline_image_ends_at_filter_eod() -> TestResult {
+    let mut z = ZlibEncoder::new(Vec::new(), Compression::none());
+    z.write_all(b"\nEI BT /F 12 Tf (fake) Tj ET ")?;
+    let binary = z.finish()?;
+    assert!(binary.windows(4).any(|w| w == b"\nEI "));
+    for (filter, image) in [
+        ("/Fl", binary.as_slice()),
+        ("[/ASCII85Decode]", b"!\nEI !!~>"),
+        ("/AHx", b"4142>"),
+    ] {
+        let content = [
+            format!("BI /F {filter} ID ").as_bytes(),
+            image,
+            b" EI BT /F 12 Tf (real) Tj ET",
+        ]
+        .concat();
+        assert_eq!(text(&stream("", &content), FONT, b"null")?, "real");
+    }
+    assert!(text(
+        &stream("", b"BI /F /DCT ID x\nEI BT /F 12 Tf (fake) Tj ET"),
+        FONT,
+        b"null"
+    )
+    .is_err());
+    Ok(())
+}
+
+#[test]
+fn encrypted_form_reuses_object_keys_and_bounds_string_work() -> TestResult {
+    // Synthetic V1/R3 vectors from hashlib and cryptography. Object 4 is
+    // zlib("/X Do " x 64) and object 6 draws one letter Z per invocation.
+    let draws = stream(
+        "/Filter /FlateDecode",
+        b"\x58\x07\x67\x2c\xb6\xa9\xf8\x80\xaf\xc2\xf2\xd1\xdb\xdd\xd2\xd3\x81\xfa\x6f",
+    );
+    let form =
+        b"\x85\x11\x23\xa8\x18\xca\xcf\x53\x47\xdf\xb7\x84\x36\x91\x18\xb4\x36\xb3\x89\xca\x76";
+    let build = |strings: &str| {
+        classic(&[
+        CATALOG, PAGES, PAGE, &draws, FONT,
+        &stream(&format!("/Subtype /Form /Strings [{strings}]"), form),
+        b"<< /Filter /Standard /V 1 /R 3 /P -4
+            /O <000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f>
+            /U <e8de3738cfac9259ade9c410ae3fbf3400000000000000000000000000000000> >>",
+    ], "/Encrypt 7 0 R /ID [<000102030405060708090a0b0c0d0e0f> <000102030405060708090a0b0c0d0e0f>]")
+    };
+    let range = PageRange::parse("1")?;
+    let open = build(&"()".repeat(10000))?;
+    assert_eq!(read_pages(&open, &range)?[0].text, ["Z"; 64].join("\n"));
+    let costly = build(&"(a)".repeat(5000))?;
+    assert!(matches!(
+        read_pages(&costly, &range),
+        Err(PdfError::StructureLimit("encrypted strings"))
+    ));
+    Ok(())
+}
+
+#[test]
+fn only_range_ends_are_clamped() -> TestResult {
+    let pdf = classic(
+        &[
+            CATALOG,
+            b"<< /Type /Pages /Kids [3 0 R 6 0 R] /Count 2 >>",
+            PAGE,
+            &stream("", b"BT /F 12 Tf (One) Tj ET"),
+            FONT,
+            b"<< /Type /Page /Parent 2 0 R >>",
+        ],
+        "",
+    )?;
+    let report = read_page_report(&pdf, &PageRange::parse("1-3")?)?;
+    assert_eq!(report.clamped_to, Some(2));
+    assert_eq!(report.pages.len(), 2);
+    for invalid in ["3-4", "1,3", "1-3,3"] {
+        assert!(matches!(
+            read_page_report(&pdf, &PageRange::parse(invalid)?),
+            Err(PdfError::PageOutOfBounds {
+                requested: 3,
+                available: 2
+            })
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn unsupported_encryption_does_not_imply_a_bad_password() -> TestResult {
+    let pdf = classic(&[CATALOG,PAGES,PAGE],
+        "/ID [<01> <01>] /Encrypt << /Filter /Standard /V 5 /R 6 /CF << /StdCF << /CFM /AESV3 >> >> >>")?;
+    assert!(
+        matches!(read_pages(&pdf, &PageRange::parse("1")?), Err(PdfError::Unsupported(reason)) if reason.contains("AES-256"))
+    );
+    Ok(())
+}
+
+#[test]
+fn positioned_invoice_numbers_and_prose_stay_separate() -> TestResult {
+    let font =
+        b"<< /Subtype /Type1 /BaseFont /Helvetica /FirstChar 32 /LastChar 126 /Widths 6 0 R >>";
+    let widths = format!("[250 {}]", "500 ".repeat(94));
+    for content in [
+        b"BT /F 10 Tf 10 30 Td (160) Tj 40 0 Td (2.30) Tj 45 0 Td (21.45) Tj ET".as_slice(),
+        b"BT /F 10 Tf 1 0 0 1 10 30 Tm (160) Tj 1 0 0 1 50 30 Tm (2.30) Tj 1 0 0 1 95 30 Tm (21.45) Tj ET",
+    ] {
+        for face in [font.as_slice(), FONT] {
+            assert_eq!(text(&stream("",content),face,widths.as_bytes())?, "160\t2.30\t21.45");
+        }
+    }
+    let prose = stream(
+        "",
+        b"BT /F 10 Tf 10 30 Td (Points) Tj 32.5 0 Td (A,) Tj
+        1 0 0 1 55 30 Tm (B,) Tj 12.5 0 Td (and) Tj 17.5 0 Td (C) Tj 7.5 0 Td (lie) Tj ET",
+    );
+    for face in [font.as_slice(), FONT] {
+        assert_eq!(
+            text(&prose, face, widths.as_bytes())?,
+            "Points A, B, and C lie"
+        );
+    }
+    let backward = stream("", b"BT /F 10 Tf 80 30 Td (21.45) Tj -40 0 Td (160) Tj ET");
+    assert_eq!(text(&backward, font, widths.as_bytes())?, "21.45 160");
+    Ok(())
+}
+
+#[test]
+fn text_state_and_array_shifts_advance_the_same_cursor() -> TestResult {
+    let font =
+        b"<< /Subtype /Type1 /BaseFont /Helvetica /FirstChar 32 /LastChar 126 /Widths 6 0 R >>";
+    let widths = format!("[{}]", "500 ".repeat(95));
+    let content = stream(
+        "",
+        b"BT /F 10 Tf 1 Tc 2 Tw 50 Tz 10 30 Td
+        (A B) Tj 10 0 Td (C) Tj 0 Tc 0 Tw 100 Tz [(D) -250 (E) -250] TJ
+        18 0 Td (F) Tj 0 -12 TD (G) Tj T* (H) Tj ET",
+    );
+    assert_eq!(text(&content, font, widths.as_bytes())?, "A BCD E F\nG\nH");
+    Ok(())
+}
+
+#[test]
+fn descendant_default_array_and_range_widths_measure_cids() -> TestResult {
+    let pdf = classic(&[
+        CATALOG,PAGES,PAGE,
+        &stream("",b"BT /F 10 Tf 10 30 Td <000100020003> Tj 12 0 Td <0001> Tj 5 0 Td <0002> Tj ET"),
+        b"<< /Subtype /Type0 /Encoding /Identity-H /DescendantFonts [7 0 R] /ToUnicode 6 0 R >>",
+        &stream("",b"1 beginbfrange <0001> <0003> <0041> endbfrange"),
+        b"<< /Subtype /CIDFontType2 /DW 500 /W [1 [300] 2 2 400] >>",
+    ],"")?;
+    assert_eq!(read_pages(&pdf, &PageRange::parse("1")?)?[0].text, "ABCA B");
     Ok(())
 }

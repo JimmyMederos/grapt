@@ -55,6 +55,31 @@ impl<'a> Document<'a> {
         Ok(doc)
     }
 
+    // The catalog, xref and page tree have a separate budget. Start the
+    // selected page pass once, retaining the bounded object stream cache.
+    pub fn begin_render(&mut self) {
+        self.decoded_bytes.set(MAX_DECODED_BYTES);
+        self.object_bytes.set(2 * MAX_PDF_BYTES);
+    }
+
+    pub fn with_array<T>(
+        &self,
+        value: &Value,
+        read: impl FnOnce(&[Value]) -> Result<T, PdfError>,
+    ) -> Result<T, PdfError> {
+        let object;
+        let value = if let Value::Ref(id) = value {
+            object = self.object(*id)?;
+            &object.value
+        } else {
+            value
+        };
+        match value {
+            Value::Array(items) => read(items),
+            _ => Err(PdfError::Malformed("expected array")),
+        }
+    }
+
     pub fn catalog(&self) -> Result<Dict, PdfError> {
         self.dictionary(self.index.root)
     }

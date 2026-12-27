@@ -1,5 +1,5 @@
 //! Bounded text extraction in page content order. Image data is not OCRed.
-//! Each call shares one decoding budget across streams, fonts and forms.
+//! Page streams, fonts and forms share a decoding budget separate from the page tree.
 
 mod cipher;
 mod cmap;
@@ -7,9 +7,11 @@ mod content;
 mod document;
 mod filters;
 mod font;
+mod layout;
 mod objects;
 mod security;
 mod syntax;
+mod widths;
 mod xref;
 
 use std::collections::BTreeSet;
@@ -51,7 +53,10 @@ pub enum PdfError {
 
 /// A nonempty selection of one-based page numbers in document order.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PageRange(BTreeSet<usize>);
+pub struct PageRange {
+    pages: BTreeSet<usize>,
+    starts: BTreeSet<usize>,
+}
 
 impl PageRange {
     /// Parses a selection such as `1`, `1-5`, or `1,3-4`. Overlaps are merged.
@@ -60,6 +65,7 @@ impl PageRange {
             return Err(PdfError::InvalidPageRange);
         }
         let mut pages = BTreeSet::new();
+        let mut starts = BTreeSet::new();
         for part in input.split(',') {
             let (first, last) = part.split_once('-').unwrap_or((part, part));
             let first = page_number(first)?;
@@ -70,6 +76,7 @@ impl PageRange {
             if last - first >= MAX_SELECTED_PAGES {
                 return Err(PdfError::TooManySelectedPages);
             }
+            starts.insert(first);
             for page in first..=last {
                 pages.insert(page);
                 if pages.len() > MAX_SELECTED_PAGES {
@@ -77,7 +84,7 @@ impl PageRange {
                 }
             }
         }
-        Ok(Self(pages))
+        Ok(Self { pages, starts })
     }
 }
 
@@ -101,11 +108,13 @@ pub struct PdfPage {
 /// The readable pages and failures for other requested pages, in document order.
 #[derive(Debug)]
 pub struct PageReport {
+    /// Total pages when the end of a requested interval exceeded the document.
+    pub clamped_to: Option<usize>,
     pub pages: Vec<PdfPage>,
     pub unreadable: Vec<(usize, PdfError)>,
 }
 
-/// Strict compatibility API: a missing requested page is an error.
+/// Explicit numbers and range starts must exist. Trailing ends clamp to the last page.
 pub fn read_pages(bytes: &[u8], selection: &PageRange) -> Result<Vec<PdfPage>, PdfError> {
     let report = read_page_report(bytes, selection)?;
     if let Some((_, error)) = report.unreadable.into_iter().next() {

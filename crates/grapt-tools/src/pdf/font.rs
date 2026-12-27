@@ -1,6 +1,8 @@
 use super::cmap::CMap;
 use super::filters::take_budget;
+use super::objects::Document;
 use super::syntax::{Dict, Value};
+use super::widths::{Advance, Widths};
 use super::PdfError;
 use std::cell::Cell;
 use std::collections::BTreeMap;
@@ -8,6 +10,7 @@ use std::collections::BTreeMap;
 #[derive(Default, Clone, Copy)]
 enum Base {
     #[default]
+    Unknown,
     Standard,
     WinAnsi,
     MacRoman,
@@ -20,12 +23,13 @@ pub(super) struct Encoding {
     composite: bool,
     differences: BTreeMap<u8, String>,
     map: CMap,
+    widths: Widths,
 }
 
 impl Encoding {
     pub fn new(
+        doc: &Document<'_>,
         font: &Dict,
-        encoding: Option<&Value>,
         map: Option<&[u8]>,
         budget: &Cell<usize>,
     ) -> Result<Self, PdfError> {
@@ -41,62 +45,116 @@ impl Encoding {
         if let Some(bytes) = map {
             result.map = CMap::read(bytes, budget)?;
         }
-        let name = match encoding {
-            Some(Value::Dict(dict)) => {
-                if let Some(Value::Array(items)) = dict.get(b"Differences".as_slice()) {
-                    let mut next = None;
-                    for item in items {
-                        if let Some(index) = item.as_uint() {
-                            next = u8::try_from(index).ok();
-                        } else if let (Some(code), Some(name)) = (next, item.name()) {
-                            let text = glyph(name).unwrap_or_else(|| "�".into());
-                            take_budget(
-                                budget,
-                                32 + text.len(),
-                                PdfError::StructureLimit("font mappings"),
-                            )?;
-                            result.differences.insert(code, text);
-                            next = code.checked_add(1);
-                        }
-                    }
-                }
-                dict.get(b"BaseEncoding".as_slice()).and_then(Value::name)
+        if composite {
+            // CIDs identify glyphs, not Unicode scalar values.
+            if result.map.is_empty() {
+                return Err(PdfError::Unsupported("font encoding"));
             }
-            value => value.and_then(Value::name),
+            result.widths = Widths::read(doc, font, true, budget)?;
+            return Ok(result);
+        }
+        let resolved;
+        let encoding = match font.get(b"Encoding".as_slice()) {
+            Some(Value::Ref(id)) => {
+                resolved = doc.object(*id)?;
+                Some(&resolved.value)
+            }
+            value => value,
         };
-        result.base = match name {
-            Some(b"MacRomanEncoding") => Base::MacRoman,
-            Some(b"WinAnsiEncoding") => Base::WinAnsi,
-            Some(b"PDFDocEncoding") => Base::PdfDoc,
-            Some(b"StandardEncoding") | None => Base::Standard,
-            Some(b"Identity-H" | b"Identity-V") if composite => Base::Standard,
-            _ if map.is_some() => Base::Standard,
+        let base = match encoding {
+            Some(Value::Dict(dict)) => {
+                if let Some(value) = dict.get(b"Differences".as_slice()) {
+                    doc.with_array(value, |items| result.apply_differences(items, budget))?;
+                }
+                dict.get(b"BaseEncoding".as_slice())
+            }
+            value => value,
+        };
+        result.base = match base {
+            Some(Value::Name(name)) if name == b"MacRomanEncoding" => Base::MacRoman,
+            Some(Value::Name(name)) if name == b"WinAnsiEncoding" => Base::WinAnsi,
+            Some(Value::Name(name)) if name == b"PDFDocEncoding" => Base::PdfDoc,
+            Some(Value::Name(name)) if name == b"StandardEncoding" => Base::Standard,
+            None | Some(Value::Null)
+                if font
+                    .get(b"BaseFont".as_slice())
+                    .and_then(Value::name)
+                    .is_some_and(standard_font) =>
+            {
+                Base::Standard
+            }
+            _ if !result.map.is_empty() => Base::Unknown,
             _ => return Err(PdfError::Unsupported("font encoding")),
         };
+        result.widths = Widths::read(doc, font, false, budget)?;
         Ok(result)
     }
 
-    pub fn show(&self, mut bytes: &[u8], out: &mut String, limit: usize) -> Result<(), PdfError> {
+    pub fn space_width(&self) -> Option<f64> {
+        self.widths.get(32).filter(|&w| w > 0.0).map(|w| w / 1000.0)
+    }
+
+    fn apply_differences(&mut self, items: &[Value], budget: &Cell<usize>) -> Result<(), PdfError> {
+        let mut next = None;
+        for item in items {
+            if let Some(index) = item.as_uint() {
+                next = u8::try_from(index).ok();
+            } else if let (Some(code), Some(name)) = (next, item.name()) {
+                let text = glyph(name).unwrap_or_else(|| "�".into());
+                take_budget(
+                    budget,
+                    32 + text.len(),
+                    PdfError::StructureLimit("font mappings"),
+                )?;
+                self.differences.insert(code, text);
+                next = code.checked_add(1);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn show(
+        &self,
+        mut bytes: &[u8],
+        out: &mut String,
+        limit: usize,
+    ) -> Result<Advance, PdfError> {
+        let mut advance = Advance::default();
         while !bytes.is_empty() {
-            let (width, mapped) = self.map.lookup(bytes, if self.composite { 2 } else { 1 });
+            let (width, mapped) = self.map.lookup(bytes, self.composite);
             if let Some(text) =
                 mapped.or_else(|| self.differences.get(&bytes[0]).map(String::as_str))
             {
                 out.extend(text.chars().map(printable));
-            } else if self.composite || width > 1 {
-                let code = bytes[..width].iter().fold(0, |n, &b| n << 8 | u32::from(b));
-                let cid = char::from_u32(code).filter(|_| width > 1).unwrap_or('�');
-                out.push(printable(cid));
             } else {
                 out.push(printable(character(bytes[0], self.base)));
             }
             if out.len() > limit {
                 return Err(PdfError::StructureLimit("extracted text"));
             }
+            self.widths.measure(&bytes[..width], &mut advance);
             bytes = &bytes[width..];
         }
-        Ok(())
+        Ok(advance)
     }
+}
+
+fn standard_font(name: &[u8]) -> bool {
+    matches!(
+        name,
+        b"Courier"
+            | b"Courier-Bold"
+            | b"Courier-Oblique"
+            | b"Courier-BoldOblique"
+            | b"Helvetica"
+            | b"Helvetica-Bold"
+            | b"Helvetica-Oblique"
+            | b"Helvetica-BoldOblique"
+            | b"Times-Roman"
+            | b"Times-Bold"
+            | b"Times-Italic"
+            | b"Times-BoldItalic"
+    )
 }
 
 fn printable(c: char) -> char {
@@ -128,6 +186,7 @@ fn character(byte: u8, encoding: Base) -> char {
         '’', '“', '”', '•', '–', '—', '˜', '™', 'š', '›', 'œ', '•', 'ž', 'Ÿ',
     ];
     match (encoding, byte) {
+        (Base::Unknown, _) => '�',
         (Base::Standard, b'\'') => '’',
         (Base::Standard, b'`') => '‘',
         (Base::Standard, 161..=251) => standard_high_character(byte),

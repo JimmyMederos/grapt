@@ -5,7 +5,7 @@ use grapt_api::wire::WireId;
 pub(crate) use crate::application::tool_seam::ReadHistoryRequest as Request;
 pub(super) use grapt_extensions::tool_names::READ_HISTORY_TOOL as TOOL;
 pub(super) const DESCRIPTION: &str =
-    "Messages: {} lists; cursor pages; message reads JSON at offset=nextOffset. max_bytes caps one chunk (512–8192).";
+    "Messages: {} lists; cursor pages; message reads JSON at offset=nextOffset. max_bytes caps listing JSON or one message chunk (512–8192).";
 
 #[derive(Debug, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -38,6 +38,11 @@ pub(super) fn prepare(
     input: &BoundedToolInput,
 ) -> Result<PreparedEffect, ReadHistoryError> {
     let args: Arguments = decode_tool_input(input)?;
+    let max_bytes = args
+        .max_bytes
+        .map(usize::try_from)
+        .transpose()
+        .map_err(ReadHistoryError::MaxBytesTooLarge)?;
     let request = match args.message {
         Some(message) => {
             if args.cursor.is_some() {
@@ -48,11 +53,6 @@ pub(super) fn prepare(
                 .into_inner();
             let offset = usize::try_from(args.offset.unwrap_or(0))
                 .map_err(ReadHistoryError::OffsetTooLarge)?;
-            let max_bytes = args
-                .max_bytes
-                .map(usize::try_from)
-                .transpose()
-                .map_err(ReadHistoryError::MaxBytesTooLarge)?;
             Request::Message {
                 id,
                 offset,
@@ -66,14 +66,11 @@ pub(super) fn prepare(
             if args.offset.is_some() {
                 return Err(ReadHistoryError::OffsetWithoutMessage);
             }
-            if args.max_bytes.is_some() {
-                return Err(ReadHistoryError::MaxBytesWithoutMessage);
-            }
             let cursor = args.cursor.map(NonEmptyString::into_inner);
             if cursor.as_ref().is_some_and(|cursor| cursor.len() > 1024) {
                 return Err(ReadHistoryError::CursorTooLong);
             }
-            Request::List { cursor }
+            Request::List { cursor, max_bytes }
         }
     };
     let resolved = ResolvedCapability::new(
@@ -143,8 +140,6 @@ pub(crate) enum ReadHistoryError {
     MessageId,
     #[error("read_history offset requires message")]
     OffsetWithoutMessage,
-    #[error("read_history max_bytes requires message")]
-    MaxBytesWithoutMessage,
     #[error("history cursor exceeds its bound")]
     CursorTooLong,
     #[error("the history application is unavailable")]
@@ -226,14 +221,14 @@ mod tests {
             prepare(
                 Path::new("."),
                 &BoundedToolInput::new(
-                    serde_json::json!({"cursor":null,"max_bytes":512})
+                    serde_json::json!({"cursor":null,"offset":0})
                         .to_string()
                         .into_bytes()
                 )
                 .map_err(|error| error.to_string())?
             )
             .is_err(),
-            "max_bytes without a message was accepted"
+            "offset without a message was accepted"
         );
         let both = serde_json::json!({"message":"msg_1","cursor":"tok","offset":null});
         let input = BoundedToolInput::new(both.to_string().into_bytes())
@@ -265,17 +260,21 @@ mod tests {
             root.path().to_str().ok_or("workspace")?.to_owned(),
             "history listing",
         )?)?;
-        let list = |cursor: Value| -> Result<Value, Box<dyn std::error::Error>> {
+        let list = |cursor: Value,
+                    max_bytes: Option<usize>|
+         -> Result<Value, Box<dyn std::error::Error>> {
             let input = BoundedToolInput::new(serde_json::to_vec(&json!({
-                "message":null,"cursor":cursor,"offset":null,"max_bytes":null
+                "message":null,"cursor":cursor,"offset":null,"max_bytes":max_bytes
             }))?)?;
             let EffectTarget::ReadHistory(request) = prepare(root.path(), &input)?.target else {
                 return Err("expected history".into());
             };
-            Ok(serde_json::from_slice(&read(&app, &session, request)?)?)
+            let bytes = read(&app, &session, request)?;
+            assert!(max_bytes.is_none_or(|cap| bytes.len() <= cap));
+            Ok(serde_json::from_slice(&bytes)?)
         };
         assert_eq!(
-            list(Value::Null)?,
+            list(Value::Null, None)?,
             json!({"messages":[],"next_cursor":null})
         );
         let conn = rusqlite::Connection::open(database)?;
@@ -295,16 +294,37 @@ mod tests {
                 ],
             )?;
         }
-        let page = list(Value::Null)?;
+        let page = list(Value::Null, None)?;
         assert_eq!(page["messages"].as_array().ok_or("messages")?.len(), 16);
         assert_eq!(
             page["messages"][0],
-            json!({"type":"user","id":"msg_listing_17","time":{"created":117}})
+            json!({"type":"system","id":"msg_listing_17","time":{"created":0.0}})
         );
+        for header in [&page["messages"][0], &page["messages"][3]] {
+            let message = Request::Message {
+                id: header["id"].as_str().ok_or("id")?.parse()?,
+                offset: 0,
+                max_bytes: None,
+                active_target: None,
+                live_body_limit: None,
+            };
+            let chunk: Value = serde_json::from_slice(&read(&app, &session, message)?)?;
+            let public: Value = serde_json::from_str(chunk["text"].as_str().ok_or("text")?)?;
+            for field in ["id", "type", "time"] {
+                assert_eq!(header[field], public["data"][field]);
+            }
+        }
         assert!(page.to_string().len() < 2048);
-        let next = list(page["next_cursor"].clone())?;
+        assert_eq!(list(Value::Null, Some(8180))?, page);
+        let small = list(Value::Null, Some(512))?;
+        let count = small["messages"].as_array().ok_or("messages")?.len();
+        assert!((1..16).contains(&count));
+        let resumed = list(small["next_cursor"].clone(), Some(512))?;
+        assert_eq!(resumed["messages"][0], page["messages"][count]);
+        assert!(list(Value::Null, Some(1)).is_err());
+        let next = list(page["next_cursor"].clone(), None)?;
         assert_eq!(next["messages"][0]["id"], "msg_listing_1");
-        assert!(list(json!("invalid")).is_err());
+        assert!(list(json!("invalid"), None).is_err());
         Ok(())
     }
 }

@@ -250,10 +250,15 @@ pub(crate) fn readable_row<E>(
             row.id,
             row.seq()
         ));
-        let fallback =
-            unreadable_message_row(&row.id, row.seq()).map_err(RowReadError::FallbackRender)?;
-        decode_item(fallback).map_err(RowReadError::FallbackDecode)
+        unreadable_item(&row.id, row.seq())
     })
+}
+
+/// A header-only read can detect an oversized input directly in SQL.
+/// Keep its public identity and timestamp identical to a full decode failure.
+pub(super) fn unreadable_item<E>(id: &str, seq: u64) -> Result<KeptRow, RowReadError<E>> {
+    let fallback = unreadable_message_row(id, seq).map_err(RowReadError::FallbackRender)?;
+    decode_item(fallback).map_err(RowReadError::FallbackDecode)
 }
 
 /// Decode only valid public content under an identity already checked.

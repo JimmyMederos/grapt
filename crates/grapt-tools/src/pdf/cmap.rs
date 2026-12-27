@@ -138,23 +138,42 @@ impl CMap {
         Ok(())
     }
 
-    pub fn lookup(&self, bytes: &[u8], default: usize) -> (usize, Option<&str>) {
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    pub fn lookup(&self, bytes: &[u8], composite: bool) -> (usize, Option<&str>) {
+        if !composite {
+            let entry = self.entries.get(&(1, u32::from(bytes[0])));
+            return (1, entry.map(String::as_str));
+        }
         let mut code = 0;
-        let mut width = default;
         for (i, &byte) in bytes.iter().take(4).enumerate() {
             code = code << 8 | u32::from(byte);
-            if let Some(text) = self.entries.get(&(i + 1, code)) {
-                return (i + 1, Some(text));
-            }
-            if self
-                .spaces
-                .iter()
-                .any(|&(w, lo, hi)| w == i + 1 && (lo..=hi).contains(&code))
-            {
-                width = i + 1;
-                break;
+            let width = i + 1;
+            if self.spaces.is_empty() {
+                if let Some(text) = self.entries.get(&(width, code)) {
+                    return (width, Some(text));
+                }
+            } else if self.spaces.iter().any(|&(w, lo, hi)| {
+                // Each byte position has its own interval (ISO 32000-1, 9.7.6.2).
+                let low = lo.to_be_bytes();
+                let high = hi.to_be_bytes();
+                w == width
+                    && (0..width).all(|i| {
+                        let j = 4 - width + i;
+                        (low[j]..=high[j]).contains(&bytes[i])
+                    })
+            }) {
+                return (width, self.entries.get(&(width, code)).map(String::as_str));
             }
         }
-        (width.min(bytes.len()), None)
+        // An invalid prefix must not swallow the next valid code.
+        let width = if self.spaces.is_empty() {
+            2.min(bytes.len())
+        } else {
+            1
+        };
+        (width, None)
     }
 }

@@ -12,9 +12,12 @@ pub(super) fn take_budget(
     Ok(())
 }
 
-fn inflate(mut raw: &[u8], budget: &Cell<usize>) -> Result<Vec<u8>, PdfError> {
+pub(super) fn inflate(
+    mut raw: &[u8],
+    budget: &Cell<usize>,
+    mut output: Option<&mut Vec<u8>>,
+) -> Result<usize, PdfError> {
     let mut decoder = Decompress::new(true);
-    let mut output = Vec::new();
     let mut buffer = [0; 8192];
     loop {
         let input_before = decoder.total_in();
@@ -26,14 +29,12 @@ fn inflate(mut raw: &[u8], budget: &Cell<usize>) -> Result<Vec<u8>, PdfError> {
         let consumed = (decoder.total_in() - input_before) as usize;
         let produced = (decoder.total_out() - output_before) as usize;
         take_budget(budget, produced, PdfError::StreamBudgetExceeded)?;
-        output.extend_from_slice(&buffer[..produced]);
+        if let Some(bytes) = &mut output {
+            bytes.extend_from_slice(&buffer[..produced]);
+        }
         raw = &raw[consumed..];
         if status == Status::StreamEnd {
-            return if raw.is_empty() {
-                Ok(output)
-            } else {
-                Err(PdfError::Malformed("extra bytes after FlateDecode stream"))
-            };
+            return Ok(decoder.total_in() as usize);
         }
         if consumed == 0 && produced == 0 {
             return Err(PdfError::Malformed("truncated FlateDecode stream"));
@@ -65,7 +66,10 @@ pub(super) fn decode(
         };
         bytes = match filter.name() {
             Some(b"FlateDecode" | b"Fl") => {
-                let inflated = inflate(&bytes, budget)?;
+                let mut inflated = Vec::new();
+                if inflate(&bytes, budget, Some(&mut inflated))? != bytes.len() {
+                    return Err(PdfError::Malformed("extra bytes after FlateDecode stream"));
+                }
                 match params {
                     None | Some(Value::Null) => inflated,
                     Some(Value::Dict(params)) => predict(inflated, params)?,

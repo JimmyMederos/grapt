@@ -1,6 +1,7 @@
 use super::content::Text;
 use super::filters::take_budget;
 use super::font::Encoding;
+use super::layout::Style;
 use super::objects::Document;
 use super::syntax::{Dict, ObjectId, Value};
 use super::{PageRange, PageReport, PdfError, PdfPage, MAX_DECODED_BYTES};
@@ -32,9 +33,14 @@ impl Default for Extraction {
 struct Pages {
     visited: BTreeSet<ObjectId>,
     count: usize,
-    selected: Vec<PdfPage>,
-    unreadable: Vec<(usize, PdfError)>,
-    context: Extraction,
+    stopped: bool,
+    selected: Vec<Selected>,
+}
+
+struct Selected {
+    number: usize,
+    contents: Option<Value>,
+    resources: Option<Rc<Value>>,
 }
 
 struct Resources<'a> {
@@ -43,36 +49,77 @@ struct Resources<'a> {
 }
 
 impl Document<'_> {
-    pub fn extract(&self, selection: &PageRange) -> Result<PageReport, PdfError> {
+    pub fn extract(mut self, selection: &PageRange) -> Result<PageReport, PdfError> {
         let catalog = self.catalog()?;
         if catalog.get(b"Type".as_slice()).and_then(Value::name) != Some(b"Catalog") {
             return Err(PdfError::Malformed("invalid catalog"));
         }
         let root = reference_field(&catalog, b"Pages")?;
         let mut pages = Pages::default();
-        self.walk(root, None, 0, selection, &mut pages)?;
-        if let Some(&requested) = selection.0.iter().find(|&&number| number > pages.count) {
-            return Err(PdfError::PageOutOfBounds {
-                requested,
-                available: pages.count,
-            });
-        }
-        if pages.selected.is_empty() {
-            if let Some((_, error)) = pages.unreadable.into_iter().next() {
-                return Err(error);
+        let walk = self.walk(root, None, 0, selection, &mut pages);
+        if walk.is_ok() {
+            if let Some(&requested) = selection
+                .starts
+                .iter()
+                .find(|&&number| number > pages.count)
+            {
+                return Err(PdfError::PageOutOfBounds {
+                    requested,
+                    available: pages.count,
+                });
             }
-            return Err(PdfError::Malformed("no selected pages"));
         }
-        Ok(PageReport {
-            pages: pages.selected,
-            unreadable: pages.unreadable,
-        })
+        self.begin_render();
+        let extraction = Extraction::default();
+        let clamped = walk.is_ok() && selection.pages.last().is_some_and(|&end| end > pages.count);
+        let mut report = PageReport {
+            clamped_to: clamped.then_some(pages.count),
+            pages: Vec::new(),
+            unreadable: Vec::new(),
+        };
+        for page in pages.selected {
+            let number = page.number;
+            match self.page_text(
+                page.contents.as_ref(),
+                page.resources.as_deref(),
+                &extraction,
+            ) {
+                Ok(text) => {
+                    take_budget(
+                        &extraction.text,
+                        text.len(),
+                        PdfError::StructureLimit("extracted text"),
+                    )?;
+                    report.pages.push(PdfPage { number, text });
+                }
+                Err(error) => report.unreadable.push((number, error)),
+            }
+        }
+        if let Err(error) = walk {
+            // After a broken subtree the remaining page numbers cannot be trusted.
+            let mut missing = selection.pages.iter().copied().filter(|&n| n > pages.count);
+            let Some(first) = missing.next() else {
+                return Err(error);
+            };
+            report.unreadable.push((first, error));
+            report
+                .unreadable
+                .extend(missing.map(|n| (n, PdfError::Malformed("incomplete page tree"))));
+        }
+        if report.pages.is_empty() {
+            return Err(report
+                .unreadable
+                .into_iter()
+                .next()
+                .map_or(PdfError::Malformed("no selected pages"), |(_, error)| error));
+        }
+        Ok(report)
     }
 
     fn walk(
         &self,
         id: ObjectId,
-        inherited_resources: Option<&Value>,
+        inherited_resources: Option<&Rc<Value>>,
         depth: usize,
         selection: &PageRange,
         pages: &mut Pages,
@@ -83,46 +130,43 @@ impl Document<'_> {
         if !pages.visited.insert(id) {
             return Err(PdfError::Malformed("cyclic or shared page tree node"));
         }
-        let node = self.dictionary(id)?;
-        let resources = node.get(b"Resources".as_slice()).or(inherited_resources);
+        let mut node = self.dictionary(id)?;
+        let resources = node.remove(b"Resources".as_slice()).map(Rc::new);
+        let resources = resources.as_ref().or(inherited_resources);
         match node.get(b"Type".as_slice()).and_then(Value::name) {
             Some(b"Pages") => {
-                let Some(Value::Array(children)) = node.get(b"Kids".as_slice()) else {
-                    return Err(PdfError::Malformed("page tree has no Kids array"));
-                };
+                let kids = node
+                    .get(b"Kids".as_slice())
+                    .ok_or(PdfError::Malformed("page tree has no Kids array"))?;
                 let before = pages.count;
-                for child in children {
-                    let child = child
-                        .reference()
-                        .ok_or(PdfError::Malformed("invalid page tree child"))?;
-                    self.walk(child, resources, depth + 1, selection, pages)?;
-                }
-                if node.get(b"Count".as_slice()).and_then(Value::as_uint)
-                    != Some(pages.count - before)
-                {
-                    return Err(PdfError::Malformed("incorrect page tree count"));
-                }
+                self.with_array(kids, |children| {
+                    for child in children {
+                        if pages.selected.len() == selection.pages.len() {
+                            pages.stopped = true;
+                            return Ok(());
+                        }
+                        let child = child
+                            .reference()
+                            .ok_or(PdfError::Malformed("invalid page tree child"))?;
+                        self.walk(child, resources, depth + 1, selection, pages)?;
+                    }
+                    if !pages.stopped
+                        && node.get(b"Count".as_slice()).and_then(Value::as_uint)
+                            != Some(pages.count - before)
+                    {
+                        return Err(PdfError::Malformed("incorrect page tree count"));
+                    }
+                    Ok(())
+                })?;
             }
             Some(b"Page") if depth != 0 => {
                 pages.count += 1;
-                if selection.0.contains(&pages.count) {
-                    match self.page_text(
-                        node.get(b"Contents".as_slice()),
-                        resources,
-                        &pages.context,
-                    ) {
-                        Ok(text) => {
-                            pages
-                                .context
-                                .text
-                                .set(pages.context.text.get() - text.len());
-                            pages.selected.push(PdfPage {
-                                number: pages.count,
-                                text,
-                            });
-                        }
-                        Err(error) => pages.unreadable.push((pages.count, error)),
-                    }
+                if selection.pages.contains(&pages.count) {
+                    pages.selected.push(Selected {
+                        number: pages.count,
+                        contents: node.remove(b"Contents".as_slice()),
+                        resources: resources.cloned(),
+                    });
                 }
             }
             _ => return Err(PdfError::Malformed("invalid page tree node type")),
@@ -154,7 +198,14 @@ impl Document<'_> {
             local: resources,
             parent: None,
         };
-        self.render(&bytes, &context, extraction, None, &[])
+        self.render(
+            &bytes,
+            &context,
+            extraction,
+            Style::default(),
+            &[],
+            extraction.text.get(),
+        )
     }
 
     fn extract_streams(&self, streams: &[Value], bytes: &mut Vec<u8>) -> Result<(), PdfError> {
@@ -178,18 +229,20 @@ impl Document<'_> {
         bytes: &[u8],
         resources: &Resources<'_>,
         extraction: &Extraction,
-        encoding: Option<Rc<Encoding>>,
+        style: Style,
         stack: &[ObjectId],
+        limit: usize,
     ) -> Result<String, PdfError> {
-        let mut text = Text::new(encoding, extraction.text.get());
+        let mut text = Text::new(style, limit);
         text.read(
             bytes,
+            &self.decoded_bytes,
             |name| {
                 self.resource(resources, b"Font", name, |resource| {
                     self.font(resource, extraction)
                 })
             },
-            &|name, inherited| {
+            &|name, inherited, remaining| {
                 let id = self.resource(resources, b"XObject", name, |value| {
                     value
                         .reference()
@@ -221,6 +274,7 @@ impl Document<'_> {
                             extraction,
                             inherited,
                             &nested,
+                            remaining,
                         )
                     }
                     _ => Err(PdfError::Unsupported("XObject subtype")),
@@ -244,15 +298,7 @@ impl Document<'_> {
                     Some(Value::Ref(id)) => Some(self.decode(&self.object(*id)?)?),
                     _ => None,
                 };
-                let resolved;
-                let encoding = match font.get(b"Encoding".as_slice()) {
-                    Some(Value::Ref(id)) => {
-                        resolved = self.object(*id)?;
-                        Some(&resolved.value)
-                    }
-                    value => value,
-                };
-                Encoding::new(font, encoding, map.as_deref(), &extraction.mappings)
+                Encoding::new(self, font, map.as_deref(), &extraction.mappings)
             })
             .map(Rc::new)?;
         if let Some(id) = resource.reference() {
@@ -287,7 +333,7 @@ impl Document<'_> {
         Err(PdfError::Malformed("missing named resource"))
     }
 
-    fn with_dict<T>(
+    pub(super) fn with_dict<T>(
         &self,
         value: &Value,
         read: impl FnOnce(&Dict) -> Result<T, PdfError>,

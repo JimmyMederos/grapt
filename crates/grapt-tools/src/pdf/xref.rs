@@ -55,7 +55,11 @@ impl Index {
                 // revision only. A newer revision always takes precedence.
                 let mut extra = BTreeMap::new();
                 let supplement = sections.read(hybrid, &mut extra, true)?;
-                revision.extend(extra);
+                for (number, entry) in extra {
+                    if matches!(revision.get(&number), None | Some(Entry::Free)) {
+                        revision.insert(number, entry);
+                    }
+                }
                 for (key, value) in supplement {
                     if key != b"Prev" {
                         trailer.entry(key).or_insert(value);

@@ -95,14 +95,15 @@ fn respond(
     // permission-governed runner supplies its own Session; use the same
     // bounded public index and cursor rules as the message routes.
     let result = match request {
-        ReadHistoryRequest::List { cursor } => {
+        ReadHistoryRequest::List { cursor, max_bytes } => {
             let query = serde_json::from_value(serde_json::json!({"limit":"16", "cursor":cursor}))?;
             let page = super::MessagePage::parse(query).map_err(ReadToolError::Listing)?;
             crate::application::context::require_readable_session(read, session)
                 .map_err(ReadToolError::Session)?;
-            super::History::from_read(*read)
+            let messages = super::History::from_read(*read)
                 .listing(session, &page)
-                .map_err(|e| ReadToolError::Listing(e.into_application()))?
+                .map_err(|e| ReadToolError::Listing(e.into_application()))?;
+            return listing_bytes(&page, &messages, max_bytes);
         }
         ReadHistoryRequest::Message {
             id,
@@ -141,6 +142,26 @@ fn respond(
         }
     };
     serde_json::to_vec(&result).map_err(ReadToolError::Json)
+}
+
+// At most sixteen headers. Re-anchor each cut at the last retained identity,
+// including the encoded cursor and JSON framing in the caller's byte cap.
+fn listing_bytes(
+    page: &super::MessagePage,
+    messages: &[serde_json::Value],
+    max_bytes: Option<usize>,
+) -> Result<Vec<u8>, ReadToolError> {
+    for count in (usize::from(!messages.is_empty())..=messages.len()).rev() {
+        let kept = &messages[..count];
+        let next = page
+            .next_cursor(kept.last().and_then(|row| row["id"].as_str()))
+            .map_err(|e| ReadToolError::Listing(e.into_application()))?;
+        let bytes = serde_json::to_vec(&serde_json::json!({"messages":kept,"next_cursor":next}))?;
+        if max_bytes.is_none_or(|cap| bytes.len() <= cap) {
+            return Ok(bytes);
+        }
+    }
+    Err(ReadToolError::ListingBudget)
 }
 
 #[cfg(test)]
@@ -235,6 +256,8 @@ pub(crate) enum ReadToolError {
     OffsetOutsideText,
     #[error("history chunk budget is smaller than the next character; raise max_bytes")]
     InsufficientBudget,
+    #[error("history listing cannot fit a page and cursor; raise max_bytes")]
+    ListingBudget,
     #[error("{0}")]
     Snapshot(String),
     #[error("{0}")]

@@ -242,14 +242,13 @@ impl History<'_, '_> {
         &self,
         session: &SessionId,
         page: &MessagePage,
-    ) -> Result<serde_json::Value, PageRefusal> {
+    ) -> Result<Vec<serde_json::Value>, PageRefusal> {
         use serde_json::json;
         let mut rows =
             select_public(self.application.inbox().store().connection(), session, page)?.rows;
         if page.previous() {
             rows.reverse();
         }
-        let next = page.next_cursor(rows.last().map(|row| row.id.as_str()))?;
         let coordinates = self.input_coordinates(session, &rows)?;
         let mut messages = Vec::with_capacity(rows.len());
         for row in rows {
@@ -263,25 +262,43 @@ impl History<'_, '_> {
                     .ok_or(HistoryIndexError::MissingInputCoordinates)?
                     .created_ms;
                 let seq = i64::try_from(row.seq).map_err(|error| error.to_string())?;
-                let kind: String = self
+                let (kind, oversized): (String, bool) = self
                     .application
                     .inbox()
                     .store()
                     .connection()
                     .query_row(
-                        "SELECT type FROM session_message WHERE session_id=?1 AND id=?2
+                        "SELECT type, length(CAST(text AS BLOB)) > ?4 OR
+                         (type='synthetic' AND coalesce(length(CAST(description AS BLOB)),0) > ?4)
+                         FROM session_message WHERE session_id=?1 AND id=?2
                          AND seq=?3 AND type IN ('user','synthetic')",
-                        (session.as_str(), &row.id, seq),
-                        |row| row.get(0),
+                        (
+                            session.as_str(),
+                            &row.id,
+                            seq,
+                            grapt_types::protocol::MAX_DTO_STRING_BYTES as i64,
+                        ),
+                        |row| Ok((row.get(0)?, row.get(1)?)),
                     )
                     .map_err(HistoryIndexError::from)?;
-                messages.push(json!({"id":row.id,"type":kind,"time":{"created":created}}));
+                messages.push(if oversized {
+                    unreadable_summary(&row.id, row.seq)?
+                } else {
+                    json!({"id":row.id,"type":kind,"time":{"created":created as f64}})
+                });
+            } else if matches!(row.source, IndexSource::Shell) {
+                let record = self.shell_record(session, &row)?;
+                let mut time = json!({"created":record.started.created_ms as f64});
+                if let Some(end) = record.ended {
+                    time["completed"] = json!(end.position.created_ms as f64);
+                }
+                messages.push(json!({"id":row.id,"type":"shell","time":time}));
             } else {
                 // Fold at most one message at a time for its typed timestamps.
                 messages.push(summary(&self.public_row(session, row, &coordinates)?)?);
             }
         }
-        Ok(json!({"messages":messages,"next_cursor":next}))
+        Ok(messages)
     }
 
     /// The rows one page carries, and the unreadable owned rows inside the
@@ -504,14 +521,7 @@ impl History<'_, '_> {
             }
             IndexSource::Notice => self.notice_row(session, &row)?,
             IndexSource::Shell => {
-                let held = self.application.inbox();
-                let record =
-                    grapt_session::shell::record_at(held.store().connection(), session, row.seq)
-                        .map_err(|source| HistoryIndexError::ShellRead {
-                            id: row.id.clone(),
-                            source,
-                        })?
-                        .ok_or(HistoryIndexError::MissingShell)?;
+                let record = self.shell_record(session, &row)?;
                 let raw = shell_message(&record)?;
                 IndexedRow::rendered(record.started.seq, record.message.as_str().into(), raw)
             }
@@ -520,6 +530,24 @@ impl History<'_, '_> {
             return Err(HistoryIndexError::IdentityChanged);
         }
         Ok(loaded)
+    }
+
+    fn shell_record(
+        &self,
+        session: &SessionId,
+        row: &PublicRow,
+    ) -> Result<grapt_session::shell::ShellRecord, HistoryIndexError> {
+        let held = self.application.inbox();
+        let record = grapt_session::shell::record_at(held.store().connection(), session, row.seq)
+            .map_err(|source| HistoryIndexError::ShellRead {
+                id: row.id.clone(),
+                source,
+            })?
+            .ok_or(HistoryIndexError::MissingShell)?;
+        if record.started.seq != row.seq || record.message.as_str() != row.id {
+            return Err(HistoryIndexError::IdentityChanged);
+        }
+        Ok(record)
     }
 
     fn notice_row(
@@ -551,41 +579,61 @@ impl History<'_, '_> {
     }
 }
 
-/// A listing is independent of the HTTP page budget. In particular, no
-/// screenshot, tool result or compaction summary is loaded to render it.
-fn summary(row: &IndexedRow) -> Result<serde_json::Value, PageRefusal> {
-    use serde_json::json;
-    #[derive(serde::Deserialize)]
+fn unreadable_summary(id: &str, seq: u64) -> Result<serde_json::Value, PageRefusal> {
+    let (_, raw) = super::page_bytes::unreadable_item::<std::convert::Infallible>(id, seq)?;
+    rendered_summary(&raw)
+}
+
+fn rendered_summary(raw: &str) -> Result<serde_json::Value, PageRefusal> {
+    #[derive(serde::Deserialize, serde::Serialize)]
     struct Header {
+        id: String,
         #[serde(rename = "type")]
         kind: String,
         time: serde_json::Value,
     }
-    let header = match &row.source {
+    let header = serde_json::from_str::<Header>(raw).map_err(|error| error.to_string())?;
+    serde_json::to_value(header).map_err(|error| error.to_string().into())
+}
+
+/// No screenshot, tool result or compaction summary is loaded to render a listing.
+fn summary(row: &IndexedRow) -> Result<serde_json::Value, PageRefusal> {
+    use serde_json::json;
+    match &row.source {
         RowSource::Rendered(raw) => {
-            serde_json::from_str::<Header>(raw).map_err(|error| error.to_string())?
+            let (_, checked) = super::page_bytes::readable_row(
+                row,
+                Ok::<_, std::convert::Infallible>(vec![raw.clone()]),
+            )?;
+            rendered_summary(&checked)
         }
-        RowSource::Compaction(commit) => Header {
-            kind: "compaction".into(),
-            time: json!({"created":commit.created}),
-        },
+        RowSource::Compaction(commit) => {
+            Ok(json!({"id":row.id,"type":"compaction","time":{"created":commit.created as f64}}))
+        }
         RowSource::Assistant(message) => {
+            if let Some(content) = &message.content {
+                let visible = content
+                    .items()
+                    .iter()
+                    .filter(|held| !matches!(held.item.kind(), grapt_types::ContentKind::Opaque))
+                    .count();
+                if visible > grapt_api::wire::WIRE_PRODUCTION_LIMITS.nested_items {
+                    return unreadable_summary(&row.id, row.seq);
+                }
+            }
             let created = message
                 .opened
                 .as_ref()
                 .ok_or(HistoryIndexError::MissingOpening)?
                 .created_ms;
-            let mut time = json!({"created":created});
+            let mut time = json!({"created":created as f64});
             if let Some(position) = &message.terminal_committed {
-                time["completed"] = json!(message
+                let completed = message
                     .completed_at
-                    .map_or(position.created_ms, |at| at.as_millis()));
+                    .map_or(position.created_ms, |at| at.as_millis());
+                time["completed"] = json!(completed as f64);
             }
-            Header {
-                kind: "assistant".into(),
-                time,
-            }
+            Ok(json!({"id":row.id,"type":"assistant","time":time}))
         }
-    };
-    Ok(json!({"id":row.id,"type":header.kind,"time":header.time}))
+    }
 }
