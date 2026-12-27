@@ -1,17 +1,24 @@
-//! Bounded extraction of text-showing operators from PDF pages with classic
-//! cross-reference tables. Text follows content-stream order. Image-only pages
-//! with external image resources can have empty text. Extraction supports
-//! simple fonts with Standard or WinAnsi encoding.
+//! Bounded text extraction in page content order. Image data is not OCRed.
+//! Page streams, fonts and forms share a decoding budget separate from the page tree.
 
+mod cipher;
+mod cmap;
 mod content;
 mod document;
+mod filters;
+mod font;
+mod layout;
+mod objects;
+mod security;
 mod syntax;
+mod widths;
+mod xref;
 
 use std::collections::BTreeSet;
 
 use thiserror::Error;
 
-use document::Document;
+use objects::Document;
 
 /// Maximum input size.
 pub const MAX_PDF_BYTES: usize = 32 * 1024 * 1024;
@@ -46,7 +53,10 @@ pub enum PdfError {
 
 /// A nonempty selection of one-based page numbers in document order.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PageRange(BTreeSet<usize>);
+pub struct PageRange {
+    pages: BTreeSet<usize>,
+    starts: BTreeSet<usize>,
+}
 
 impl PageRange {
     /// Parses a selection such as `1`, `1-5`, or `1,3-4`. Overlaps are merged.
@@ -55,6 +65,7 @@ impl PageRange {
             return Err(PdfError::InvalidPageRange);
         }
         let mut pages = BTreeSet::new();
+        let mut starts = BTreeSet::new();
         for part in input.split(',') {
             let (first, last) = part.split_once('-').unwrap_or((part, part));
             let first = page_number(first)?;
@@ -65,6 +76,7 @@ impl PageRange {
             if last - first >= MAX_SELECTED_PAGES {
                 return Err(PdfError::TooManySelectedPages);
             }
+            starts.insert(first);
             for page in first..=last {
                 pages.insert(page);
                 if pages.len() > MAX_SELECTED_PAGES {
@@ -72,7 +84,7 @@ impl PageRange {
                 }
             }
         }
-        Ok(Self(pages))
+        Ok(Self { pages, starts })
     }
 }
 
@@ -93,8 +105,35 @@ pub struct PdfPage {
     pub text: String,
 }
 
-/// Reads only the requested page-content streams, returning one result per page.
-pub fn read_pages(bytes: &[u8], selection: &PageRange) -> Result<Vec<PdfPage>, PdfError> {
+/// The readable pages and failures for other requested pages, in document order.
+#[derive(Debug)]
+pub struct PageReport {
+    /// Total pages when the end of a requested interval exceeded the document.
+    pub clamped_to: Option<usize>,
+    pub pages: Vec<PdfPage>,
+    pub unreadable: Vec<(usize, PdfError)>,
+    /// Recoverable text mapping issues on readable pages.
+    pub warnings: Vec<(usize, String)>,
+}
+
+impl PageReport {
+    /// Require a complete selection for consumers with a fixed page-array contract.
+    pub fn into_pages(self) -> Result<Vec<PdfPage>, PdfError> {
+        if let Some((_, error)) = self.unreadable.into_iter().next() {
+            return Err(error);
+        }
+        if let Some(available) = self.clamped_to {
+            return Err(PdfError::PageOutOfBounds {
+                requested: available + 1,
+                available,
+            });
+        }
+        Ok(self.pages)
+    }
+}
+
+/// Recover independent pages, retaining the original error if none can be read.
+pub fn read_page_report(bytes: &[u8], selection: &PageRange) -> Result<PageReport, PdfError> {
     if bytes.len() > MAX_PDF_BYTES {
         return Err(PdfError::FileTooLarge);
     }

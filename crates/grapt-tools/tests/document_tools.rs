@@ -4,7 +4,7 @@ use std::io::Write;
 use flate2::{write::ZlibEncoder, Compression};
 use grapt_tools::notebook::{CellKind, CellSelector, Notebook, NotebookError};
 use grapt_tools::pdf::{
-    read_pages, PageRange, PdfError, PdfPage, MAX_DECODED_BYTES, MAX_PDF_BYTES,
+    read_page_report, PageRange, PdfError, PdfPage, MAX_DECODED_BYTES, MAX_PDF_BYTES,
 };
 use serde_json::{json, Value};
 
@@ -16,7 +16,7 @@ const NOTEBOOK: &[u8] = include_bytes!("fixtures/notebook/cells.ipynb");
 #[test]
 fn pdf_page_tree_order_and_text_match_poppler() -> Result<(), Box<dyn std::error::Error>> {
     // The fixture's per-page text was independently extracted with pdftotext.
-    let pages = read_pages(PDF, &PageRange::parse("3,1-2,2")?)?;
+    let pages = read_page_report(PDF, &PageRange::parse("3,1-2,2")?)?.into_pages()?;
     assert_eq!(
         pages,
         [
@@ -34,9 +34,12 @@ fn pdf_page_tree_order_and_text_match_poppler() -> Result<(), Box<dyn std::error
             },
         ]
     );
-    assert_eq!(read_pages(PDF, &PageRange::parse("2")?)?, pages[1..2]);
+    assert_eq!(
+        read_page_report(PDF, &PageRange::parse("2")?)?.into_pages()?,
+        pages[1..2]
+    );
     assert!(matches!(
-        read_pages(PDF, &PageRange::parse("1,4")?),
+        read_page_report(PDF, &PageRange::parse("1,4")?),
         Err(PdfError::PageOutOfBounds {
             requested: 4,
             available: 3
@@ -47,7 +50,7 @@ fn pdf_page_tree_order_and_text_match_poppler() -> Result<(), Box<dyn std::error
 
 #[test]
 fn pdf_standard_encoding_matches_poppler() -> Result<(), Box<dyn Error>> {
-    let pages = read_pages(STANDARD_PDF, &PageRange::parse("1")?)?;
+    let pages = read_page_report(STANDARD_PDF, &PageRange::parse("1")?)?.into_pages()?;
     assert_eq!(pages[0].text, "¢Æ");
     Ok(())
 }
@@ -56,7 +59,7 @@ fn pdf_standard_encoding_matches_poppler() -> Result<(), Box<dyn Error>> {
 fn pdf_rejects_cyclic_xref_and_retains_decoder_error() -> Result<(), Box<dyn Error>> {
     let selection = PageRange::parse("2")?;
     let invalid_zlib = two_pages(&[0x78, 0], false)?;
-    let Err(error) = read_pages(&invalid_zlib, &selection) else {
+    let Err(error) = read_page_report(&invalid_zlib, &selection) else {
         return Err("accepted an invalid zlib header".into());
     };
     assert_eq!(
@@ -72,7 +75,7 @@ fn pdf_rejects_cyclic_xref_and_retains_decoder_error() -> Result<(), Box<dyn Err
     let offset = cyclic.len() + 1;
     writeln!(cyclic, "\nxref\n0 1\n0000000000 65535 f \ntrailer\n<< /Size 6 /Root 1 0 R /Prev {offset} >>\nstartxref\n{offset}\n%%EOF")?;
     assert!(matches!(
-        read_pages(&cyclic, &selection),
+        read_page_report(&cyclic, &selection),
         Err(PdfError::Malformed("cyclic cross-reference sections"))
     ));
     Ok(())
@@ -104,16 +107,19 @@ fn pdf_budgets_and_invalid_streams_fail_with_typed_errors() -> Result<(), Box<dy
     let first = PageRange::parse("1")?;
     let zip_bomb = compress(&vec![b' '; MAX_DECODED_BYTES + 1])?;
     let fixture = two_pages(&zip_bomb, false)?;
-    assert_eq!(read_pages(&fixture, &first)?[0].text, "");
+    assert_eq!(
+        read_page_report(&fixture, &first)?.into_pages()?[0].text,
+        ""
+    );
     assert!(matches!(
-        read_pages(&fixture, &second),
+        read_page_report(&fixture, &second),
         Err(PdfError::StreamBudgetExceeded)
     ));
 
     let one_stream = compress(&vec![b' '; MAX_DECODED_BYTES / 2 + 1])?;
     let combined = two_pages(&one_stream, true)?;
     assert!(matches!(
-        read_pages(&combined, &second),
+        read_page_report(&combined, &second),
         Err(PdfError::StreamBudgetExceeded)
     ));
 
@@ -121,19 +127,19 @@ fn pdf_budgets_and_invalid_streams_fail_with_typed_errors() -> Result<(), Box<dy
     truncated.pop();
     let malformed = two_pages(&truncated, false)?;
     assert!(matches!(
-        read_pages(&malformed, &second),
+        read_page_report(&malformed, &second),
         Err(PdfError::Malformed(_))
     ));
     assert!(matches!(
-        read_pages(&malformed[..malformed.len() - 8], &first),
+        read_page_report(&malformed[..malformed.len() - 8], &first),
         Err(PdfError::Malformed(_))
     ));
     assert!(matches!(
-        read_pages(ENCRYPTED_PDF, &first),
+        read_page_report(ENCRYPTED_PDF, &first),
         Err(PdfError::Encrypted)
     ));
     assert!(matches!(
-        read_pages(&vec![0; MAX_PDF_BYTES + 1], &first),
+        read_page_report(&vec![0; MAX_PDF_BYTES + 1], &first),
         Err(PdfError::FileTooLarge)
     ));
     Ok(())

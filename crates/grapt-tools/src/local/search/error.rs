@@ -65,7 +65,6 @@ pub enum SearchIo {
 /// A refusal about one path, carrying the recovery its text names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PathRefusal {
-    Linked,
     DepthBound,
     EntryBound,
     SkippedBound,
@@ -73,7 +72,6 @@ pub enum PathRefusal {
     NotUtf8,
     FilenameNotUtf8,
     NotPortable,
-    NonRegular,
     EntryEscapedScope,
     FileEscapedWorkspace,
     GrepEscapedWorkspace,
@@ -82,7 +80,6 @@ pub enum PathRefusal {
 impl PathRefusal {
     fn describe(self, display: &str) -> String {
         match self {
-            Self::Linked => format!("search refuses symlinks and reparse points: {display}"),
             Self::DepthBound => format!("search traversal depth bound exceeded: {display}"),
             Self::EntryBound => format!(
                 "search traversal entry bound exceeded in {display}; narrow path or exclude build output"
@@ -96,7 +93,6 @@ impl PathRefusal {
             Self::NotPortable => format!(
                 "search filename cannot be represented as a portable tool path: {display}"
             ),
-            Self::NonRegular => format!("search encountered a non-regular file: {display}"),
             Self::EntryEscapedScope => format!("search entry escaped scope: {display}"),
             Self::FileEscapedWorkspace => format!("search file escaped workspace: {display}"),
             Self::GrepEscapedWorkspace => format!("grep path escaped workspace: {display}"),

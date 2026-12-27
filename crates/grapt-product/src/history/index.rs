@@ -12,6 +12,8 @@ use super::{
 pub(crate) enum HistoryIndexError {
     #[error("{0}")]
     Query(#[from] rusqlite::Error),
+    #[error("public message sequence exceeds SQLite range")]
+    SequenceOverflow(#[from] std::num::TryFromIntError),
     #[error("two public messages claim the same identity")]
     DuplicateIdentity,
     #[error("{0}")]
@@ -20,6 +22,8 @@ pub(crate) enum HistoryIndexError {
     MessageId(#[from] grapt_types::IdError),
     #[error("{0}")]
     Inbox(#[from] grapt_session::inbox::InboxError),
+    #[error("history message lacks opening coordinates")]
+    MissingOpening,
     #[error("selected input has no admission coordinates")]
     MissingInputCoordinates,
     #[error("{0}")]
@@ -198,7 +202,88 @@ fn select_page_rows(
     Ok((ascending, rows, visited))
 }
 
+struct Selection {
+    anchor: Option<i64>,
+    ascending: bool,
+    rows: Vec<PublicRow>,
+    visited: Vec<i64>,
+}
+
+fn select_public(
+    connection: &Connection,
+    session: &SessionId,
+    page: &MessagePage,
+) -> Result<Selection, PageRefusal> {
+    let sql = sources(connection, session).map_err(|error| error.to_string())?;
+    let anchor = page
+        .cursor
+        .as_ref()
+        .map(|cursor| {
+            lookup(connection, &sql, session, cursor.id.as_inner().as_str())?
+                .ok_or(PageRefusal::StaleCursor)
+        })
+        .transpose()?;
+    let anchor = anchor
+        .map(|row| i64::try_from(row.seq))
+        .transpose()
+        .map_err(|error| error.to_string())?;
+    let (ascending, selected_rows, visited) =
+        select_page_rows(connection, &sql, session, page, anchor)?;
+    Ok(Selection {
+        anchor,
+        ascending,
+        rows: selected_rows,
+        visited,
+    })
+}
+
 impl History<'_, '_> {
+    /// Select the same visible identities and cursor positions as the public
+    /// routes. Avoid fetching input text and never project tool artifacts.
+    pub(super) fn listing(
+        &self,
+        session: &SessionId,
+        page: &MessagePage,
+    ) -> Result<Vec<serde_json::Value>, PageRefusal> {
+        use serde_json::json;
+        let mut rows =
+            select_public(self.application.inbox().store().connection(), session, page)?.rows;
+        if page.previous() {
+            rows.reverse();
+        }
+        let coordinates = self.input_coordinates(session, &rows)?;
+        let mut messages = Vec::with_capacity(rows.len());
+        for row in rows {
+            if matches!(row.source, IndexSource::Input) {
+                let id = row
+                    .id
+                    .parse::<MessageId>()
+                    .map_err(HistoryIndexError::from)?;
+                let created = coordinates
+                    .get(&id)
+                    .ok_or(HistoryIndexError::MissingInputCoordinates)?
+                    .created_ms;
+                messages.push(match self.input_kind(session, &row)? {
+                    Some(kind) => {
+                        json!({"id":row.id,"type":kind,"time":{"created":created as f64}})
+                    }
+                    None => unreadable_summary(&row.id, row.seq)?,
+                });
+            } else if matches!(row.source, IndexSource::Shell) {
+                let record = self.shell_record(session, &row)?;
+                let mut time = json!({"created":record.started.created_ms as f64});
+                if let Some(end) = record.ended {
+                    time["completed"] = json!(end.position.created_ms as f64);
+                }
+                messages.push(json!({"id":row.id,"type":"shell","time":time}));
+            } else {
+                // Fold at most one message at a time for its typed timestamps.
+                messages.push(summary(&self.public_row(session, row, &coordinates)?)?);
+            }
+        }
+        Ok(messages)
+    }
+
     /// The rows one page carries, and the unreadable owned rows inside the
     /// same span. The span is the page's own cursor range, not the returned
     /// rows': an unreadable row usually has no rendered peer, so a span taken
@@ -211,21 +296,12 @@ impl History<'_, '_> {
         let selected = {
             let held = self.application.inbox();
             let connection = held.store().connection();
-            let sql = sources(connection, session).map_err(|error| error.to_string())?;
-            let anchor = page
-                .cursor
-                .as_ref()
-                .map(|cursor| {
-                    lookup(connection, &sql, session, cursor.id.as_inner().as_str())?
-                        .ok_or(PageRefusal::StaleCursor)
-                })
-                .transpose()?;
-            let anchor = anchor
-                .map(|row| i64::try_from(row.seq))
-                .transpose()
-                .map_err(|error| error.to_string())?;
-            let (ascending, selected_rows, visited) =
-                select_page_rows(connection, &sql, session, page, anchor)?;
+            let Selection {
+                anchor,
+                ascending,
+                rows: selected_rows,
+                visited,
+            } = select_public(connection, session, page)?;
             // A page's span is the durable range its own rows cover, extended
             // to the next public row this page did not return. Content rows
             // FOLLOW their message's opening row, so a span taken from the
@@ -351,13 +427,50 @@ impl History<'_, '_> {
         Ok(inputs.into_iter().zip(coordinates).collect())
     }
 
+    // Use the same classification for a header and a full fetch. Only
+    // synthetic inputs expose stored metadata, and only an object can be
+    // projected (including the public over-budget metadata fallback).
+    fn input_kind(
+        &self,
+        session: &SessionId,
+        row: &PublicRow,
+    ) -> Result<Option<String>, HistoryIndexError> {
+        let seq = i64::try_from(row.seq)?;
+        let kind = self.application.inbox().store().connection().query_row(
+            "SELECT CASE
+               WHEN length(CAST(text AS BLOB)) > ?4 THEN NULL
+               WHEN type = 'user' THEN type
+               WHEN length(CAST(description AS BLOB)) > ?4 THEN NULL
+               WHEN metadata_json IS NULL THEN type
+               WHEN NOT json_valid(metadata_json) THEN NULL
+               WHEN json_type(metadata_json) = 'object' THEN type
+             END
+             FROM session_message WHERE session_id=?1 AND id=?2
+             AND seq=?3 AND type IN ('user','synthetic')",
+            (
+                session.as_str(),
+                &row.id,
+                seq,
+                grapt_types::protocol::MAX_DTO_STRING_BYTES as i64,
+            ),
+            |row| row.get(0),
+        )?;
+        Ok(kind)
+    }
+
     fn public_row(
         &self,
         session: &SessionId,
         row: PublicRow,
         coordinates: &BTreeMap<MessageId, grapt_session::inbox::AdmissionCoordinates>,
     ) -> Result<IndexedRow, HistoryIndexError> {
+        let unreadable = || {
+            let raw = unreadable_message_row(&row.id, row.seq)
+                .map_err(HistoryIndexError::UnreadableGapRow)?;
+            Ok::<_, HistoryIndexError>(IndexedRow::rendered(row.seq, row.id.clone(), raw))
+        };
         let loaded = match row.source {
+            IndexSource::Input if self.input_kind(session, &row)?.is_none() => unreadable()?,
             IndexSource::Input => self
                 .promoted_user_row_at(
                     session,
@@ -377,14 +490,7 @@ impl History<'_, '_> {
                     // still has something to show: a gap row keeps the position
                     // and says the message could not be read, instead of
                     // refusing every other message on the page.
-                    Ok(None) => IndexedRow {
-                        seq: row.seq,
-                        id: row.id.clone(),
-                        source: RowSource::Rendered(
-                            unreadable_message_row(&row.id, row.seq)
-                                .map_err(HistoryIndexError::UnreadableGapRow)?,
-                        ),
-                    },
+                    Ok(None) => unreadable()?,
                     Ok(Some(message)) => IndexedRow {
                         seq: row.seq,
                         id: message.message.as_str().into(),
@@ -401,10 +507,17 @@ impl History<'_, '_> {
             IndexSource::Compaction => {
                 let committed = compaction_at(&self.application, session, row.seq)?
                     .ok_or(HistoryIndexError::MissingCompaction)?;
-                IndexedRow {
-                    seq: committed.seq,
-                    id: committed.id.clone(),
-                    source: RowSource::Compaction(committed),
+                if committed.summary_exceeds_wire_limit(session) {
+                    if committed.seq != row.seq || committed.id != row.id {
+                        return Err(HistoryIndexError::IdentityChanged);
+                    }
+                    unreadable()?
+                } else {
+                    IndexedRow {
+                        seq: committed.seq,
+                        id: committed.id.clone(),
+                        source: RowSource::Compaction(committed),
+                    }
                 }
             }
             IndexSource::Failure => {
@@ -428,14 +541,7 @@ impl History<'_, '_> {
             }
             IndexSource::Notice => self.notice_row(session, &row)?,
             IndexSource::Shell => {
-                let held = self.application.inbox();
-                let record =
-                    grapt_session::shell::record_at(held.store().connection(), session, row.seq)
-                        .map_err(|source| HistoryIndexError::ShellRead {
-                            id: row.id.clone(),
-                            source,
-                        })?
-                        .ok_or(HistoryIndexError::MissingShell)?;
+                let record = self.shell_record(session, &row)?;
                 let raw = shell_message(&record)?;
                 IndexedRow::rendered(record.started.seq, record.message.as_str().into(), raw)
             }
@@ -444,6 +550,24 @@ impl History<'_, '_> {
             return Err(HistoryIndexError::IdentityChanged);
         }
         Ok(loaded)
+    }
+
+    fn shell_record(
+        &self,
+        session: &SessionId,
+        row: &PublicRow,
+    ) -> Result<grapt_session::shell::ShellRecord, HistoryIndexError> {
+        let held = self.application.inbox();
+        let record = grapt_session::shell::record_at(held.store().connection(), session, row.seq)
+            .map_err(|source| HistoryIndexError::ShellRead {
+                id: row.id.clone(),
+                source,
+            })?
+            .ok_or(HistoryIndexError::MissingShell)?;
+        if record.started.seq != row.seq || record.message.as_str() != row.id {
+            return Err(HistoryIndexError::IdentityChanged);
+        }
+        Ok(record)
     }
 
     fn notice_row(
@@ -472,5 +596,64 @@ impl History<'_, '_> {
             return Err(HistoryIndexError::NoticeRowCount { id: row.id.clone() });
         }
         rows.pop().ok_or(HistoryIndexError::MissingNotice)
+    }
+}
+
+fn unreadable_summary(id: &str, seq: u64) -> Result<serde_json::Value, PageRefusal> {
+    let (_, raw) = super::page_bytes::unreadable_item::<std::convert::Infallible>(id, seq)?;
+    rendered_summary(&raw)
+}
+
+fn rendered_summary(raw: &str) -> Result<serde_json::Value, PageRefusal> {
+    #[derive(serde::Deserialize, serde::Serialize)]
+    struct Header {
+        id: String,
+        #[serde(rename = "type")]
+        kind: String,
+        time: serde_json::Value,
+    }
+    let header = serde_json::from_str::<Header>(raw).map_err(|error| error.to_string())?;
+    serde_json::to_value(header).map_err(|error| error.to_string().into())
+}
+
+/// No screenshot, tool result or compaction summary is loaded to render a listing.
+fn summary(row: &IndexedRow) -> Result<serde_json::Value, PageRefusal> {
+    use serde_json::json;
+    match &row.source {
+        RowSource::Rendered(raw) => {
+            let (_, checked) = super::page_bytes::readable_row(
+                row,
+                Ok::<_, std::convert::Infallible>(vec![raw.clone()]),
+            )?;
+            rendered_summary(&checked)
+        }
+        RowSource::Compaction(commit) => {
+            Ok(json!({"id":row.id,"type":"compaction","time":{"created":commit.created as f64}}))
+        }
+        RowSource::Assistant(message) => {
+            if let Some(content) = &message.content {
+                let visible = content
+                    .items()
+                    .iter()
+                    .filter(|held| !matches!(held.item.kind(), grapt_types::ContentKind::Opaque))
+                    .count();
+                if visible > grapt_api::wire::WIRE_PRODUCTION_LIMITS.nested_items {
+                    return unreadable_summary(&row.id, row.seq);
+                }
+            }
+            let created = message
+                .opened
+                .as_ref()
+                .ok_or(HistoryIndexError::MissingOpening)?
+                .created_ms;
+            let mut time = json!({"created":created as f64});
+            if let Some(position) = &message.terminal_committed {
+                let completed = message
+                    .completed_at
+                    .map_or(position.created_ms, |at| at.as_millis());
+                time["completed"] = json!(completed as f64);
+            }
+            Ok(json!({"id":row.id,"type":"assistant","time":time}))
+        }
     }
 }

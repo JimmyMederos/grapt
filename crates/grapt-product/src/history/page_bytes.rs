@@ -83,24 +83,30 @@ enum MetadataFallbackError {
 }
 
 impl MessagePage {
-    /// The encoded previous/next anchors of a page's rows, computed once and
-    /// shared by the legacy cursor text and the typed snapshot cursor.
+    fn anchor(&self, id: &str, direction: Direction) -> Result<String, CursorAnchorError> {
+        let id = WireId::parse(id.to_owned()).ok_or(CursorAnchorError::InvalidMessageId)?;
+        let bytes = serde_json::to_vec(&Cursor {
+            id,
+            order: self.order,
+            direction,
+        })?;
+        Ok(URL_SAFE_NO_PAD.encode(bytes))
+    }
+
+    pub(super) fn next_cursor(&self, id: Option<&str>) -> Result<Option<String>, PageRefusal> {
+        Ok(id.map(|id| self.anchor(id, Direction::Next)).transpose()?)
+    }
+
+    /// Share the same anchors across wire pages, snapshots and tool listings.
     fn anchors(
         &self,
         rows: &[IndexedRow],
     ) -> Result<(Option<String>, Option<String>), PageRefusal> {
-        let encode = |row: &IndexedRow, direction| -> Result<String, CursorAnchorError> {
-            let id = WireId::parse(row.id.clone()).ok_or(CursorAnchorError::InvalidMessageId)?;
-            let bytes = serde_json::to_vec(&Cursor {
-                id,
-                order: self.order,
-                direction,
-            })?;
-            Ok(URL_SAFE_NO_PAD.encode(bytes))
-        };
-        let previous = rows.first().map(|first| encode(first, Direction::Previous));
-        let next = rows.last().map(|last| encode(last, Direction::Next));
-        Ok((previous.transpose()?, next.transpose()?))
+        let previous = rows
+            .first()
+            .map(|first| self.anchor(&first.id, Direction::Previous));
+        let next = self.next_cursor(rows.last().map(|row| row.id.as_str()))?;
+        Ok((previous.transpose()?, next))
     }
 
     fn cursors(&self, rows: &[IndexedRow]) -> Result<String, PageRefusal> {
@@ -244,10 +250,15 @@ pub(crate) fn readable_row<E>(
             row.id,
             row.seq()
         ));
-        let fallback =
-            unreadable_message_row(&row.id, row.seq()).map_err(RowReadError::FallbackRender)?;
-        decode_item(fallback).map_err(RowReadError::FallbackDecode)
+        unreadable_item(&row.id, row.seq())
     })
+}
+
+/// A header-only read can detect an oversized input directly in SQL.
+/// Keep its public identity and timestamp identical to a full decode failure.
+pub(super) fn unreadable_item<E>(id: &str, seq: u64) -> Result<KeptRow, RowReadError<E>> {
+    let fallback = unreadable_message_row(id, seq).map_err(RowReadError::FallbackRender)?;
+    decode_item(fallback).map_err(RowReadError::FallbackDecode)
 }
 
 /// Decode only valid public content under an identity already checked.

@@ -493,8 +493,15 @@ async fn model_history_recovers_public_chunks_and_refuses_foreign_coordinates() 
     use crate::tools::read_history::{read, Request};
     let (fixture, app, _driver) = long_session("model-history").await?;
     let first: serde_json::Value = serde_json::from_slice(
-        &read(&app, &fixture.session, Request::List { cursor: None })
-            .map_err(|error| error.to_string())?,
+        &read(
+            &app,
+            &fixture.session,
+            Request::List {
+                cursor: None,
+                max_bytes: None,
+            },
+        )
+        .map_err(|error| error.to_string())?,
     )
     .map_err(|e| e.to_string())?;
     let cursor = first["next_cursor"]
@@ -506,6 +513,7 @@ async fn model_history_recovers_public_chunks_and_refuses_foreign_coordinates() 
             &app,
             &fixture.session,
             Request::List {
+                max_bytes: None,
                 cursor: Some(cursor),
             },
         )
@@ -553,6 +561,7 @@ async fn model_history_recovers_public_chunks_and_refuses_foreign_coordinates() 
         &app,
         &fixture.session,
         Request::List {
+            max_bytes: None,
             cursor: Some(foreign_cursor)
         }
     )

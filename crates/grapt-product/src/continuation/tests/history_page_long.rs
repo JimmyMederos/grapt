@@ -2,6 +2,9 @@
 use super::*;
 use serde_json::Value;
 
+#[path = "history_listing.rs"]
+mod listing;
+
 fn bind_artifacts(
     fixture: &mut Fixture,
     app: &Arc<crate::application::ServerApplication>,

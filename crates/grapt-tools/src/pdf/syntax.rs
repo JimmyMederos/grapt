@@ -13,22 +13,38 @@ pub(super) struct ObjectId {
     pub generation: u16,
 }
 
-pub(super) type Dict<'a> = BTreeMap<Cow<'a, [u8]>, Value<'a>>;
+pub(super) type Dict = BTreeMap<Vec<u8>, Value>;
 
 #[derive(Debug)]
-pub(super) enum Value<'a> {
-    Dict(Dict<'a>),
+pub(super) enum Value {
+    Dict(Dict),
     Array(Vec<Self>),
-    Name(Cow<'a, [u8]>),
+    Name(Vec<u8>),
     String(Vec<u8>),
     Integer(i64),
     Real(f64),
     Ref(ObjectId),
     Null,
-    Bool,
+    Bool(bool),
 }
 
-impl Value<'_> {
+impl Value {
+    pub fn bytes(&self) -> Option<&[u8]> {
+        if let Self::String(bytes) = self {
+            Some(bytes)
+        } else {
+            None
+        }
+    }
+
+    pub fn dict(&self) -> Option<&Dict> {
+        if let Self::Dict(dict) = self {
+            Some(dict)
+        } else {
+            None
+        }
+    }
+
     pub fn name(&self) -> Option<&[u8]> {
         match self {
             Self::Name(name) => Some(name),
@@ -125,13 +141,13 @@ impl<'a> Lexer<'a> {
         unsigned(self.word()?).ok_or(PdfError::Malformed("expected an unsigned integer"))
     }
 
-    pub fn value(&mut self) -> Result<Value<'a>, PdfError> {
+    pub fn value(&mut self) -> Result<Value, PdfError> {
         let token = self.next()?.ok_or(PdfError::Malformed("missing value"))?;
         let mut budget = MAX_VALUES;
         self.value_from(token, 0, &mut budget, true)
     }
 
-    pub fn content_value(&mut self, token: Token<'a>) -> Result<Value<'a>, PdfError> {
+    pub fn content_value(&mut self, token: Token<'a>) -> Result<Value, PdfError> {
         let mut budget = MAX_VALUES;
         self.value_from(token, 0, &mut budget, false)
     }
@@ -163,7 +179,7 @@ impl<'a> Lexer<'a> {
         depth: usize,
         budget: &mut usize,
         references: bool,
-    ) -> Result<Value<'a>, PdfError> {
+    ) -> Result<Value, PdfError> {
         if depth > MAX_DEPTH || *budget == 0 {
             return Err(PdfError::StructureLimit("object nesting or values"));
         }
@@ -191,17 +207,21 @@ impl<'a> Lexer<'a> {
                         .next()?
                         .ok_or(PdfError::Malformed("missing dictionary value"))?;
                     if dict
-                        .insert(key, self.value_from(value, depth + 1, budget, references)?)
+                        .insert(
+                            key.into_owned(),
+                            self.value_from(value, depth + 1, budget, references)?,
+                        )
                         .is_some()
                     {
                         return Err(PdfError::Malformed("duplicate dictionary key"));
                     }
                 }
             }
-            Token::Name(name) => Ok(Value::Name(name)),
+            Token::Name(name) => Ok(Value::Name(name.into_owned())),
             Token::String(string) => Ok(Value::String(string)),
             Token::Word(b"null") => Ok(Value::Null),
-            Token::Word(b"true" | b"false") => Ok(Value::Bool),
+            Token::Word(b"true") => Ok(Value::Bool(true)),
+            Token::Word(b"false") => Ok(Value::Bool(false)),
             Token::Word(word) => self.number(word, references),
             Token::CloseDict | Token::CloseArray => {
                 Err(PdfError::Malformed("unexpected closing delimiter"))
@@ -209,7 +229,7 @@ impl<'a> Lexer<'a> {
         }
     }
 
-    fn number(&mut self, word: &[u8], references: bool) -> Result<Value<'a>, PdfError> {
+    fn number(&mut self, word: &[u8], references: bool) -> Result<Value, PdfError> {
         let word =
             std::str::from_utf8(word).map_err(|_| PdfError::Malformed("expected a number"))?;
         if let Ok(integer) = word.parse::<i64>() {
@@ -351,7 +371,7 @@ fn check_string_size(bytes: &[u8]) -> Result<(), PdfError> {
     Ok(())
 }
 
-fn hex(byte: u8) -> Result<u8, PdfError> {
+pub(super) fn hex(byte: u8) -> Result<u8, PdfError> {
     match byte {
         b'0'..=b'9' => Ok(byte - b'0'),
         b'a'..=b'f' => Ok(byte - b'a' + 10),

@@ -19,6 +19,7 @@ use crate::background_shell::BackgroundShell;
 pub(crate) enum ReadHistoryRequest {
     List {
         cursor: Option<String>,
+        max_bytes: Option<usize>,
     },
     Message {
         id: MessageId,

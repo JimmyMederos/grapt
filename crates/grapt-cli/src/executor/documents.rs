@@ -2,7 +2,7 @@ use std::io::{self, IsTerminal, Read, Write};
 
 use grapt_tools::{
     notebook::{Notebook, NotebookError, MAX_NOTEBOOK_BYTES},
-    pdf::{read_pages, PageRange, PdfError, MAX_PDF_BYTES},
+    pdf::{read_page_report, PageRange, PdfError, MAX_PDF_BYTES},
 };
 
 use super::{diagnostic_exit, output_sink};
@@ -61,7 +61,13 @@ fn run(command: DocumentsCommand) -> Result<(), DocumentError> {
         DocumentsCommand::Pdf { pages } => {
             let pages = PageRange::parse(&pages)?;
             let bytes = read_input(stdin, MAX_PDF_BYTES)?;
-            let pages = read_pages(&bytes, &pages)?;
+            let mut report = read_page_report(&bytes, &pages)?;
+            let warnings = std::mem::take(&mut report.warnings);
+            let pages = report.into_pages()?;
+            for (number, warning) in warnings {
+                writeln!(io::stderr().lock(), "Warning: page {number}: {warning}")
+                    .map_err(DocumentError::Output)?;
+            }
             let mut output = io::stdout().lock();
             write_json(&mut output, &pages)?;
             output.flush().map_err(DocumentError::Output)

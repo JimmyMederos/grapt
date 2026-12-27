@@ -44,6 +44,10 @@ async fn pdf_selection_and_refusal_use_the_cli_pipes() -> Result<(), Box<dyn std
             {"number":3,"text":""},
         ])
     );
+    let past_end = invoke(&["pdf", "1-4"], PDF).await?;
+    assert_eq!(past_end.status.code(), Some(4));
+    assert!(past_end.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&past_end.stderr).contains("PDF page 4 is outside"));
     let result = invoke(&["pdf", "1"], ENCRYPTED).await?;
     assert_eq!(result.status.code(), Some(4));
     assert!(result.stdout.is_empty());

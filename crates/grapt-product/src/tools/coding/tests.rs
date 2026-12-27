@@ -915,7 +915,16 @@ fn fu05_symlink_escape_refuses_before_effect() -> Result<(), String> {
         serde_json::json!({"path":"escape/new","content":"bad"})
     )
     .is_err());
-    assert!(call(&scratch.0, GLOB_TOOL, serde_json::json!({"pattern":"**"})).is_err());
+    std::fs::write(outside.0.join("private.py"), b"").map_err(|error| error.to_string())?;
+    let found = call(&scratch.0, GLOB_TOOL, serde_json::json!({"pattern":"**"}))?;
+    assert_eq!(found["paths"], serde_json::json!([]));
+    assert_eq!(found["complete"], false);
+    assert_eq!(
+        found["skipped"],
+        serde_json::json!([
+            {"path":"escape","reason":"symlink-or-reparse-point"}
+        ])
+    );
     assert!(!outside.0.join("new").exists());
     Ok(())
 }
