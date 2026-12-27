@@ -427,7 +427,7 @@ impl ResponseRefusal<'_> {
                 .get("date")
                 .and_then(|value| value.to_str().ok()),
         );
-        let (details, body_clean) = match tokio::time::timeout(
+        let details = match tokio::time::timeout(
             self.response_head.min(Duration::from_secs(5)),
             crate::classify::error_details(
                 &mut response,
@@ -441,12 +441,15 @@ impl ResponseRefusal<'_> {
         )
         .await
         {
-            Ok(details) if !details.transport_error => {
-                connection_guard.disarm();
-                (details, true)
+            Ok(details) => {
+                // Only disarm when the error body drained cleanly to EOF with
+                // no timeout, truncation, or read error.
+                if details.body_complete {
+                    connection_guard.disarm();
+                }
+                details
             }
-            Ok(details) => (details, false),
-            Err(_elapsed) => (Default::default(), false),
+            Err(_elapsed) => Default::default(),
         };
         if details.rejected_turn_state {
             if let Some((turn, sent)) = self
@@ -460,7 +463,7 @@ impl ResponseRefusal<'_> {
             }
         }
         let class = classify_error(status.as_u16(), retry_after, &details);
-        if body_clean
+        if details.body_complete
             && retry.ordinary
             && class == ProviderFailureClass::InvalidRequest
             && details.classification.is_none()

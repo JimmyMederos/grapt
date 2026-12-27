@@ -1,6 +1,6 @@
 //! Real TLS + HTTP/2 (ALPN `h2`) pooling, blackhole, cancellation, and stream-drop tests.
 use super::*;
-use crate::fragment::ProviderFailureClass::{self, ProviderInternal, Transport};
+use crate::fragment::ProviderFailureClass::{self, InvalidRequest, ProviderInternal, Transport};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use std::io::ErrorKind::{Interrupted, TimedOut, WouldBlock};
 use std::io::{Read, Write};
@@ -22,6 +22,7 @@ enum Mode {
     StreamRst,
     StreamHang,
     Err503Rst,
+    Err400Big,
 }
 
 struct H2Server {
@@ -51,12 +52,7 @@ impl H2Server {
         ln.set_nonblocking(true)?;
         let base = format!("https://{}", ln.local_addr()?);
         let (tx, arrived) = unbounded_channel();
-        let st: State = Arc::new((
-            Arc::new(cfg),
-            AtomicUsize::new(0),
-            AtomicBool::new(false),
-            tx,
-        ));
+        let st: State = Arc::new((Arc::new(cfg), 0.into(), false.into(), tx));
         let (st2, modes) = (Arc::clone(&st), modes.to_vec());
         let accept = std::thread::spawn(move || {
             let (mut workers, mut idx) = (Vec::new(), 0usize);
@@ -65,11 +61,11 @@ impl H2Server {
                     std::thread::sleep(Duration::from_millis(5));
                     continue;
                 };
-                let (m, s, id) = (
+                let (m, s) = (
                     modes.get(idx).copied().unwrap_or(Mode::Ok),
                     Arc::clone(&st2),
-                    idx,
                 );
+                let id = idx;
                 idx += 1;
                 workers.push(std::thread::spawn(move || _ = serve_h2(sock, s, m, id)));
             }
@@ -137,10 +133,6 @@ fn serve_h2(sock: std::net::TcpStream, st: State, mode: Mode, id: usize) -> Opti
         "[DONE]",
     ]);
     let part = sse(&[r#"{"choices":[{"delta":{"content":"partial"}}]}"#]);
-    let hdrs: &[u8] = match mode {
-        Mode::Err503Rst => b"\x08\x03503",
-        _ => b"\x88\x0f\x10\x11text/event-stream",
-    };
     let mut h = [0_u8; 9];
     while read_exact_or_stop(&mut tls, &mut h, &st.2).is_some() {
         let len = ((h[0] as usize) << 16) | ((h[1] as usize) << 8) | (h[2] as usize);
@@ -154,14 +146,22 @@ fn serve_h2(sock: std::net::TcpStream, st: State, mode: Mode, id: usize) -> Opti
             0x00 | 0x01 if sid > 0 && h[4] & 1 != 0 => {
                 let _ = st.3.send(id);
                 if !matches!(mode, Mode::HeadHang) {
-                    frame(&mut tls, 0x01, 0x04, sid, hdrs)?;
-                    let (e, b) = if matches!(mode, Mode::Ok) {
-                        (1, &full)
-                    } else {
-                        (0, &part)
+                    let hdrs: &[u8] = match mode {
+                        Mode::Err503Rst => b"\x08\x03503",
+                        Mode::Err400Big => b"\x08\x03400",
+                        _ => b"\x88\x0f\x10\x11text/event-stream",
                     };
-                    frame(&mut tls, 0x00, e, sid, b)?;
-                    if matches!(mode, Mode::StreamRst | Mode::Err503Rst) {
+                    frame(&mut tls, 0x01, 4, sid, hdrs)?;
+                    let big = vec![b'x'; crate::error_mask::MAX_ERROR_BYTES];
+                    let (end, data) = match mode {
+                        Mode::Ok => (1, full.as_slice()),
+                        Mode::Err400Big => (0, big.as_slice()),
+                        _ => (0, part.as_slice()),
+                    };
+                    frame(&mut tls, 0x00, end, sid, data)?;
+                    if matches!(mode, Mode::Err400Big) {
+                        frame(&mut tls, 0x00, 1, sid, b"x")?;
+                    } else if matches!(mode, Mode::StreamRst | Mode::Err503Rst) {
                         frame(&mut tls, 0x03, 0, sid, &2_u32.to_be_bytes())?;
                     }
                 }
@@ -196,13 +196,12 @@ async fn check(a: &ProviderAdapter, s: &H2Server, id: &str, err: WantErr) -> Tes
     let f = drain(a.open(h2_input(s, id)?).await?).await;
     if let Some((txt, want)) = err {
         assert_eq!(text_of(&f), txt);
-        let ok = matches!(f.last(), Some(AttemptFragment::ProviderFailure { class, .. }) if *class == want);
-        assert!(ok, "{f:?}");
-    } else {
-        assert_eq!(
-            (text_of(&f).as_str(), finish_of(&f)),
-            ("ok", Some(FinishReason::Stop))
+        assert!(
+            matches!(f.last(), Some(AttemptFragment::ProviderFailure { class, .. }) if *class == want)
         );
+    } else {
+        assert_eq!(text_of(&f), "ok");
+        assert_eq!(finish_of(&f), Some(FinishReason::Stop));
     }
     Ok(())
 }
@@ -234,14 +233,11 @@ async fn h2_blackhole_head_timeout_and_cancelled_send_invalidate_connection() ->
 #[tokio::test]
 async fn h2_stream_failures_and_drops_invalidate_while_healthy_streams_reuse() -> TestResult {
     let a = h2_adapter(Duration::from_secs(2))?;
+    let internal = ProviderInternal { retry_after: None };
     for (m, p, txt, cls) in [
         (Mode::StreamRst, "rst", "partial", Transport),
-        (
-            Mode::Err503Rst,
-            "503",
-            "",
-            ProviderInternal { retry_after: None },
-        ),
+        (Mode::Err503Rst, "503", "", internal),
+        (Mode::Err400Big, "400", "", InvalidRequest),
     ] {
         let srv = H2Server::start(&[m, Mode::Ok])?;
         check(&a, &srv, &format!("h2_{p}_1"), Some((txt, cls))).await?;
@@ -254,8 +250,8 @@ async fn h2_stream_failures_and_drops_invalidate_while_healthy_streams_reuse() -
         return Err("expected live stream".into());
     };
     let mut got = String::new();
-    while let Some(frag) = tokio::time::timeout(Duration::from_secs(2), s.next_fragment()).await? {
-        if let AttemptFragment::TextDelta { text, .. } = frag {
+    while let Some(f) = tokio::time::timeout(Duration::from_secs(2), s.next_fragment()).await? {
+        if let AttemptFragment::TextDelta { text, .. } = f {
             got = text;
             break;
         }
@@ -282,17 +278,15 @@ fn scoped_clients_generation_guard_does_not_evict_newer_generation() -> TestResu
         ProtocolFamily::OpenAiCompatible,
         compat_request(),
     );
-    let g1 = clients.for_attempt(&inp.lease, &inp.endpoint)?.generation;
+    let next = || clients.for_attempt(&inp.lease, &inp.endpoint);
+    let g1 = next()?.generation;
     let stale_guard = clients.guard(g1);
     clients.invalidate_generation(g1);
-    let g2 = clients.for_attempt(&inp.lease, &inp.endpoint)?.generation;
+    let g2 = next()?.generation;
     assert!(g2 > g1);
     drop(stale_guard);
-    assert_eq!(
-        clients.for_attempt(&inp.lease, &inp.endpoint)?.generation,
-        g2
-    );
+    assert_eq!(next()?.generation, g2);
     clients.invalidate_generation(g2);
-    assert!(clients.for_attempt(&inp.lease, &inp.endpoint)?.generation > g2);
+    assert!(next()?.generation > g2);
     Ok(())
 }

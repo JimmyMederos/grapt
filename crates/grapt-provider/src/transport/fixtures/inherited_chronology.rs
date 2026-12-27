@@ -74,10 +74,12 @@ async fn only_an_undocumented_models_plain_refusal_is_resent_once(
 ) -> Result<(), Box<dyn std::error::Error>> {
     // The last column is the total after a second attempt: a model that
     // refuses both forms has taught the adapter nothing.
+    let oversized = "x".repeat(crate::error_mask::MAX_ERROR_BYTES + 1);
     for (name, status, body, first, second) in [
         ("claude-opus-6", 400, REFUSED, 2, 4),
         ("claude-opus-5-6", 400, REFUSED, 1, 2),
         ("claude-opus-6", 400, OVERFLOW, 1, 2),
+        ("claude-opus-6", 400, oversized.as_str(), 1, 2),
         ("claude-opus-6", 401, REFUSED, 1, 2),
         ("claude-opus-6", 529, REFUSED, 1, 2),
     ] {
