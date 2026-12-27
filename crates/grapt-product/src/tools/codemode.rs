@@ -24,16 +24,9 @@ pub(super) fn prepare(
             request.code.clone()
         ))
     );
-    let resolved = ResolvedCapability::new(
-        EffectClass::ToolInvoke,
-        None,
-        FilesystemAuthority::default(),
-        EgressAuthority::default(),
-        RealizedEnforcement::HarnessOnly,
-    );
     Ok(PreparedEffect {
         target: EffectTarget::CodeMode { request, nested },
-        capability: CapabilityId::derive(&resolved),
+        capability: bare_invoke_capability(),
         action: EXECUTE_TOOL.to_owned(),
         resource,
     })

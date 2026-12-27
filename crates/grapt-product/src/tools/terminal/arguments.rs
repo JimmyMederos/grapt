@@ -209,30 +209,13 @@ pub(in crate::tools) fn process_capability(root: &Path, spec: &ExecSpec) -> Capa
     if spec.tty {
         env.push("TERM".into());
     }
-    CapabilityId::derive(&ResolvedCapability::new(
-        EffectClass::ProcessSpawn,
-        Some(ProgramIdentity::new(
-            PathIdentity::canonical(path_text(&spec.program)),
-            spec.arguments.clone(),
-            PathIdentity::canonical(path_text(&spec.cwd)),
-            env,
-        )),
-        spec.environment
-            .sandbox()
-            .map(sandbox::Plan::filesystem)
-            .unwrap_or_else(|| {
-                FilesystemAuthority::new(
-                    vec![PathIdentity::canonical(path_text(root))],
-                    vec![PathIdentity::canonical(path_text(root))],
-                    protected_paths(root),
-                )
-            }),
-        spec.environment
-            .sandbox()
-            .map(sandbox::Plan::egress)
-            .unwrap_or_default(),
-        spec.environment.intended(),
-    ))
+    let program = ProgramIdentity::new(
+        PathIdentity::canonical(path_text(&spec.program)),
+        spec.arguments.clone(),
+        PathIdentity::canonical(path_text(&spec.cwd)),
+        env,
+    );
+    sandbox_process_capability(root, program, &spec.environment)
 }
 
 #[derive(Debug, thiserror::Error)]

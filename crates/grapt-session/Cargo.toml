@@ -10,18 +10,10 @@ description = "Session lifecycle, durable input, instruction epochs, and optiona
 name = "integration"
 path = "tests/integration/main.rs"
 
-[[test]]
-name = "inbox"
-path = "tests/inbox/main.rs"
-
 # Remote evidence runs this target by name, repeatedly, for concurrency.
 [[test]]
 name = "inbox_admission"
 path = "tests/inbox_admission.rs"
-
-[[test]]
-name = "instruction"
-path = "tests/instruction/main.rs"
 
 [[test]]
 name = "subagent_listing"

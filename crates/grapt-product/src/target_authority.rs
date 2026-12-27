@@ -4,10 +4,7 @@
 use std::sync::Arc;
 
 use grapt_provider::{ProtocolFamily, ProviderRequest, ToolName, ToolVisibility};
-use grapt_types::{
-    CapabilityId, EffectClass, EgressAuthority, FilesystemAuthority, RealizedEnforcement,
-    ResolvedCapability, ResolvedModelTarget,
-};
+use grapt_types::ResolvedModelTarget;
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum TargetError {
@@ -186,13 +183,7 @@ pub(crate) fn hosted_visibility(
 }
 
 pub(crate) fn tool_visibility(name: &str) -> Result<ToolVisibility, ToolVisibilityError> {
-    let required = CapabilityId::derive(&ResolvedCapability::new(
-        EffectClass::ToolInvoke,
-        None,
-        FilesystemAuthority::default(),
-        EgressAuthority::default(),
-        RealizedEnforcement::HarnessOnly,
-    ));
+    let required = crate::tools::paths::bare_invoke_capability();
     Ok(ToolVisibility {
         tool: ToolName::new(name.to_owned()).ok_or(ToolVisibilityError)?,
         required,

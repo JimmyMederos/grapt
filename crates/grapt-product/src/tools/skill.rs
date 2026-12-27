@@ -199,15 +199,8 @@ pub(super) fn prepare(
     };
     // Loading instructions into the conversation is a harness action, not a
     // filesystem read the model chose a path for.
-    let resolved = ResolvedCapability::new(
-        EffectClass::ToolInvoke,
-        None,
-        FilesystemAuthority::new(Vec::new(), Vec::new(), protected_paths(root)),
-        EgressAuthority::default(),
-        RealizedEnforcement::HarnessOnly,
-    );
     Ok(PreparedEffect {
-        capability: CapabilityId::derive(&resolved),
+        capability: invoke_capability(root),
         resource,
         target: EffectTarget::Skill(request),
         action: SKILL_TOOL.to_owned(),

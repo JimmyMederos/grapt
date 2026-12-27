@@ -1,5 +1,6 @@
 //! Formatter suspension cannot separate live effects from their undo receipts.
 use super::*;
+use process_fixture::ManagedChild;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 const ORIGINAL: &str = "original\n";
@@ -109,20 +110,14 @@ fn restore(address: SocketAddr, session: &str) -> TestResult {
     Ok(())
 }
 
-#[test]
-fn interrupting_a_blocked_formatter_keeps_original_bytes_or_a_working_undo() -> TestResult {
-    let _journey = process_journey_custody();
-    let (service, workspace) = fixture("formatter-interrupt")?;
-    let provider = ProviderFixture::start_tolerating_cuts(vec![
-        Script::ToolInput {
-            call: "call_held_format",
-            tool: "edit",
-            arguments: serde_json::json!({"path":"notes.fmt","old_text":ORIGINAL,"new_text":"slow\n"}),
-        },
-        Script::Success,
-    ]);
-    let mut child = spawn(&service, provider.address);
-    let address = await_ready(&service, &mut child);
+fn start_prompt_session(
+    service: &Path,
+    workspace: &Path,
+    provider: &ProviderFixture,
+    text: &str,
+) -> TestResult<(ManagedChild, SocketAddr, String)> {
+    let mut child = spawn(service, provider.address);
+    let address = await_ready(service, &mut child);
     let session = json(
         address,
         "POST",
@@ -136,8 +131,43 @@ fn interrupting_a_blocked_formatter_keeps_original_bytes_or_a_working_undo() -> 
         address,
         "POST",
         &format!("/api/session/{session}/prompt"),
-        r#"{"text":"edit the file"}"#,
+        &serde_json::json!({"text":text}).to_string(),
     );
+    Ok((child, address, session))
+}
+
+fn finish(mut child: ManagedChild, service: &Path, workspace: &Path) {
+    child.stop_after_witness(service);
+    drop(child);
+    process_fixture::cleanup(workspace);
+    process_fixture::cleanup(service);
+}
+
+#[cfg(unix)]
+fn configure_path_formatter(service: &Path, bin: &Path) -> TestResult {
+    let path = service.join("grapt.jsonc");
+    let mut config: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
+    config["formatter"] = serde_json::json!({"fixture":{
+        "command":["formatter","$FILE"],"extensions":[".fmt"],"environment":{"PATH":bin}
+    }});
+    fs::write(path, serde_json::to_vec(&config)?)?;
+    Ok(())
+}
+
+#[test]
+fn interrupting_a_blocked_formatter_keeps_original_bytes_or_a_working_undo() -> TestResult {
+    let _journey = process_journey_custody();
+    let (service, workspace) = fixture("formatter-interrupt")?;
+    let provider = ProviderFixture::start_tolerating_cuts(vec![
+        Script::ToolInput {
+            call: "call_held_format",
+            tool: "edit",
+            arguments: serde_json::json!({"path":"notes.fmt","old_text":ORIGINAL,"new_text":"slow\n"}),
+        },
+        Script::Success,
+    ]);
+    let (child, address, session) =
+        start_prompt_session(&service, &workspace, &provider, "edit the file")?;
     wait_for("blocked formatter entry", || entered(&workspace));
     assert_eq!(
         contents(&workspace),
@@ -165,10 +195,7 @@ fn interrupting_a_blocked_formatter_keeps_original_bytes_or_a_working_undo() -> 
         restore(address, &session)?;
     }
     assert_eq!(fs::read(workspace.join("notes.fmt"))?, ORIGINAL.as_bytes());
-    child.stop_after_witness(&service);
-    drop(child);
-    process_fixture::cleanup(&workspace);
-    process_fixture::cleanup(&service);
+    finish(child, &service, &workspace);
     Ok(())
 }
 
@@ -189,23 +216,8 @@ fn overlapping_same_turn_edits_keep_receipts_in_live_effect_order_for_undo() -> 
         ),
     ]);
     let provider = ProviderFixture::start(vec![Script::Raw(body), Script::Success]);
-    let mut child = spawn(&service, provider.address);
-    let address = await_ready(&service, &mut child);
-    let session = json(
-        address,
-        "POST",
-        "/api/session",
-        &serde_json::json!({"location":{"directory":workspace}}).to_string(),
-    )["data"]["id"]
-        .as_str()
-        .ok_or("session identity")?
-        .to_owned();
-    json(
-        address,
-        "POST",
-        &format!("/api/session/{session}/prompt"),
-        r#"{"text":"apply both edits"}"#,
-    );
+    let (child, address, session) =
+        start_prompt_session(&service, &workspace, &provider, "apply both edits")?;
     wait_for("blocked formatter entry", || entered(&workspace));
     wait_for("overlapping fast publication", || {
         contents(&workspace) == "formatted-fast\n"
@@ -221,10 +233,7 @@ fn overlapping_same_turn_edits_keep_receipts_in_live_effect_order_for_undo() -> 
     );
     restore(address, &session)?;
     assert_eq!(fs::read(workspace.join("notes.fmt"))?, ORIGINAL.as_bytes());
-    child.stop_after_witness(&service);
-    drop(child);
-    process_fixture::cleanup(&workspace);
-    process_fixture::cleanup(&service);
+    finish(child, &service, &workspace);
     Ok(())
 }
 
@@ -246,12 +255,7 @@ fn workspace_path_alias_to_an_external_formatter_is_not_launch_authority() -> Te
     symlink(&executable, bin.join("formatter"))?;
     // Canonicalizing only the executable would hide its repository-owned alias.
     assert!(!fs::canonicalize(bin.join("formatter"))?.starts_with(fs::canonicalize(&workspace)?));
-    let path = service.join("grapt.jsonc");
-    let mut config: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
-    config["formatter"] = serde_json::json!({"fixture":{
-        "command":["formatter","$FILE"],"extensions":[".fmt"],"environment":{"PATH":bin}
-    }});
-    fs::write(path, serde_json::to_vec(&config)?)?;
+    configure_path_formatter(&service, &bin)?;
     let provider = ProviderFixture::start(vec![
         Script::ToolInput {
             call: "call_path_alias",
@@ -260,23 +264,12 @@ fn workspace_path_alias_to_an_external_formatter_is_not_launch_authority() -> Te
         },
         Script::Success,
     ]);
-    let mut child = spawn(&service, provider.address);
-    let address = await_ready(&service, &mut child);
-    let session = json(
-        address,
-        "POST",
-        "/api/session",
-        &serde_json::json!({"location":{"directory":workspace}}).to_string(),
-    )["data"]["id"]
-        .as_str()
-        .ok_or("session identity")?
-        .to_owned();
-    json(
-        address,
-        "POST",
-        &format!("/api/session/{session}/prompt"),
-        r#"{"text":"edit the file without running workspace executables"}"#,
-    );
+    let (child, address, session) = start_prompt_session(
+        &service,
+        &workspace,
+        &provider,
+        "edit the file without running workspace executables",
+    )?;
     wait_for("PATH alias execution settlement", || {
         json(address, "GET", "/api/session/active", "")["data"][&session].is_null()
     });
@@ -296,10 +289,7 @@ fn workspace_path_alias_to_an_external_formatter_is_not_launch_authority() -> Te
         !workspace.join("formatter-launched").try_exists()?,
         "workspace PATH alias launched"
     );
-    child.stop_after_witness(&service);
-    drop(child);
-    process_fixture::cleanup(&workspace);
-    process_fixture::cleanup(&service);
+    finish(child, &service, &workspace);
     Ok(())
 }
 
@@ -326,12 +316,7 @@ fn formatter_launch_uses_canonical_image_through_a_workspace_redirect() -> TestR
     let image = fs::canonicalize(&executable)?;
     let candidate = fs::canonicalize(&bin)?.join("formatter");
     assert_eq!(fs::canonicalize(&candidate)?, image);
-    let path = service.join("grapt.jsonc");
-    let mut config: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
-    config["formatter"] = serde_json::json!({"fixture":{
-        "command":["formatter","$FILE"],"extensions":[".fmt"],"environment":{"PATH":bin}
-    }});
-    fs::write(path, serde_json::to_vec(&config)?)?;
+    configure_path_formatter(&service, &bin)?;
     let provider = ProviderFixture::start(vec![
         Script::ToolInput {
             call: "call_bound_image",
@@ -340,23 +325,12 @@ fn formatter_launch_uses_canonical_image_through_a_workspace_redirect() -> TestR
         },
         Script::Success,
     ]);
-    let mut child = spawn(&service, provider.address);
-    let address = await_ready(&service, &mut child);
-    let session = json(
-        address,
-        "POST",
-        "/api/session",
-        &serde_json::json!({"location":{"directory":workspace}}).to_string(),
-    )["data"]["id"]
-        .as_str()
-        .ok_or("session identity")?
-        .to_owned();
-    json(
-        address,
-        "POST",
-        &format!("/api/session/{session}/prompt"),
-        r#"{"text":"edit the file with the configured formatter"}"#,
-    );
+    let (child, address, session) = start_prompt_session(
+        &service,
+        &workspace,
+        &provider,
+        "edit the file with the configured formatter",
+    )?;
     wait_for("bound formatter image execution settlement", || {
         json(address, "GET", "/api/session/active", "")["data"][&session].is_null()
     });
@@ -384,9 +358,6 @@ fn formatter_launch_uses_canonical_image_through_a_workspace_redirect() -> TestR
         feedback.iter().any(|entry| entry["formatted"] == true),
         "formatter did not succeed: {output}"
     );
-    child.stop_after_witness(&service);
-    drop(child);
-    process_fixture::cleanup(&workspace);
-    process_fixture::cleanup(&service);
+    finish(child, &service, &workspace);
     Ok(())
 }

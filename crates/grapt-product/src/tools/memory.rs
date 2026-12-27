@@ -123,15 +123,8 @@ pub(super) fn prepare(
         return Err(PreparationError::PlanMode);
     }
     let (request, action, resource) = validate_request(args).map_err(PreparationError::native)?;
-    let resolved = ResolvedCapability::new(
-        EffectClass::ToolInvoke,
-        None,
-        FilesystemAuthority::new(Vec::new(), Vec::new(), protected_paths(root)),
-        EgressAuthority::default(),
-        RealizedEnforcement::HarnessOnly,
-    );
     Ok(PreparedEffect {
-        capability: CapabilityId::derive(&resolved),
+        capability: invoke_capability(root),
         target: EffectTarget::Memory(request),
         action: action.to_owned(),
         resource,

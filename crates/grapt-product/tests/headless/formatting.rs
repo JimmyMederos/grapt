@@ -106,19 +106,15 @@ fn assert_formatted_receipt(
     Ok(())
 }
 
-#[test]
-fn formatter_runs_after_edit_write_patch_and_preserves_failed_edits_and_undo(
-) -> Result<(), Box<dyn std::error::Error>> {
-    let _journey = process_journey_custody();
-    let service = root("formatter-service");
-    prepare(&service, 200_000);
-    configure(&service)?;
-    let workspace = root("formatter-workspace");
-    process_fixture::cleanup(&workspace);
-    fs::create_dir_all(&workspace)?;
-    let provider = ProviderFixture::start(formatted_edits());
-    let mut child = spawn(&service, provider.address);
-    let address = await_ready(&service, &mut child);
+fn run_prompt_session(
+    service: &Path,
+    workspace: &Path,
+    provider: &ProviderFixture,
+    prompt_text: &str,
+) -> Result<(process_fixture::ManagedChild, std::net::SocketAddr, String), Box<dyn std::error::Error>>
+{
+    let mut child = spawn(service, provider.address);
+    let address = await_ready(service, &mut child);
     let session = json(
         address,
         "POST",
@@ -132,9 +128,25 @@ fn formatter_runs_after_edit_write_patch_and_preserves_failed_edits_and_undo(
         address,
         "POST",
         &format!("/api/session/{session}/prompt"),
-        r#"{"text":"change files"}"#,
+        &serde_json::json!({"text": prompt_text}).to_string(),
     );
     permission_residuals::wait_session_idle(address, &session);
+    Ok((child, address, session))
+}
+
+#[test]
+fn formatter_runs_after_edit_write_patch_and_preserves_failed_edits_and_undo(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let _journey = process_journey_custody();
+    let service = root("formatter-service");
+    prepare(&service, 200_000);
+    configure(&service)?;
+    let workspace = root("formatter-workspace");
+    process_fixture::cleanup(&workspace);
+    fs::create_dir_all(&workspace)?;
+    let provider = ProviderFixture::start(formatted_edits());
+    let (mut child, _, session) =
+        run_prompt_session(&service, &workspace, &provider, "change files")?;
     for path in ["notes.d.fmt", "patch.d.fmt"] {
         assert_eq!(
             fs::read_to_string(workspace.join(path))?.replace("\r\n", "\n"),
@@ -197,24 +209,7 @@ fn repository_formatter_command_cannot_launch_and_does_not_fail_the_edit(
         },
         Script::Success,
     ]);
-    let mut child = spawn(&service, provider.address);
-    let address = await_ready(&service, &mut child);
-    let session = json(
-        address,
-        "POST",
-        "/api/session",
-        &serde_json::json!({"location":{"directory":workspace}}).to_string(),
-    )["data"]["id"]
-        .as_str()
-        .ok_or("session identity")?
-        .to_owned();
-    json(
-        address,
-        "POST",
-        &format!("/api/session/{session}/prompt"),
-        r#"{"text":"write notes"}"#,
-    );
-    permission_residuals::wait_session_idle(address, &session);
+    let (mut child, _, _) = run_prompt_session(&service, &workspace, &provider, "write notes")?;
     assert_eq!(
         fs::read_to_string(workspace.join("notes.d.fmt"))?,
         "retained"
@@ -261,24 +256,8 @@ fn builtin_rustfmt_keeps_referenced_modules_unchanged_and_reports_localized_fina
         },
         Script::Success,
     ]);
-    let mut child = spawn(&service, provider.address);
-    let address = await_ready(&service, &mut child);
-    let session = json(
-        address,
-        "POST",
-        "/api/session",
-        &serde_json::json!({"location":{"directory":workspace}}).to_string(),
-    )["data"]["id"]
-        .as_str()
-        .ok_or("session identity")?
-        .to_owned();
-    json(
-        address,
-        "POST",
-        &format!("/api/session/{session}/prompt"),
-        r#"{"text":"edit source"}"#,
-    );
-    permission_residuals::wait_session_idle(address, &session);
+    let (mut child, address, session) =
+        run_prompt_session(&service, &workspace, &provider, "edit source")?;
     assert_eq!(fs::read_to_string(workspace.join("child.rs"))?, unformatted);
     assert_eq!(fs::read_to_string(&external)?, unformatted);
     let result: serde_json::Value = serde_json::from_str(&permission_boundaries::output(

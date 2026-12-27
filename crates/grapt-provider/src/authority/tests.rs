@@ -603,6 +603,35 @@ fn a_superseded_issuance_is_refused_as_stale() {
     );
 }
 
+fn codex_request_for(a: &PhysicalAttemptAuthoritySnapshot) -> ChatGptCodexRequest {
+    ChatGptCodexRequest {
+        model: a.model().model_ref().clone(),
+        input: vec![message().into()],
+        prompt_cache_key: None,
+        tools: Vec::new(),
+        web_search: None,
+        tool_choice: None,
+        reasoning: Default::default(),
+        turn: Default::default(),
+    }
+}
+
+fn bearer_lease(account: &str, version: &str) -> CredentialLease {
+    let (Some(account), Some(version)) = (AccountId::new(account), CredentialVersion::new(version))
+    else {
+        panic!("credential coordinates")
+    };
+    match CredentialLease::issue(
+        account,
+        version,
+        CredentialPlacement::BearerAuthorization,
+        Secret::new(SECRET_MATERIAL.to_owned()),
+    ) {
+        Ok(lease) => lease,
+        Err(error) => panic!("lease: {error}"),
+    }
+}
+
 /// An endpoint issued for another route is refused.
 #[test]
 fn an_endpoint_for_another_route_is_refused() {
@@ -617,16 +646,7 @@ fn an_endpoint_for_another_route_is_refused() {
         panic!("foreign endpoint")
     };
     let a = authority(&[]);
-    let request = ChatGptCodexRequest {
-        model: a.model().model_ref().clone(),
-        input: vec![message().into()],
-        prompt_cache_key: None,
-        tools: Vec::new(),
-        web_search: None,
-        tool_choice: None,
-        reasoning: Default::default(),
-        turn: Default::default(),
-    };
+    let request = codex_request_for(&a);
     assert_eq!(
         ProviderAttemptCarrier::bind(attempt(), a, foreign, lease(), request).err(),
         Some(CarrierRefusal::EndpointServesAnotherRoute),
@@ -637,59 +657,18 @@ fn an_endpoint_for_another_route_is_refused() {
 /// A lease carrying another account or credential version is refused.
 #[test]
 fn a_lease_for_another_account_or_credential_version_is_refused() {
-    let (Some(account), Some(rotated)) = (AccountId::new("acct_test"), CredentialVersion::new("8"))
-    else {
-        panic!("credential coordinates")
-    };
-    let Ok(rotated_lease) = CredentialLease::issue(
-        account,
-        rotated,
-        CredentialPlacement::BearerAuthorization,
-        Secret::new(SECRET_MATERIAL.to_owned()),
-    ) else {
-        panic!("rotated lease")
-    };
+    let rotated_lease = bearer_lease("acct_test", "8");
     let a = authority(&[]);
-    let request = ChatGptCodexRequest {
-        model: a.model().model_ref().clone(),
-        input: vec![message().into()],
-        prompt_cache_key: None,
-        tools: Vec::new(),
-        web_search: None,
-        tool_choice: None,
-        reasoning: Default::default(),
-        turn: Default::default(),
-    };
+    let request = codex_request_for(&a);
     assert_eq!(
         ProviderAttemptCarrier::bind(attempt(), a, endpoint(), rotated_lease, request).err(),
         Some(CarrierRefusal::LeaseCarriesAnotherCredentialVersion),
         "a rotated credential is a different resolved target"
     );
 
-    let (Some(other_account), Some(version)) =
-        (AccountId::new("acct_other"), CredentialVersion::new("7"))
-    else {
-        panic!("credential coordinates")
-    };
-    let Ok(other_lease) = CredentialLease::issue(
-        other_account,
-        version,
-        CredentialPlacement::BearerAuthorization,
-        Secret::new(SECRET_MATERIAL.to_owned()),
-    ) else {
-        panic!("other lease")
-    };
+    let other_lease = bearer_lease("acct_other", "7");
     let a = authority(&[]);
-    let request = ChatGptCodexRequest {
-        model: a.model().model_ref().clone(),
-        input: vec![message().into()],
-        prompt_cache_key: None,
-        tools: Vec::new(),
-        web_search: None,
-        tool_choice: None,
-        reasoning: Default::default(),
-        turn: Default::default(),
-    };
+    let request = codex_request_for(&a);
     assert_eq!(
         ProviderAttemptCarrier::bind(attempt(), a, endpoint(), other_lease, request).err(),
         Some(CarrierRefusal::LeaseCarriesAnotherAccount),

@@ -82,16 +82,9 @@ pub(super) fn prepare(
     {
         return Err(QuestionError::Bounds);
     }
-    let resolved = ResolvedCapability::new(
-        EffectClass::ToolInvoke,
-        None,
-        FilesystemAuthority::new(Vec::new(), Vec::new(), protected_paths(root)),
-        EgressAuthority::default(),
-        RealizedEnforcement::HarnessOnly,
-    );
     Ok(PreparedEffect {
         target: EffectTarget::Ask(args),
-        capability: CapabilityId::derive(&resolved),
+        capability: invoke_capability(root),
         action: TOOL.into(),
         resource: "user questions".into(),
     })

@@ -1,6 +1,9 @@
 //! Share one link for this crate's integration tests.
 //! Source files stay in place so their relative fixtures and paths survive.
 
+#[path = "../../../../test-support/fixtures.rs"]
+mod fixtures;
+
 #[path = "../../../../test-support/test_authorities.rs"]
 mod test_authorities;
 
@@ -19,6 +22,10 @@ mod fork_visibility;
 mod future_failure_vocabulary;
 #[path = "../history_call_batches.rs"]
 mod history_call_batches;
+#[path = "../inbox/main.rs"]
+mod inbox;
+#[path = "../instruction/main.rs"]
+mod instruction;
 #[path = "../launch_fact_rollback.rs"]
 mod launch_fact_rollback;
 #[path = "../lifecycle_hook_notices.rs"]

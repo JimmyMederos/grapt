@@ -43,15 +43,8 @@ pub(super) fn prepare_subagent(
         Some(role) => format!("{}: {}", role.as_str(), args.task.as_str()),
         None => args.task.as_str().to_owned(),
     };
-    let resolved = ResolvedCapability::new(
-        EffectClass::ToolInvoke,
-        None,
-        FilesystemAuthority::new(Vec::new(), Vec::new(), protected_paths(root)),
-        EgressAuthority::default(),
-        RealizedEnforcement::HarnessOnly,
-    );
     Ok(PreparedEffect {
-        capability: CapabilityId::derive(&resolved),
+        capability: invoke_capability(root),
         target: EffectTarget::Subagent {
             task: args.task.as_str().to_owned(),
             agent_type,

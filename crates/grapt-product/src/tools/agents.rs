@@ -43,16 +43,9 @@ pub(super) fn prepare_list(
             SubagentOperationId::new(cursor.into_inner()).ok_or(AgentListError::InvalidCursor)
         })
         .transpose()?;
-    let resolved = ResolvedCapability::new(
-        EffectClass::ToolInvoke,
-        None,
-        FilesystemAuthority::new(Vec::new(), Vec::new(), protected_paths(root)),
-        EgressAuthority::default(),
-        RealizedEnforcement::HarnessOnly,
-    );
     Ok(PreparedEffect {
         target: EffectTarget::AgentList { after },
-        capability: CapabilityId::derive(&resolved),
+        capability: invoke_capability(root),
         action: LIST_AGENTS_TOOL.to_owned(),
         resource: "direct child agent states".to_owned(),
     })

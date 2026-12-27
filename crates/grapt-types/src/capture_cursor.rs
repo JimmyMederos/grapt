@@ -328,44 +328,10 @@ mod token {
         pub(super) epoch: u64,
     }
 
-    const ALPHABET: [u8; 64] = *b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-    const REVERSE: [u8; 256] = {
-        let mut table = [u8::MAX; 256];
-        let mut i = 0;
-        while i < ALPHABET.len() {
-            table[ALPHABET[i] as usize] = i as u8;
-            i += 1;
-        }
-        table
-    };
     const HEX_DIGITS: [u8; 16] = *b"0123456789abcdef";
 
     pub(super) fn base64url_decode(text: &str) -> Option<Vec<u8>> {
-        let mut value: u32 = 0;
-        let mut bits = 0usize;
-        let mut out = Vec::new();
-        for byte in text.bytes() {
-            let index = REVERSE[usize::from(byte)];
-            if index == u8::MAX {
-                return None;
-            }
-            value = (value << 6) | u32::from(index);
-            bits += 6;
-            if bits >= 8 {
-                bits -= 8;
-                out.push((value >> bits) as u8);
-                // Keep only the unemitted bits: without the decay, value
-                // outgrows a u32 after seven characters and the tail check
-                // below would read wrapped bits.
-                value &= (1u32 << bits) - 1;
-            }
-        }
-        // Canonical base64url leaves no live bits in the trailing partial
-        // group: a non-zero tail is padding this encoder never writes.
-        if bits > 0 && value & ((1 << bits) - 1) != 0 {
-            return None;
-        }
-        Some(out)
+        crate::base64::decode_url_safe_no_pad(text)
     }
 
     pub(super) fn parse_document(payload: &[u8]) -> Option<Document> {
@@ -392,7 +358,7 @@ mod token {
     }
 
     pub(super) fn encode(cursor: &CaptureCursor) -> String {
-        base64url_encode(encode_document(cursor).as_bytes())
+        crate::base64::encode_url_safe_no_pad(encode_document(cursor).as_bytes())
     }
 
     fn encode_document(cursor: &CaptureCursor) -> String {
@@ -454,36 +420,6 @@ mod token {
             }
         }
         out.push('"');
-    }
-
-    fn base64url_encode(payload: &[u8]) -> String {
-        let mut out = String::with_capacity(payload.len().div_ceil(3) * 4);
-        let mut index = 0usize;
-        while index + 3 <= payload.len() {
-            let triple = (payload[index] as u32) << 16
-                | (payload[index + 1] as u32) << 8
-                | payload[index + 2] as u32;
-            out.push(ALPHABET[(triple >> 18) as usize] as char);
-            out.push(ALPHABET[((triple >> 12) & 0x3F) as usize] as char);
-            out.push(ALPHABET[((triple >> 6) & 0x3F) as usize] as char);
-            out.push(ALPHABET[(triple & 0x3F) as usize] as char);
-            index += 3;
-        }
-        match payload.len() - index {
-            1 => {
-                let pair = (payload[index] as u32) << 16;
-                out.push(ALPHABET[(pair >> 18) as usize] as char);
-                out.push(ALPHABET[((pair >> 12) & 0x3F) as usize] as char);
-            }
-            2 => {
-                let pair = (payload[index] as u32) << 16 | (payload[index + 1] as u32) << 8;
-                out.push(ALPHABET[(pair >> 18) as usize] as char);
-                out.push(ALPHABET[((pair >> 12) & 0x3F) as usize] as char);
-                out.push(ALPHABET[((pair >> 6) & 0x3F) as usize] as char);
-            }
-            _ => {}
-        }
-        out
     }
 
     /// One strict pass over the canonical JSON document: exact member order,

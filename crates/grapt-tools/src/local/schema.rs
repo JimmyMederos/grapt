@@ -7,10 +7,6 @@ use std::sync::{
     Arc, OnceLock, RwLock,
 };
 
-const NODES: usize = 4096;
-const DEPTH: usize = 32;
-const WORK: usize = 1_048_576;
-const PATTERNS: usize = 16;
 const CACHE_MAX_ENTRIES: usize = 256;
 const CACHE_MAX_WEIGHT_BYTES: usize = 2 * 1024 * 1024;
 const PATTERN_WEIGHT_BYTES: usize = 64 * 1024;
@@ -126,27 +122,24 @@ fn validate_with_cache(
         return Err("schema/input byte-work bound exceeded");
     }
     if let Some(compiled) = cache.read().ok().and_then(|guard| guard.get(schema)) {
-        let (input, input_nodes) = decode(input)?;
+        let (input, input_nodes) =
+            grapt_schema::decode_bounded(input, crate::codemode::ARGUMENT_BYTES)?;
         return evaluate(&compiled, &input, input_nodes);
     }
-    let (schema_value, _) = decode(schema.as_bytes())?;
-    let (input, input_nodes) = decode(input)?;
-    let mut expansion = Expansion {
-        root: &schema_value,
-        nodes: 0,
-        patterns: 0,
-        refs: Vec::new(),
-    };
-    expansion.schema(&schema_value, 0)?;
-    check_work(expansion.nodes, input_nodes)?;
+    let (schema_value, _) =
+        grapt_schema::decode_bounded(schema.as_bytes(), crate::codemode::ARGUMENT_BYTES)?;
+    let (input, input_nodes) =
+        grapt_schema::decode_bounded(input, crate::codemode::ARGUMENT_BYTES)?;
+    let metrics = grapt_schema::inspect_schema_permissive(&schema_value)?;
+    grapt_schema::check_validation_work(metrics.expanded_nodes, input_nodes)?;
     let validator = grapt_schema::compile_offline(&schema_value)
         .map_err(|_| "tool schema is unsupported or invalid")?;
     let compiled = Arc::new(CompiledSchema {
-        expanded_nodes: expansion.nodes,
+        expanded_nodes: metrics.expanded_nodes,
         validator: Box::new(move |value| validator.is_valid(value)),
     });
     if let Ok(mut guard) = cache.write() {
-        guard.insert(schema, expansion.patterns, Arc::clone(&compiled));
+        guard.insert(schema, metrics.patterns, Arc::clone(&compiled));
     }
     if (compiled.validator)(&input) {
         Ok(())
@@ -155,171 +148,16 @@ fn validate_with_cache(
     }
 }
 
-fn check_work(expanded_nodes: usize, input_nodes: usize) -> Result<(), &'static str> {
-    // Covers pairwise comparisons (uniqueItems) as well as schema branches.
-    if expanded_nodes
-        .saturating_mul(input_nodes)
-        .saturating_mul(input_nodes)
-        > WORK
-    {
-        return Err("schema validation work bound exceeded");
-    }
-    Ok(())
-}
-
 fn evaluate(
     compiled: &CompiledSchema,
     input: &Value,
     input_nodes: usize,
 ) -> Result<(), &'static str> {
-    check_work(compiled.expanded_nodes, input_nodes)?;
+    grapt_schema::check_validation_work(compiled.expanded_nodes, input_nodes)?;
     if (compiled.validator)(input) {
         Ok(())
     } else {
         Err("arguments do not match the tool schema")
-    }
-}
-
-fn decode(bytes: &[u8]) -> Result<(Value, usize), &'static str> {
-    if bytes.len() > crate::codemode::ARGUMENT_BYTES {
-        return Err("schema/input byte bound exceeded");
-    }
-    let limits = grapt_schema::DecodeLimits::new(crate::codemode::ARGUMENT_BYTES, DEPTH)
-        .map_err(|_| "schema decode limits invalid")?;
-    let value =
-        grapt_schema::decode_json(bytes, limits).map_err(|_| "schema/input JSON invalid")?;
-    let nodes = count(&value, 0, &mut 0)?;
-    Ok((value, nodes))
-}
-
-fn count(value: &Value, depth: usize, visited: &mut usize) -> Result<usize, &'static str> {
-    if depth > DEPTH || *visited >= NODES {
-        return Err("schema/input structure bound exceeded");
-    }
-    *visited += 1;
-    match value {
-        Value::Object(fields) => {
-            for child in fields.values() {
-                count(child, depth + 1, visited)?;
-            }
-        }
-        Value::Array(values) => {
-            for child in values {
-                count(child, depth + 1, visited)?;
-            }
-        }
-        _ => {}
-    }
-    Ok(*visited)
-}
-
-struct Expansion<'a> {
-    root: &'a Value,
-    nodes: usize,
-    patterns: usize,
-    refs: Vec<&'a str>,
-}
-
-impl<'a> Expansion<'a> {
-    fn schema(&mut self, value: &'a Value, depth: usize) -> Result<(), &'static str> {
-        if depth > DEPTH || self.nodes >= NODES {
-            return Err("schema expansion bound exceeded");
-        }
-        self.nodes += 1;
-        if value.is_boolean() {
-            return Ok(());
-        }
-        let object = value
-            .as_object()
-            .ok_or("schema must be object or boolean")?;
-        for (key, child) in object {
-            match key.as_str() {
-                "$schema" => {
-                    let dialect = child.as_str().ok_or("schema dialect invalid")?;
-                    if ![
-                        "https://json-schema.org/draft/2020-12/schema",
-                        "https://json-schema.org/draft/2019-09/schema",
-                        "http://json-schema.org/draft-07/schema#",
-                        "http://json-schema.org/draft-06/schema#",
-                        "http://json-schema.org/draft-04/schema#",
-                    ]
-                    .contains(&dialect)
-                    {
-                        return Err("schema dialect unsupported");
-                    }
-                }
-                "$ref" => {
-                    let reference = child.as_str().ok_or("schema reference invalid")?;
-                    let pointer = reference
-                        .strip_prefix('#')
-                        .ok_or("external schema reference refused")?;
-                    if pointer.contains('%')
-                        || (!pointer.is_empty() && !pointer.starts_with('/'))
-                        || self.refs.contains(&reference)
-                    {
-                        return Err("cyclic or unsupported schema reference");
-                    }
-                    let target = self
-                        .root
-                        .pointer(pointer)
-                        .ok_or("schema reference missing")?;
-                    self.refs.push(reference);
-                    self.schema(target, depth + 1)?;
-                    self.refs.pop();
-                }
-                "$defs" | "definitions" | "properties" | "patternProperties"
-                | "dependentSchemas" => {
-                    let children = child.as_object().ok_or("schema map invalid")?;
-                    for nested in children.values() {
-                        if key == "patternProperties" {
-                            self.pattern()?;
-                        }
-                        self.schema(nested, depth + 1)?;
-                    }
-                }
-                "allOf" | "anyOf" | "oneOf" | "prefixItems" => {
-                    for nested in child.as_array().ok_or("schema array invalid")? {
-                        self.schema(nested, depth + 1)?;
-                    }
-                }
-                "items" if child.is_array() => {
-                    for nested in child.as_array().ok_or("schema items invalid")? {
-                        self.schema(nested, depth + 1)?;
-                    }
-                }
-                "items"
-                | "additionalItems"
-                | "additionalProperties"
-                | "unevaluatedProperties"
-                | "unevaluatedItems"
-                | "contains"
-                | "propertyNames"
-                | "not"
-                | "if"
-                | "then"
-                | "else" => self.schema(child, depth + 1)?,
-                "pattern" => self.pattern()?,
-                // These assertions are implemented by jsonschema. Annotation
-                // values are data, not recursively interpreted schemas.
-                "type" | "enum" | "const" | "required" | "dependentRequired" | "minimum"
-                | "maximum" | "exclusiveMinimum" | "exclusiveMaximum" | "multipleOf"
-                | "minLength" | "maxLength" | "minItems" | "maxItems" | "uniqueItems"
-                | "minContains" | "maxContains" | "minProperties" | "maxProperties" | "title"
-                | "description" | "default" | "examples" | "$comment" | "readOnly"
-                | "writeOnly" | "deprecated" => {}
-                // No silent remote rebasing, dynamic recursion, format or
-                // content assertion omitted by validator configuration.
-                _ => return Err("unsupported schema keyword"),
-            }
-        }
-        Ok(())
-    }
-    fn pattern(&mut self) -> Result<(), &'static str> {
-        if self.patterns >= PATTERNS {
-            return Err("schema pattern count exceeded");
-        }
-        self.patterns += 1;
-        Ok(())
     }
 }
 

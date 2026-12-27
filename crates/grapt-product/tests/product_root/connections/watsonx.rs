@@ -71,67 +71,19 @@ fn provider(listener: TcpListener) -> TestResult {
     }
     Err("native IBM request allowance exhausted".into())
 }
-fn credential_files(profile: &Path) -> TestResult<Vec<PathBuf>> {
-    let mut files = fs::read_dir(profile)?
-        .map(|entry| entry.map(|entry| entry.path()))
-        .collect::<Result<Vec<_>, _>>()?;
-    files.retain(|path| {
-        path.extension()
-            .is_some_and(|extension| extension == "credential")
-    });
-    files.sort();
-    Ok(files)
-}
 fn launch(profile: &Path, endpoint: &str) -> TestResult<(RestartProcess, Client)> {
-    let approval = grapt_platform::profile_configuration::ProfileConfiguration::capture(profile)?
-        .approval()
-        .encoded()?;
-    let mut process = RestartProcess(
-        isolated_command(shipped_cli::product_binary())?
-            .args([
-                "serve-terminal",
-                "--profile-approval",
-                &approval,
-                "--service",
-            ])
-            .arg(profile)
-            .args(["--port", "0"])
-            .env(
-                "GRAPT_WATSONX_TEST_TOKEN_ENDPOINT",
-                format!("{endpoint}/identity/token"),
-            )
-            .env("GRAPT_LIVE_HEADLESS_LOOPBACK", endpoint)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()?,
-    );
-    let ready = process.ready_with_polls(profile, 3000);
-    let client = Client::from_ready(&ready, profile)?;
-    Ok((process, client))
+    let token_endpoint = format!("{endpoint}/identity/token");
+    launch_with_env(
+        profile,
+        &[
+            ("GRAPT_WATSONX_TEST_TOKEN_ENDPOINT", &token_endpoint),
+            ("GRAPT_LIVE_HEADLESS_LOOPBACK", endpoint),
+        ],
+    )
 }
+
 fn complete(client: &Client, session: &str, id: &str) -> TestResult {
-    client.request(
-        "POST",
-        &format!("/api/session/{session}/prompt"),
-        &json!({"id":id,"text":"Reply briefly.","delivery":"queue","resume":true}).to_string(),
-    )?;
-    for _ in 0..600 {
-        let messages = client.request("GET", &format!("/api/session/{session}/message"), "")?;
-        let rows = messages["data"].as_array().ok_or("messages absent")?;
-        let newer: Vec<_> = rows.iter().take_while(|row| row["id"] != id).collect();
-        if newer.len() < rows.len()
-            && newer.iter().any(|row| {
-                row["type"] == "assistant"
-                    && row["finish"] == "stop"
-                    && row.to_string().contains("IBM fixture completed.")
-            })
-        {
-            return Ok(());
-        }
-        thread::sleep(Duration::from_millis(50));
-    }
-    Err("native IBM prompt did not complete".into())
+    complete_prompt(client, session, id, "IBM fixture completed.", "native IBM")
 }
 #[test]
 fn fresh_watsonx_connect_refuses_without_publication_then_renews_and_restarts() -> TestResult {

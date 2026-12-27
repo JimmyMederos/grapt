@@ -9,47 +9,23 @@ use error::ProfileTrustError;
 use std::io::{BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 
-use grapt_types::profile_names::{choose, Spelling};
+#[cfg(test)]
+use grapt_login::profile_files::CONFIGURATION;
+use grapt_login::profile_files::{
+    configuration_names, is_linked as linked, profile_spelling, read_bounded_unlinked,
+    ReadBoundedError,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::command::terminal::{ProfileSource, ProfileTrustDecision, TerminalCommand};
 
-const DOCUMENT_BYTES: u64 = 256 * 1024;
-const CONFIGURATION: &[&str] = &[
-    "grapt.json",
-    "grapt.jsonc",
-    "service.conf",
-    "connections.json",
-];
-/// A profile from before the product rename keeps its trust fingerprint: the
-/// same framing over its own document names, absent names included.
-const LEGACY_CONFIGURATION: &[&str] = &[
-    "secode.json",  // grapt-rename: keep
-    "secode.jsonc", // grapt-rename: keep
-    "service.conf",
-    "connections.json",
-];
-
 /// The document names a profile is fingerprinted under: the legacy names only
 /// when neither current configuration file is present and a legacy one is.
 fn configuration(profile: &Path) -> Result<&'static [&'static str], ProfileTrustError> {
-    let present = |spelling: Spelling| -> Result<bool, ProfileTrustError> {
-        for name in [spelling.config_json(), spelling.config_jsonc()] {
-            match std::fs::symlink_metadata(profile.join(name)) {
-                Ok(_) => return Ok(true),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => return Err(ProfileTrustError::ProfileConfigurationUnreadable(error)),
-            }
-        }
-        Ok(false)
-    };
-    Ok(
-        match choose(present(Spelling::Current)?, present(Spelling::Legacy)?).spelling {
-            Spelling::Current => CONFIGURATION,
-            Spelling::Legacy => LEGACY_CONFIGURATION,
-        },
-    )
+    let choice =
+        profile_spelling(profile).map_err(ProfileTrustError::ProfileConfigurationUnreadable)?;
+    Ok(configuration_names(choice.spelling))
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -57,18 +33,6 @@ fn configuration(profile: &Path) -> Result<&'static [&'static str], ProfileTrust
 struct ProfileSnapshot {
     canonical: PathBuf,
     fingerprint: [u8; 32],
-}
-
-fn linked(metadata: &std::fs::Metadata) -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        metadata.file_attributes() & 0x400 != 0
-    }
-    #[cfg(not(windows))]
-    {
-        metadata.file_type().is_symlink()
-    }
 }
 
 fn read(path: &Path) -> Result<Option<Vec<u8>>, ProfileTrustError> {
@@ -79,65 +43,31 @@ fn read(path: &Path) -> Result<Option<Vec<u8>>, ProfileTrustError> {
 }
 
 fn read_input(path: &Path, private: bool) -> Result<Option<Vec<u8>>, ProfileTrustError> {
-    let metadata = match std::fs::symlink_metadata(path) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(ProfileTrustError::InspectTrustInput(error)),
-    };
-    if !metadata.is_file() || linked(&metadata) || metadata.len() > DOCUMENT_BYTES {
-        return Err(ProfileTrustError::ProfileTrustRequiresBoundedRegular);
-    }
-    #[cfg(windows)]
-    let before_identity = same_file::Handle::from_path(path).map_err(ProfileTrustError::Io)?;
-    let mut options = std::fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::custom_flags(
-        &mut options,
-        libc::O_NONBLOCK | libc::O_NOFOLLOW,
-    );
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        options.custom_flags(0x0020_0000).share_mode(1);
-    }
-    let file = options
-        .open(path)
-        .map_err(ProfileTrustError::OpenTrustInput)?;
-    let opened = file.metadata().map_err(ProfileTrustError::Io)?;
-    if !opened.is_file() || linked(&opened) {
-        return Err(ProfileTrustError::TrustInputTypeChanged);
-    }
-    #[cfg(windows)]
-    if before_identity
-        != same_file::Handle::from_file(file.try_clone().map_err(ProfileTrustError::Io)?)
-            .map_err(ProfileTrustError::Io)?
-    {
-        return Err(ProfileTrustError::TrustInputIdentityChanged);
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if metadata.dev() != opened.dev() || metadata.ino() != opened.ino() {
-            return Err(ProfileTrustError::TrustInputIdentityChanged);
+    read_bounded_unlinked(path, |path, file| {
+        if !private {
+            return Ok(());
         }
-    }
-    if private {
-        let verified = if path.file_name() == Some(std::ffi::OsStr::new("connections.json")) {
-            grapt_login::profile_security::verify_owner_only_file(path, &file)
+        if path.file_name() == Some(std::ffi::OsStr::new("connections.json")) {
+            grapt_login::profile_security::verify_owner_only_file(path, file)
         } else {
-            grapt_login::profile_security::verify_private_file(path, &file)
-        };
-        verified.map_err(ProfileTrustError::ProfileTrustRecordAuthorityInvalid)?;
-    }
-    let mut bytes = Vec::new();
-    file.take(DOCUMENT_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .map_err(ProfileTrustError::ReadTrustInput)?;
-    if bytes.len() as u64 > DOCUMENT_BYTES {
-        return Err(ProfileTrustError::TrustInputTooLarge);
-    }
-    Ok(Some(bytes))
+            grapt_login::profile_security::verify_private_file(path, file)
+        }
+    })
+    .map_err(|error| match error {
+        ReadBoundedError::Inspect(error) => ProfileTrustError::InspectTrustInput(error),
+        ReadBoundedError::NotBoundedRegular => {
+            ProfileTrustError::ProfileTrustRequiresBoundedRegular
+        }
+        ReadBoundedError::Io(error) => ProfileTrustError::Io(error),
+        ReadBoundedError::Open(error) => ProfileTrustError::OpenTrustInput(error),
+        ReadBoundedError::TypeChanged => ProfileTrustError::TrustInputTypeChanged,
+        ReadBoundedError::IdentityChanged => ProfileTrustError::TrustInputIdentityChanged,
+        ReadBoundedError::AuthorityInvalid(error) => {
+            ProfileTrustError::ProfileTrustRecordAuthorityInvalid(error)
+        }
+        ReadBoundedError::Read(error) => ProfileTrustError::ReadTrustInput(error),
+        ReadBoundedError::TooLarge => ProfileTrustError::TrustInputTooLarge,
+    })
 }
 
 impl ProfileSnapshot {

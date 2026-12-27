@@ -580,9 +580,32 @@ fn decode_open_object<'de, D: Deserializer<'de>>(
     })
 }
 
-#[path = "codec_base64.rs"]
-mod base64;
-pub use base64::Base64Dto;
+/// Canonical bounded base64 wire values.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct Base64Dto(DtoString);
+
+impl Base64Dto {
+    pub fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+}
+
+impl<'de> Deserialize<'de> for Base64Dto {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let value = DtoString::deserialize(deserializer)?;
+        if !grapt_types::base64::is_valid_canonical_standard(value.as_str().as_bytes()) {
+            return Err(serde::de::Error::custom(
+                "invalid canonical base64 wire value",
+            ));
+        }
+        Ok(Self(value))
+    }
+}
+
 #[path = "open_access.rs"]
 mod open_access;
 pub use open_access::OpenValueView;

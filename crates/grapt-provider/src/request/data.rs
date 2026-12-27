@@ -521,6 +521,20 @@ pub enum ProviderRequest {
     WatsonxChat(OpenAiCompatibleRequest),
 }
 
+macro_rules! on_provider_request {
+    ($self:expr, |$request:ident| $body:expr) => {
+        match $self {
+            Self::CohereChat($request) => $body,
+            Self::OpenAiResponses($request) => $body,
+            Self::ChatGptCodex($request) => $body,
+            Self::AnthropicMessages($request) | Self::VertexAnthropic($request) => $body,
+            Self::OpenAiCompatible($request) | Self::WatsonxChat($request) => $body,
+            Self::BedrockConverse($request) => $body,
+            Self::GoogleGemini($request) | Self::VertexGemini($request) => $body,
+        }
+    };
+}
+
 impl ProviderRequest {
     pub fn family(&self) -> ProtocolFamily {
         match self {
@@ -538,15 +552,7 @@ impl ProviderRequest {
     }
 
     pub fn model(&self) -> &ModelRef {
-        match self {
-            Self::CohereChat(request) => &request.model,
-            Self::OpenAiResponses(request) => &request.model,
-            Self::ChatGptCodex(request) => &request.model,
-            Self::AnthropicMessages(request) | Self::VertexAnthropic(request) => &request.model,
-            Self::OpenAiCompatible(request) | Self::WatsonxChat(request) => &request.model,
-            Self::BedrockConverse(request) => &request.model,
-            Self::GoogleGemini(request) | Self::VertexGemini(request) => &request.model,
-        }
+        on_provider_request!(self, |request| &request.model)
     }
 
     /// The conversation this request carries, in order.
@@ -604,33 +610,11 @@ impl ProviderRequest {
     }
 
     pub fn tools(&self) -> &[ToolDefinition] {
-        match self {
-            Self::CohereChat(request) => &request.tools,
-            Self::OpenAiResponses(request) => &request.tools,
-            Self::ChatGptCodex(request) => &request.tools,
-            Self::AnthropicMessages(request) | Self::VertexAnthropic(request) => &request.tools,
-            Self::OpenAiCompatible(request) | Self::WatsonxChat(request) => &request.tools,
-            Self::BedrockConverse(request) => &request.tools,
-            Self::GoogleGemini(request) | Self::VertexGemini(request) => &request.tools,
-        }
+        on_provider_request!(self, |request| &request.tools)
     }
 
     pub fn tool_choice(&self) -> Option<&ToolChoice> {
-        match self {
-            Self::CohereChat(request) => request.tool_choice.as_ref(),
-            Self::OpenAiResponses(request) => request.tool_choice.as_ref(),
-            Self::ChatGptCodex(request) => request.tool_choice.as_ref(),
-            Self::AnthropicMessages(request) | Self::VertexAnthropic(request) => {
-                request.tool_choice.as_ref()
-            }
-            Self::OpenAiCompatible(request) | Self::WatsonxChat(request) => {
-                request.tool_choice.as_ref()
-            }
-            Self::BedrockConverse(request) => request.tool_choice.as_ref(),
-            Self::GoogleGemini(request) | Self::VertexGemini(request) => {
-                request.tool_choice.as_ref()
-            }
-        }
+        on_provider_request!(self, |request| request.tool_choice.as_ref())
     }
 }
 
@@ -641,6 +625,20 @@ impl ProviderRequest {
 ///
 /// The fields stay public: a caller may build any request it likes, and the
 /// carrier is what decides whether it may travel.
+fn request_tool_choice(choice: Option<&ToolChoice>) -> crate::authority::RequestToolChoice {
+    match choice {
+        // `None` and `Auto` both leave the provider free; neither constrains
+        // which tool is called, so neither is a check the carrier can make.
+        None | Some(ToolChoice::Auto) | Some(ToolChoice::None) => {
+            crate::authority::RequestToolChoice::Unconstrained
+        }
+        Some(ToolChoice::Required) => crate::authority::RequestToolChoice::RequiresSome,
+        Some(ToolChoice::Named { tool }) => {
+            crate::authority::RequestToolChoice::RequiresNamed(tool.clone())
+        }
+    }
+}
+
 macro_rules! targeted_request {
     ($request:ty $(, $native:ident)?) => {
         impl crate::authority::TargetedRequest for $request {
@@ -655,18 +653,7 @@ macro_rules! targeted_request {
             }
 
             fn tool_choice(&self) -> crate::authority::RequestToolChoice {
-                match &self.tool_choice {
-                    // `None` and `Auto` both leave the provider free; neither
-                    // constrains which tool is called, so neither is a check the
-                    // carrier can make.
-                    None | Some(ToolChoice::Auto) | Some(ToolChoice::None) => {
-                        crate::authority::RequestToolChoice::Unconstrained
-                    }
-                    Some(ToolChoice::Required) => crate::authority::RequestToolChoice::RequiresSome,
-                    Some(ToolChoice::Named { tool }) => {
-                        crate::authority::RequestToolChoice::RequiresNamed(tool.clone())
-                    }
-                }
+                request_tool_choice(self.tool_choice.as_ref())
             }
         }
     };
@@ -693,28 +680,10 @@ impl crate::authority::TargetedRequest for ProviderRequest {
     }
 
     fn offered_tools(&self) -> Vec<String> {
-        match self {
-            Self::OpenAiResponses(request) => request.offered_tools(),
-            Self::ChatGptCodex(request) => request.offered_tools(),
-            Self::AnthropicMessages(request) | Self::VertexAnthropic(request) => {
-                request.offered_tools()
-            }
-            Self::OpenAiCompatible(request) | Self::WatsonxChat(request) => request.offered_tools(),
-            Self::BedrockConverse(request) => request.offered_tools(),
-            Self::GoogleGemini(request) | Self::VertexGemini(request) => request.offered_tools(),
-            Self::CohereChat(request) => request.offered_tools(),
-        }
+        on_provider_request!(self, |request| request.offered_tools())
     }
 
     fn tool_choice(&self) -> crate::authority::RequestToolChoice {
-        match self.tool_choice() {
-            None | Some(ToolChoice::Auto) | Some(ToolChoice::None) => {
-                crate::authority::RequestToolChoice::Unconstrained
-            }
-            Some(ToolChoice::Required) => crate::authority::RequestToolChoice::RequiresSome,
-            Some(ToolChoice::Named { tool }) => {
-                crate::authority::RequestToolChoice::RequiresNamed(tool.clone())
-            }
-        }
+        request_tool_choice(self.tool_choice())
     }
 }

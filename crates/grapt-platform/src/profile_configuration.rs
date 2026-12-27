@@ -2,40 +2,20 @@
 //! Approval is checked against the captured bytes once, then every profile
 //! configuration consumer reads that immutable view. No mutable pathname check
 //! can authorize a later filesystem read. Other configuration keeps its reader.
-use std::io::{self, Read};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{OnceLock, RwLock};
 
 use grapt_config::{
     ConfigSourcePath, MaxDocumentBytes, SourceIoError, SourceProbe, SourceReader, StdSourceReader,
 };
+pub use grapt_login::profile_files::{configuration_names, CONFIGURATION, LEGACY_CONFIGURATION};
+use grapt_login::profile_files::{
+    is_linked as linked, read_bounded_unlinked, ReadBoundedError, DOCUMENT_BYTES,
+};
 use grapt_types::profile_names::{Choice, Spelling};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-
-pub const CONFIGURATION: &[&str] = &[
-    "grapt.json",
-    "grapt.jsonc",
-    "service.conf",
-    "connections.json",
-];
-/// The same documents in a profile created before the product rename. Such a
-/// profile is captured, approved and fingerprinted under these names exactly
-/// as it was before, absent names included.
-pub const LEGACY_CONFIGURATION: &[&str] = &[
-    "secode.json",  // grapt-rename: keep
-    "secode.jsonc", // grapt-rename: keep
-    "service.conf",
-    "connections.json",
-];
-
-/// The document names a profile of this spelling is captured under.
-pub fn configuration_names(spelling: Spelling) -> &'static [&'static str] {
-    match spelling {
-        Spelling::Current => CONFIGURATION,
-        Spelling::Legacy => LEGACY_CONFIGURATION,
-    }
-}
 
 /// Which configuration spelling a profile directory uses: the current names
 /// when either current file is present, the legacy names only when neither
@@ -50,7 +30,6 @@ pub fn profile_spelling(profile: &Path) -> io::Result<Choice> {
     }
     grapt_login::profile_files::profile_spelling(profile)
 }
-const DOCUMENT_BYTES: usize = 256 * 1024;
 static ACTIVE: OnceLock<ProfileConfiguration> = OnceLock::new();
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -114,75 +93,30 @@ impl std::fmt::Debug for ProfileConfiguration {
     }
 }
 
-fn linked(metadata: &std::fs::Metadata) -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        metadata.file_attributes() & 0x400 != 0
-    }
-    #[cfg(not(windows))]
-    {
-        metadata.file_type().is_symlink()
-    }
-}
-
 fn capture_file(path: &Path) -> io::Result<Option<Vec<u8>>> {
-    let before = match std::fs::symlink_metadata(path) {
-        Ok(value) => value,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error),
-    };
-    if !before.is_file() || linked(&before) || before.len() > DOCUMENT_BYTES as u64 {
-        return Err(io::Error::other(
-            "profile trust requires bounded, regular, unlinked configuration files",
-        ));
-    }
-    #[cfg(windows)]
-    let before_identity = same_file::Handle::from_path(path)?;
-    let mut options = std::fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        options.custom_flags(0x0020_0000).share_mode(1);
-    }
-    let file = options.open(path)?;
-    let opened = file.metadata()?;
-    if !opened.is_file() || linked(&opened) {
-        return Err(io::Error::other(
-            "profile configuration changed type while opening",
-        ));
-    }
-    if path.file_name() == Some(std::ffi::OsStr::new("connections.json")) {
-        grapt_login::profile_security::verify_owner_only_file(path, &file)?;
-    }
-    #[cfg(windows)]
-    if before_identity != same_file::Handle::from_file(file.try_clone()?)? {
-        return Err(io::Error::other(
-            "profile configuration changed identity while opening",
-        ));
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if before.dev() != opened.dev() || before.ino() != opened.ino() {
-            return Err(io::Error::other(
-                "profile configuration changed identity while opening",
-            ));
+    read_bounded_unlinked(path, |path, file| {
+        if path.file_name() == Some(std::ffi::OsStr::new("connections.json")) {
+            grapt_login::profile_security::verify_owner_only_file(path, file)?;
         }
-    }
-    let mut bytes = Vec::new();
-    file.take(DOCUMENT_BYTES as u64 + 1)
-        .read_to_end(&mut bytes)?;
-    if bytes.len() > DOCUMENT_BYTES {
-        return Err(io::Error::other("profile configuration exceeds its bound"));
-    }
-    Ok(Some(bytes))
+        Ok(())
+    })
+    .map_err(|error| match error {
+        ReadBoundedError::Inspect(error)
+        | ReadBoundedError::Io(error)
+        | ReadBoundedError::Open(error)
+        | ReadBoundedError::AuthorityInvalid(error)
+        | ReadBoundedError::Read(error) => error,
+        ReadBoundedError::NotBoundedRegular => io::Error::other(
+            "profile trust requires bounded, regular, unlinked configuration files",
+        ),
+        ReadBoundedError::TypeChanged => {
+            io::Error::other("profile configuration changed type while opening")
+        }
+        ReadBoundedError::IdentityChanged => {
+            io::Error::other("profile configuration changed identity while opening")
+        }
+        ReadBoundedError::TooLarge => io::Error::other("profile configuration exceeds its bound"),
+    })
 }
 
 impl ProfileConfiguration {

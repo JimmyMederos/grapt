@@ -101,6 +101,44 @@ impl Dispatch {
             .map_err(mcp_call::EffectFailure::from)
     }
 
+    async fn publish_file(
+        &self,
+        prepared: Result<coding::file_effects::PreparedFile, mcp_call::EffectFailure>,
+        external: bool,
+        call: &CallInput,
+    ) -> Result<Vec<u8>, mcp_call::EffectFailure> {
+        match prepared {
+            Ok(file) if external => self.run_external_file(file).await,
+            Ok(file) => {
+                let contexts = self.file_contexts(call, true).await;
+                super::formatted::run_file_formatted(
+                    contexts.checkpoint,
+                    &self.workspace.root,
+                    file,
+                    contexts.formatter,
+                    contexts.diagnostics,
+                )
+                .await
+            }
+            Err(failure) => Err(failure),
+        }
+    }
+
+    fn annotate_undo(
+        &self,
+        output: Result<Vec<u8>, mcp_call::EffectFailure>,
+        external: bool,
+        mutation: bool,
+    ) -> Result<Vec<u8>, mcp_call::EffectFailure> {
+        if external {
+            output.and_then(coding::checkpoints::without_undo_external)
+        } else if self.workspace.ephemeral && mutation {
+            output.and_then(coding::checkpoints::without_undo)
+        } else {
+            output
+        }
+    }
+
     /// Edit the text file or notebook `target` names at `expected`. Only a
     /// text edit is told that its last read went stale.
     pub(super) async fn edit(
@@ -129,28 +167,8 @@ impl Dispatch {
                 }
             })
             .await?;
-        let output = match prepared {
-            Ok(file) if external => self.run_external_file(file).await,
-            Ok(file) => {
-                let contexts = self.file_contexts(call, true).await;
-                super::formatted::run_file_formatted(
-                    contexts.checkpoint,
-                    &self.workspace.root,
-                    file,
-                    contexts.formatter,
-                    contexts.diagnostics,
-                )
-                .await
-            }
-            Err(failure) => Err(failure),
-        };
-        let output = if external {
-            output.and_then(coding::checkpoints::without_undo_external)
-        } else if self.workspace.ephemeral {
-            output.and_then(coding::checkpoints::without_undo)
-        } else {
-            output
-        };
+        let output = self.publish_file(prepared, external, call).await;
+        let output = self.annotate_undo(output, external, true);
         read_awareness::prepend_stale_notice(output, stale)
     }
 
@@ -189,23 +207,10 @@ impl Dispatch {
                 let prepared = self
                     .off_worker(&call.input, move |root, input| {
                         coding::file_effects::prepare_write(root, &target, input)
+                            .map_err(mcp_call::EffectFailure::from)
                     })
                     .await?;
-                match prepared {
-                    Ok(file) if external_write => self.run_external_file(file).await,
-                    Ok(file) => {
-                        let contexts = self.file_contexts(call, mutation).await;
-                        super::formatted::run_file_formatted(
-                            contexts.checkpoint,
-                            &self.workspace.root,
-                            file,
-                            contexts.formatter,
-                            contexts.diagnostics,
-                        )
-                        .await
-                    }
-                    Err(reason) => Err(reason.into()),
-                }
+                self.publish_file(prepared, external_write, call).await
             }
             coding::CodingTarget::ReadLines(path) => {
                 let private = call.private.clone().ok_or_else(|| {
@@ -233,12 +238,6 @@ impl Dispatch {
                 .await
             }
         };
-        if external_write {
-            output.and_then(coding::checkpoints::without_undo_external)
-        } else if self.workspace.ephemeral && mutation {
-            output.and_then(coding::checkpoints::without_undo)
-        } else {
-            output
-        }
+        self.annotate_undo(output, external_write, mutation)
     }
 }

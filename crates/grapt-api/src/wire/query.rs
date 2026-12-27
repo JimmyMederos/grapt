@@ -65,14 +65,22 @@ pub enum QueryError {
     ConflictingLocationForms,
 }
 
-struct QueryPairs {
+pub(super) struct QueryPairs {
     values: BTreeMap<String, String>,
 }
 
 impl QueryPairs {
-    fn parse(raw: Option<&str>) -> Result<Self, QueryError> {
+    pub(super) fn parse(raw: Option<&str>) -> Result<Self, QueryError> {
+        Self::parse_with_limits(raw, MAX_QUERY_BYTES, |_| MAX_QUERY_BYTES)
+    }
+
+    pub(super) fn parse_with_limits(
+        raw: Option<&str>,
+        max_raw_bytes: usize,
+        max_value_bytes: impl Fn(&str) -> usize,
+    ) -> Result<Self, QueryError> {
         let raw = raw.unwrap_or_default();
-        if raw.len() > MAX_QUERY_BYTES {
+        if raw.len() > max_raw_bytes {
             return Err(QueryError::TooLarge);
         }
         let mut values = BTreeMap::new();
@@ -86,7 +94,7 @@ impl QueryPairs {
             let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
             let key = percent_decode(key)?;
             let value = percent_decode(value)?;
-            if key.len() > 64 || value.len() > MAX_QUERY_BYTES {
+            if key.len() > 64 || value.len() > max_value_bytes(&key) {
                 return Err(QueryError::TooLarge);
             }
             if values.insert(key, value).is_some() {
@@ -96,11 +104,11 @@ impl QueryPairs {
         Ok(Self { values })
     }
 
-    fn take(&mut self, key: &str) -> Option<String> {
+    pub(super) fn take(&mut self, key: &str) -> Option<String> {
         self.values.remove(key)
     }
 
-    fn finish(self) -> Result<(), QueryError> {
+    pub(super) fn finish(self) -> Result<(), QueryError> {
         if self.values.is_empty() {
             Ok(())
         } else {

@@ -130,19 +130,11 @@ impl ProviderAdapter {
 
 /// Whether the request asks for a provider compaction.
 fn triggers_compaction(request: &ProviderRequest) -> bool {
-    let input = match request {
-        ProviderRequest::OpenAiResponses(request) => &request.input,
-        ProviderRequest::ChatGptCodex(request) => &request.input,
-        ProviderRequest::AnthropicMessages(_)
-        | ProviderRequest::VertexAnthropic(_)
-        | ProviderRequest::OpenAiCompatible(_)
-        | ProviderRequest::BedrockConverse(_)
-        | ProviderRequest::GoogleGemini(_)
-        | ProviderRequest::CohereChat(_)
-        | ProviderRequest::WatsonxChat(_)
-        | ProviderRequest::VertexGemini(_) => return false,
-    };
-    input
+    matches!(
+        request.family(),
+        ProtocolFamily::OpenAiResponses | ProtocolFamily::ChatGptCodex
+    ) && request
+        .items()
         .iter()
         .any(|item| matches!(item, crate::CodexInputItem::CompactionTrigger))
 }
@@ -208,13 +200,8 @@ pub(super) fn decoder_for(
                     reason: reason.into(),
                 }
             })?;
-            let ProviderRequest::BedrockConverse(request) = &input.request else {
-                return Err(CodexError::RequestBuild {
-                    reason: "replay protocol mismatch".into(),
-                });
-            };
             verify_replay_bindings(
-                &request.messages,
+                input.request.items(),
                 &binding,
                 "Bedrock replay routing or credential binding changed",
             )?;
