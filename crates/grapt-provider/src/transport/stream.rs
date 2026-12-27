@@ -146,6 +146,11 @@ pub struct ProviderStream {
     /// Set only by the sink's invalid-usage path: an invalid usage drops its
     /// leaves at the terminal, while a non-fatal warning preserves them.
     usage_invalid: bool,
+    /// Evicts this attempt's pooled client generation if the stream hits a
+    /// transport/framing fault or is dropped before reaching a clean terminal.
+    /// Declared before `slot` so dropping a cancelled stream evicts the failed
+    /// pool generation before releasing capacity to waiting attempts.
+    connection_guard: Option<ConnectionLeaseGuard>,
     slot: Option<AttemptSlot>,
     /// This attempt's capture tap, if the deployment configured an exchange
     /// and it accepted this attempt.
@@ -156,9 +161,6 @@ pub struct ProviderStream {
     /// this type doing anything.
     capture: Option<CaptureTap>,
     timing: Option<crate::transport::dispatch::DispatchTiming>,
-    /// Evicts this attempt's pooled client generation if the stream hits a
-    /// transport/framing fault or is dropped before reaching a clean terminal.
-    connection_guard: Option<ConnectionLeaseGuard>,
 }
 
 impl ProviderStream {

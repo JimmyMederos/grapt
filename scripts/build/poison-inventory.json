@@ -4284,8 +4284,8 @@
   },
   {
    "file": "crates/grapt-provider/src/transport/client_pool.rs",
-   "line": 153,
-   "function": "clear_entry",
+   "line": 144,
+   "function": "invalidate_generation",
    "guard": "self.entry",
    "kind": "std-lock",
    "state_bearing": true,

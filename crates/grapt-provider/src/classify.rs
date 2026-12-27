@@ -284,6 +284,7 @@ pub(crate) struct ErrorDetails {
     pub(crate) error_code: Option<VendorCode>,
     pub(crate) rejected_turn_state: bool,
     pub(crate) body_too_large: bool,
+    pub(crate) transport_error: bool,
     pub(crate) text: Option<crate::MaskedErrorText>,
 }
 
@@ -377,6 +378,7 @@ pub(crate) async fn error_details(
     }
     let mut bytes = Vec::new();
     let mut complete = false;
+    let mut transport_error = false;
     loop {
         match response.chunk().await {
             Ok(Some(chunk)) => {
@@ -391,7 +393,10 @@ pub(crate) async fn error_details(
                 complete = true;
                 break;
             }
-            Err(_) => break,
+            Err(_) => {
+                transport_error = true;
+                break;
+            }
         }
     }
     // A successful empty EOF is evidence. A failed read before any bytes is
@@ -447,11 +452,13 @@ pub(crate) async fn error_details(
                 .into_iter()
                 .flatten()
                 .any(is_body_size_code),
+            transport_error,
             error_type: primary.get("type").and_then(VendorCode::from_json),
             error_code: primary.get("code").and_then(VendorCode::from_json),
             text,
         },
         None => ErrorDetails {
+            transport_error,
             text,
             ..ErrorDetails::default()
         },

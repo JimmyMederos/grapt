@@ -135,28 +135,18 @@ impl ScopedClients {
         }
     }
 
-    /// A credential source refusal invalidates idle reuse. An in-flight
-    /// response may finish, but no later attempt inherits this pool.
-    pub(super) fn invalidate(&self) {
-        self.clear_entry(None);
-    }
-
     /// Evict the cached client only if it still matches `generation`, so a
-    /// stale or cancelled attempt cannot clobber a newer healthy client.
+    /// stale refusal, timeout, or cancelled attempt cannot clobber a newer
+    /// healthy client.
     pub(super) fn invalidate_generation(&self, generation: u64) {
-        self.clear_entry(Some(generation));
-    }
-
-    fn clear_entry(&self, expected_generation: Option<u64>) {
         let mut entry = match self.entry.lock() {
             Ok(entry) => entry,
             Err(poisoned) => poisoned.into_inner(),
         };
-        if expected_generation.is_none_or(|expected| {
-            entry
-                .as_ref()
-                .is_some_and(|existing| existing.generation == expected)
-        }) {
+        if entry
+            .as_ref()
+            .is_some_and(|existing| existing.generation == generation)
+        {
             *entry = None;
         }
     }

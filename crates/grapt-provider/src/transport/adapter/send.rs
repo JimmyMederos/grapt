@@ -76,7 +76,7 @@ impl StagedAttempt {
             match renewal::prepare(credential_owner, request, error_lease, response_head).await {
                 Ok(prepared) => prepared,
                 Err(error) => {
-                    clients.invalidate();
+                    clients.invalidate_generation(client_generation);
                     *credential_refusal = true;
                     return ProviderOpen::Failed(Box::new(failure(
                         error.failure_class(),
@@ -331,7 +331,7 @@ impl DispatchState {
             if let Some(renewal) = &self.renewal {
                 renewal.rejected();
             }
-            self.clients.invalidate();
+            self.clients.invalidate_generation(self.client_generation);
         }
         if let Some(timing) = self.timing.as_mut() {
             timing.response_head(status);
@@ -427,7 +427,7 @@ impl ResponseRefusal<'_> {
                 .get("date")
                 .and_then(|value| value.to_str().ok()),
         );
-        let details = match tokio::time::timeout(
+        let (details, body_clean) = match tokio::time::timeout(
             self.response_head.min(Duration::from_secs(5)),
             crate::classify::error_details(
                 &mut response,
@@ -441,11 +441,12 @@ impl ResponseRefusal<'_> {
         )
         .await
         {
-            Ok(details) => {
+            Ok(details) if !details.transport_error => {
                 connection_guard.disarm();
-                details
+                (details, true)
             }
-            Err(_elapsed) => Default::default(),
+            Ok(details) => (details, false),
+            Err(_elapsed) => (Default::default(), false),
         };
         if details.rejected_turn_state {
             if let Some((turn, sent)) = self
@@ -459,7 +460,8 @@ impl ResponseRefusal<'_> {
             }
         }
         let class = classify_error(status.as_u16(), retry_after, &details);
-        if retry.ordinary
+        if body_clean
+            && retry.ordinary
             && class == ProviderFailureClass::InvalidRequest
             && details.classification.is_none()
             && !details.body_too_large

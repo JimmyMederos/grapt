@@ -61,10 +61,9 @@ pub(crate) fn base_client_builder(deadlines: CodexDeadlines) -> reqwest::ClientB
         .pool_max_idle_per_host(1)
         .pool_idle_timeout(Duration::from_secs(90))
         .http2_keep_alive_interval(Some(Duration::from_secs(15)))
-        .http2_keep_alive_timeout(Duration::from_secs(10))
+        .http2_keep_alive_timeout(Duration::from_secs(20))
         .http2_keep_alive_while_idle(true)
-        .http2_adaptive_window(true)
-        .tcp_keepalive(Some(Duration::from_secs(30)))
+        .tcp_keepalive(Some(Duration::from_secs(15)))
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
 }
