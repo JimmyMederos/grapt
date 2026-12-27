@@ -55,6 +55,31 @@ fn configured(root: &Path) -> (ServiceConfig, Credential) {
     (config, credential)
 }
 
+#[test]
+fn only_the_legacy_response_head_default_follows_the_opening_schedule(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let root = ready_service_root("response-head");
+    let (mut config, _) = configured(&root);
+    assert_eq!(config.provider_response_head_ms, 60_000);
+    for (ms, expected) in [
+        (60_000, 180_000),
+        (1_000, 1_000),
+        (3_000, 3_000),
+        (30_000, 30_000),
+        (300_000, 300_000),
+    ] {
+        config.provider_response_head_ms = ms;
+        let limits =
+            endpoint::provider_limits(&root, &config).map_err(|error| format!("{error:?}"))?;
+        assert_eq!(
+            limits.response_head,
+            std::time::Duration::from_millis(expected)
+        );
+    }
+    fs::remove_dir_all(root)?;
+    Ok(())
+}
+
 fn fixture_service(label: &str) -> grapt_api::AuthenticatedApiService {
     let (config, credential) = configured(&ready_service_root(label));
     let limits = host_limits().unwrap_or_else(|error| panic!("{error}"));

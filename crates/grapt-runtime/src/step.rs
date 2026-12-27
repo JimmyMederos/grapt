@@ -138,7 +138,7 @@ pub const RULED_DEFAULT_POLICY_VERSION: &str = "secode-runtime/step-policy/ruled
 /// Ruled silence allowed once a stream has sent content. Stopping there either
 /// ends the Step or discards a long generation, so it waits longer than the
 /// no-progress window that guards a stream which never started.
-const RULED_STREAM_SILENCE: Duration = Duration::from_secs(3 * 60);
+pub const RULED_STREAM_SILENCE: Duration = Duration::from_secs(3 * 60);
 
 /// Ruled time a provider may hold an attempt open without model output.
 /// Keep-alives extend the silence windows above, never this one, so a stream

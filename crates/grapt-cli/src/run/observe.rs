@@ -145,8 +145,7 @@ impl Runner {
         if changed || permissions_changed {
             watch.note_durable_progress();
         }
-        watch.waiting.observe(changed);
-        watch.waiting.observe(permissions_changed);
+        watch.waiting.observe(changed || permissions_changed);
         Ok(())
     }
 

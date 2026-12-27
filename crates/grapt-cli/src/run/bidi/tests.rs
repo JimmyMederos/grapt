@@ -1251,11 +1251,12 @@ async fn slow_read_from_durable_event_does_not_trip_terminal_timeout() -> TestRe
 
 #[tokio::test(start_paused = true)]
 async fn quiet_turns_require_a_live_wait_and_no_unanswered_permission() -> TestResult {
-    for (command_running, provider_waiting, asking) in [
-        (true, false, true),
-        (false, true, true),
-        (false, false, false),
-        (false, true, false),
+    for (command_running, provider_waiting, asking, recovered) in [
+        (true, false, true, false),
+        (false, true, true, false),
+        (false, false, false, false),
+        (false, true, false, false),
+        (false, false, false, true),
     ] {
         let (events, live) = mpsc::unbounded_channel();
         let completes = provider_waiting && !asking;
@@ -1272,6 +1273,11 @@ async fn quiet_turns_require_a_live_wait_and_no_unanswered_permission() -> TestR
                 let retry = serde_json::json!({"type":"session.status","id":"evt_retry","created":1,
                 "data":{"sessionID":"ses_1","status":{"type":"retry","attempt":3,"message":"slow response","next":2}}});
                 let _ = events.send(format!("event: message\ndata: {retry}\n\n"));
+                if recovered {
+                    let delta = serde_json::json!({"type":"session.reasoning.delta","id":"evt_live","created":2,
+                        "data":{"sessionID":"ses_1","messageID":"msg_1","ordinal":0,"delta":"x"}});
+                    let _ = events.send(format!("event: message\ndata: {delta}\n\n"));
+                }
             })),
             ..MockState::default()
         }));
@@ -1317,15 +1323,69 @@ async fn quiet_turns_require_a_live_wait_and_no_unanswered_permission() -> TestR
                     asking,
                     "{pending}"
                 );
-                assert!(
-                    pending.contains("provider was not answering")
-                        && pending.contains("attempt 3 (slow response)"),
-                    "{pending}"
-                );
+                for text in ["provider was not answering", "attempt 3 (slow response)"] {
+                    assert_eq!(pending.contains(text), !asking && !recovered, "{pending}");
+                }
             }
             other => return Err(format!("unexpected quiet turn result: {other:?}").into()),
         }
     }
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn rejected_reply_during_provider_poll_does_not_restart_the_watchdog() -> TestResult {
+    let state = Arc::new(Mutex::new(MockState {
+        provider_waiting: true,
+        permission_reply_status: 409,
+        on_prompt: Some(Box::new(|s, _| {
+            s.active = true;
+            s.permissions = pending_permission_page(false);
+        })),
+        ..MockState::default()
+    }));
+    let (endpoint, server) = spawn_mock(Arc::clone(&state)).await?;
+    let (tx, rx) = mpsc::channel(8);
+    tx.send(StdinFrame::Line(
+        br#"{"type":"prompt","text":"ask"}"#.to_vec(),
+    ))
+    .await?;
+    let limits = CliLimits::production();
+    let runner = Runner::new(ApiClient::loopback_within(
+        ClientEndpoint::attributed_loopback(&endpoint)?,
+        None,
+        limits,
+        Duration::from_secs(30),
+        Duration::from_secs(600),
+    )?)
+    .for_task();
+    let mut out = BoundedOutput::new(Vec::new(), Vec::new(), OutputMode::Jsonl, limits);
+    let reject = async {
+        tokio::time::sleep(Duration::from_secs(150)).await;
+        let hold = Arc::new(tokio::sync::Notify::new());
+        state.lock().await.active_hold = Some(Arc::clone(&hold));
+        wait_mock(&state, |s| s.active_held_count > 0).await?;
+        tx.send(StdinFrame::Line(
+            br#"{"type":"permission","request_id":"per_1","decision":"once"}"#.to_vec(),
+        ))
+        .await?;
+        wait_mock(&state, |s| s.permission_reply_count > 0).await?;
+        state.lock().await.active_hold = None;
+        hold.notify_one();
+        TestResult::Ok(())
+    };
+    // Restarting the clock on that activity response would defer expiry to 450s.
+    let run = run_with_frames(&runner, "ses_1".parse()?, rx, &mut out);
+    let (ended, rejected) =
+        tokio::join!(tokio::time::timeout(Duration::from_secs(375), run), reject);
+    server.abort();
+    rejected?;
+    assert!(
+        matches!(ended?, Err(RunError::TerminalTimeout { pending, .. }) if pending.contains("per_1"))
+    );
+    assert!(parse_ndjson(&out.into_parts().0)?
+        .iter()
+        .any(|f| f["code"] == "permission_rejected"));
     Ok(())
 }
 

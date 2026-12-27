@@ -452,19 +452,25 @@ fn step_error(
                 _ => None,
             },
         },
-        // Keep the durable policy limit while reporting the last
-        // physical timeout to the caller, even without an HTTP head.
+        // Preserve the durable policy limit and the adapter's bounded
+        // diagnosis. A shorter HTTP deadline can expire before the watchdog.
         StepTerminalReason::PolicyLimit { .. }
-            if receipts
-                .last()
-                .and_then(|r| r.outcome.provider_failure_class())
-                == Some(grapt_types::ProviderFailureClass::NoProgressTimeout) =>
+            if matches!(
+                receipts
+                    .last()
+                    .and_then(|r| r.outcome.provider_failure_class()),
+                Some(
+                    grapt_types::ProviderFailureClass::NoProgressTimeout
+                        | grapt_types::ProviderFailureClass::Transport
+                )
+            ) =>
         {
             CoordinatorError::ProviderFailed {
                 session: session.clone(),
                 summary: format!(
-                    "The provider did not respond before the no-progress timeout on attempt {}.",
-                    receipts.len()
+                    "The provider did not answer on attempt {} ({}).",
+                    receipts.len(),
+                    step.detail().as_str()
                 ),
             }
         }

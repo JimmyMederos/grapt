@@ -198,3 +198,55 @@ fn observed_sse_event_bound_survives_multi_strike_steps_and_stays_finite() {
         Err(RunError::SseEventBound { maximum }) if maximum == MAX_TOTAL_OBSERVED_SSE_EVENTS
     ));
 }
+
+#[test]
+fn retry_context_requires_a_provider_failure_and_ends_on_progress(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use serde_json::json;
+    let mut bound = ProgressBound::default();
+    let event = |status| {
+        let frame = json!({"type":"session.status","id":"evt_1","created":1,"data":{"sessionID":"ses_a","status":status}});
+        crate::AdvisoryEvent::decode_sse(
+            format!("event: message\ndata: {frame}\n\n").as_bytes(),
+            crate::CliLimits::production(),
+        )
+    };
+    let retry = |reason, attempt, message| {
+        json!({"type":"retry","next":123,"attempt":attempt,"message":message,
+        "action":{"reason":reason,"provider":"test","title":"title","message":"message","label":"label"}})
+    };
+    for reason in ["provider_slot", "context_preparation", "local_capacity"] {
+        bound.note_retry(&event(retry(reason, 1, "waiting"))?);
+    }
+    for status in [
+        retry("transport", 0, "wait"),
+        retry("transport", 1, ""),
+        retry("transport", 1, " \n\t"),
+        json!({"type":"retry","attempt":1,"message":"missing next"}),
+    ] {
+        bound.note_retry(&event(status)?);
+    }
+    assert!(bound.last_provider_retry.is_none());
+    for (reason, phrase) in [
+        ("transport", "not answering"),
+        ("rate_limited", "rate-limited"),
+        ("credential_refreshed", "credentials were refreshed"),
+    ] {
+        bound.note_retry(&event(retry(reason, 2, " sl\now "))?);
+        bound.note_retry(&event(json!({"type":"busy"}))?);
+        let wait = grapt_client::api::SessionActivity {
+            parked: false,
+            command_running: false,
+            provider_waiting: true,
+        };
+        assert!(bound.observe_activity(&wait, false));
+        let detail = bound.last_provider_retry.as_deref().unwrap_or_default();
+        assert!(
+            detail.contains(phrase) && detail.contains("attempt 2 (slow)"),
+            "{detail}"
+        );
+        bound.observe(true);
+        assert!(bound.last_provider_retry.is_none());
+    }
+    Ok(())
+}

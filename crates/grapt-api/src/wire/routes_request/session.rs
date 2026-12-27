@@ -44,7 +44,19 @@ pub(super) async fn decode_session_config(
             .map(ApplicationRequest::Session)
             .map_err(query_error_response),
         SessionConfigEndpoint::Active => no_query(raw_query)
-            .map(|()| ApplicationRequest::Session(SessionRequest::Active))
+            .map(|()| {
+                // Legacy clients reject unknown fields in this closed response.
+                let include_provider_waiting = request
+                    .headers()
+                    .get_all("x-grapt-active-capabilities")
+                    .iter()
+                    .filter_map(|value| value.to_str().ok())
+                    .flat_map(|value| value.split(','))
+                    .any(|token| token.trim() == "provider-waiting");
+                ApplicationRequest::Session(SessionRequest::Active {
+                    include_provider_waiting,
+                })
+            })
             .map_err(query_error_response),
         SessionConfigEndpoint::Create => {
             // Read the launch header BEFORE the body consumes the request, and

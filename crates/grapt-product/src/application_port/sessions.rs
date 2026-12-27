@@ -182,13 +182,14 @@ pub(super) fn session_list(
 
 pub(super) fn session_active(
     application: &ServerApplication,
+    include_provider_waiting: bool,
 ) -> ApplicationFuture<SessionActiveResponseDto, SessionActiveApplicationError> {
     application.read_projection(
         // Both the projection's own refusal and the reader wait go through one
         // classifier, so a busy wait cannot become a bad request on either path.
-        |application| {
+        move |application| {
             application
-                .active_session_response()
+                .active_session_response(include_provider_waiting)
                 .map_err(|detail| active_read_failure(&detail.to_string()))
         },
         |detail| active_read_failure(&detail),

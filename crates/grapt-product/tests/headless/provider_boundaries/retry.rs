@@ -255,6 +255,42 @@ fn missing_response_heads_exhaust_provider_retries_before_the_cli() {
 }
 
 #[test]
+fn a_short_transport_deadline_reports_the_missing_response_head() {
+    let outcome = run_configured(
+        "short-head",
+        Route::Responses,
+        vec![Script::NoHead; 5],
+        &[("GRAPT_RETRY_BASE_MS", "10")],
+        |root| {
+            let path = root.join("service.conf");
+            let config = fs::read_to_string(&path).unwrap_or_default();
+            assert!(config.contains("provider_response_head_ms=30000"));
+            assert!(fs::write(
+                path,
+                config.replace(
+                    "provider_response_head_ms=30000",
+                    "provider_response_head_ms=500"
+                )
+            )
+            .is_ok());
+        },
+        |_, _| (),
+    );
+    assert_eq!(outcome.calls, 5, "{}", outcome.printed);
+    assert!(
+        outcome.failed()
+            && outcome
+                .printed
+                .contains("provider did not answer on attempt 5")
+            && outcome
+                .printed
+                .contains("response-head deadline elapsed before the provider replied"),
+        "{}",
+        outcome.printed
+    );
+}
+
+#[test]
 fn a_late_response_head_succeeds_in_the_second_opening_window() {
     let slow = Script::ForRequest(|_| {
         thread::sleep(Duration::from_millis(1800));

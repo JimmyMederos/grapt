@@ -44,7 +44,12 @@ mod endpoint {
             .map_err(|error| ProductRefusal::Input(error.to_string()))?;
         Ok(crate::production::ProductionProviderLimits {
             connect: std::time::Duration::from_millis(config.provider_connect_ms),
-            response_head: std::time::Duration::from_millis(config.provider_response_head_ms),
+            // Older generated profiles used 60s. That exact value would
+            // preempt the Step's longer retry windows. Leave other caps alone.
+            response_head: match config.provider_response_head_ms {
+                60_000 => grapt_runtime::step::RULED_STREAM_SILENCE,
+                ms => std::time::Duration::from_millis(ms),
+            },
             active_attempts: capacity.roots,
             child_attempts: capacity.children,
         })

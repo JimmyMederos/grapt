@@ -171,10 +171,22 @@ fn run_scoped(
     environment: &[(&str, &str)],
     first: impl Fn(SocketAddr, &str),
 ) -> Outcome {
+    run_configured(label, route, scripts, environment, |_| (), first)
+}
+
+fn run_configured(
+    label: &str,
+    route: Route,
+    scripts: Vec<Script>,
+    environment: &[(&str, &str)],
+    configure: impl FnOnce(&Path),
+    first: impl Fn(SocketAddr, &str),
+) -> Outcome {
     let _journey = process_journey_custody();
     let root = root(label);
     let _cleanup = terminal_coordination::RootCleanup(root.clone());
     route.configure(&root);
+    configure(&root);
     let provider = ProviderFixture::start_compacting(scripts);
     let mut child = spawn_with(&root, provider.address, environment);
     let address = await_ready(&root, &mut child);

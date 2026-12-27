@@ -266,12 +266,11 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
                     }
                 }
                 () = &mut poll => {
-                    let changed = self.sync_durable(false).await?;
+                    self.sync_durable(false).await?;
                     if self.is_done() {
                         return Ok(());
                     }
                     if self.active_turn.is_some() {
-                        self.reconnects.observe(changed);
                         self.maybe_interrupt_blocked_close().await?;
                         self.settle_if_inactive(None).await?;
                         if let Some(turn) = self.active_turn.as_ref() {
@@ -326,7 +325,7 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
         ))
     }
 
-    async fn sync_durable(&mut self, terminal: bool) -> Result<bool, RunError> {
+    async fn sync_durable(&mut self, terminal: bool) -> Result<(), RunError> {
         let allow_idle_close = !terminal && self.active_turn.is_none();
         let runner = self.runner;
         let session = self.session;
@@ -341,7 +340,7 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
             .await?
         {
             ObserverRead::Ready(page) => page,
-            ObserverRead::IdleClosed => return Ok(false),
+            ObserverRead::IdleClosed => return Ok(()),
         };
         let digest = page_digest(&page)?;
         let messages_changed = self.last_messages.as_ref() != Some(&digest);
@@ -361,15 +360,16 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
         self.excuse_duration(asked.elapsed());
         let permissions_changed = match self.sync_permissions(allow_idle_close).await? {
             ObserverRead::Ready(changed) => changed,
-            ObserverRead::IdleClosed => return Ok(false),
+            ObserverRead::IdleClosed => return Ok(()),
         };
         let changed = messages_changed || permissions_changed;
+        self.reconnects.observe(changed);
         if changed {
             if let Some(turn) = self.active_turn.as_mut() {
                 turn.last_progress_at = tokio::time::Instant::now();
             }
         }
-        Ok(changed)
+        Ok(())
     }
 
     /// Time spent waiting for the service to answer reads or permission replies
@@ -426,8 +426,7 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
         match event {
             Ok(event) => self.on_event(&event).await,
             Err(_advisory_error) => {
-                let changed = self.sync_durable(false).await?;
-                self.reconnects.observe(changed);
+                self.sync_durable(false).await?;
                 self.maybe_interrupt_blocked_close().await?;
                 self.settle_if_inactive(None).await?;
                 if self.is_done() {
@@ -462,8 +461,7 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
                 turn.last_progress_at = tokio::time::Instant::now();
             }
         } else if event.requires_durable_relist() {
-            let changed = self.sync_durable(false).await?;
-            self.reconnects.observe(changed);
+            self.sync_durable(false).await?;
             self.maybe_interrupt_blocked_close().await?;
         }
         if let Some(status) = turn_status_from_event(event) {
@@ -495,7 +493,9 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
             ObserverRead::IdleClosed => return Ok(()),
         };
         if let Some(activity) = activity {
-            let waits_for_reply = self.has_unanswered_pending_permission();
+            // Reply epochs suppress premature close interrupts. Only a new
+            // permission page can release the watchdog's pending request.
+            let waits_for_reply = self.permissions.pending.is_some();
             if self.reconnects.observe_activity(&activity, waits_for_reply) {
                 if let Some(turn) = self.active_turn.as_mut() {
                     turn.last_progress_at = tokio::time::Instant::now();
@@ -504,6 +504,7 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
             self.runner.require_live_service().await?;
             return Ok(());
         }
+        self.reconnects.clear_retry();
         let Some(turn) = self.active_turn.take() else {
             return Ok(());
         };

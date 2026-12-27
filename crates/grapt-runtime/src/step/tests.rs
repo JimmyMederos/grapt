@@ -102,6 +102,17 @@ fn testkit_waits_only_shorten_and_refuse_what_they_cannot_read() {
                 && policy.stream_silence() >= policy.no_progress_timeout())
         );
     }
+    for (silence, cap) in [("3000", 3000), ("500", 1000)] {
+        let policy = ruled().with_shorter_waits(|name| match name {
+            "GRAPT_TESTKIT_NO_PROGRESS_MS" => Some("1000".into()),
+            "GRAPT_TESTKIT_STREAM_SILENCE_MS" => Some(silence.into()),
+            _ => None,
+        });
+        assert!(
+            policy.is_ok_and(|p| p.no_progress_timeout() == Duration::from_secs(1)
+                && p.opening_timeout_for_attempt(5) == Duration::from_millis(cap))
+        );
+    }
     for name in ["GRAPT_RETRY_BASE_MS", "GRAPT_TESTKIT_ATTEMPT_MS"] {
         for value in ["", "4s", "-1"] {
             let refused = Err(PolicyError::MalformedWait { name });

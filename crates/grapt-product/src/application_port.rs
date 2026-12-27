@@ -551,8 +551,9 @@ impl ApplicationPort for ServerApplication {
     fn session_active(
         &self,
         _principal: SealedPrincipal,
+        include_provider_waiting: bool,
     ) -> ApplicationFuture<SessionActiveResponseDto, SessionActiveApplicationError> {
-        sessions::session_active(self)
+        sessions::session_active(self, include_provider_waiting)
     }
 
     fn session_create(

@@ -47,13 +47,17 @@ impl ApiClient {
     /// `request`, ready to send, for a call that sets its own allowance,
     /// headers or response bound.
     pub fn exchange(&self, request: &WireRequest) -> Exchange<'_> {
-        Exchange {
+        let mut exchange = Exchange {
             client: self,
             request: request.clone(),
             headers: Vec::new(),
             timeout: operation_allowance(request.operation()),
             limit: MAX_RESPONSE_BODY_BYTES,
+        };
+        if request.operation() == Operation::Session(SessionOperation::Active) {
+            exchange = exchange.header("x-grapt-active-capabilities", "provider-waiting");
         }
+        exchange
     }
 
     pub(super) async fn exchange_json<R: DeserializeOwned>(

@@ -591,6 +591,14 @@ fn interrupt_live_turn(address: SocketAddr, provider: &ProviderFixture) -> Inter
     wait_calls(&provider.calls, 5);
     let active = json(address, "GET", "/api/session/active", "");
     assert_eq!(active["data"][&interrupted]["providerWaiting"], true);
+    let (status, legacy) = request(address, "GET", "/api/session/active", "");
+    assert_eq!(status, 200);
+    assert!(
+        serde_json::from_slice::<serde_json::Value>(&legacy).is_ok_and(|response| {
+            let row = &response["data"][&interrupted];
+            row["executionID"].is_string() && row.get("providerWaiting").is_none()
+        })
+    );
     let execution = active["data"][&interrupted]["executionID"]
         .as_str()
         .unwrap_or_else(|| panic!("active execution identity was absent"))

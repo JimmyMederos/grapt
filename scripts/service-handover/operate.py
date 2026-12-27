@@ -121,7 +121,7 @@ def main():
                      "policy_version": "df0-policy-v1", "variants": []},
     }
     (root / "account-models.json").write_text(json.dumps({"data": [{"id": "gpt-5.6", "max_model_len": 128000}]}), encoding="utf-8")
-    service = "slot=product\ninstance=operator\nenvironment=internal-alpha\nversion=0.1.0\nserve_window_ms=2000\nprovider_mode=production\nprovider_connect_ms=10000\nprovider_response_head_ms=60000\nprovider_active_attempts=4\n"
+    service = "slot=product\ninstance=operator\nenvironment=internal-alpha\nversion=0.1.0\nserve_window_ms=2000\nprovider_mode=production\nprovider_connect_ms=10000\nprovider_response_head_ms=180000\nprovider_active_attempts=4\n"
     (root / "service.conf").write_text(service, encoding="utf-8")
     (root / "basic.credential").write_text("alpha:zephyr", encoding="utf-8")
     (root / "provider.credential").write_text("fixture-not-a-provider-secret", encoding="utf-8")

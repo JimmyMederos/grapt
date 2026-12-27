@@ -186,7 +186,7 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
                 self.closing = true;
                 emit_ack(self.output, id.as_deref(), "close", None, None)?;
                 if self.active_turn.is_some() {
-                    let _ = self.sync_durable(false).await?;
+                    self.sync_durable(false).await?;
                     self.maybe_interrupt_blocked_close().await?;
                     self.settle_if_inactive(None).await?;
                 }
@@ -459,6 +459,8 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
         Ok(ObserverRead::Ready(true))
     }
 
+    /// For close and EOF only. A reply can invalidate a concurrent listing
+    /// before it is confirmed, so defer the interrupt until the next sync.
     pub(super) fn has_unanswered_pending_permission(&self) -> bool {
         !self.in_permission_reply
             && self.permissions_synced_epoch == self.permission_reply_epoch

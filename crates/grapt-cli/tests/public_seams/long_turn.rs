@@ -430,29 +430,30 @@ async fn a_silent_command_outlasts_the_quiet_poll_bound_while_it_is_alive() -> T
     Ok(())
 }
 
-/// A live command counts as progress when an event stream ends, too: a run that
-/// waits for it outlives more of them than an unchanging turn may.
+/// Live command and provider waits also cover routine stream renewals.
 #[tokio::test]
-async fn a_live_command_outlasts_the_reconnect_bound() -> TestResult {
-    let mut scripts = Vec::new();
-    for stream in 1..=LONG_TURN_CYCLES {
-        let activity = match stream {
-            LONG_TURN_CYCLES => SETTLED,
-            _ => PARKED,
-        };
-        cycle(&mut scripts, 1, activity);
-        if stream == 1 {
-            admission(&mut scripts);
+async fn live_waits_outlast_the_reconnect_bound() -> TestResult {
+    for live in [PARKED, WAITING] {
+        let mut scripts = Vec::new();
+        for stream in 1..=LONG_TURN_CYCLES {
+            let activity = match stream {
+                LONG_TURN_CYCLES => SETTLED,
+                _ => live,
+            };
+            cycle(&mut scripts, 1, activity);
+            if stream == 1 {
+                admission(&mut scripts);
+            }
         }
+        // The final durable read after terminal truth.
+        let messages = format!("/api/session/{SESSION}/message");
+        scripts.push(Script::json("GET", messages, 200, &page(1)));
+        let (endpoint, server) = spawn_server(scripts).await?;
+        let (result, _stdout) = run(&endpoint).await;
+        let receipt = result.map_err(|error| format!("a live wait was refused: {error}"))?;
+        assert_eq!(receipt.exit, ExitClass::Success);
+        server.await??;
     }
-    // The final durable read after terminal truth.
-    let messages = format!("/api/session/{SESSION}/message");
-    scripts.push(Script::json("GET", messages, 200, &page(1)));
-    let (endpoint, server) = spawn_server(scripts).await?;
-    let (result, _stdout) = run(&endpoint).await;
-    let receipt = result.map_err(|error| format!("a live command was refused: {error}"))?;
-    assert_eq!(receipt.exit, ExitClass::Success);
-    server.await??;
     Ok(())
 }
 

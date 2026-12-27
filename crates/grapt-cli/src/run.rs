@@ -172,42 +172,61 @@ impl ProgressBound {
         }
     }
 
+    fn reset_quiet_bounds(&mut self) {
+        self.quiet_polls = 0;
+        self.progressed_since_reconnect = true;
+    }
+
+    fn clear_retry(&mut self) {
+        self.last_provider_retry = None;
+    }
+
+    /// Only new output or durable changes supersede a retry diagnosis.
     fn observe(&mut self, changed: bool) {
         if changed {
-            self.quiet_polls = 0;
-            self.progressed_since_reconnect = true;
+            self.clear_retry();
+            self.reset_quiet_bounds();
         }
     }
 
-    /// Status may be replayed on every reconnect. Retain the last provider
-    /// failure for diagnostics without moving either progress bound.
+    /// Replayed status can explain a stall but cannot extend either bound.
     fn note_retry(&mut self, event: &crate::AdvisoryEvent) {
+        use grapt_api::wire::SessionStatusInfo;
+        use serde::Deserialize;
         if event.kind() != "session.status" {
             return;
         }
         let Some(status) = event.data().get("status") else {
             return;
         };
-        if status["type"] != "retry"
-            || matches!(
-                status["action"]["reason"].as_str(),
-                Some("provider_slot" | "context_preparation" | "local_capacity")
-            )
-        {
-            return;
-        }
-        let (Some(attempt), Some(message)) =
-            (status["attempt"].as_u64(), status["message"].as_str())
+        let Ok(SessionStatusInfo::Retry {
+            message, action, ..
+        }) = SessionStatusInfo::deserialize(status)
         else {
             return;
         };
-        if attempt > 0 {
-            let detail: String = message
-                .chars()
-                .filter(|c| !c.is_control())
-                .take(512)
-                .collect();
-            self.last_provider_retry = Some(format!("attempt {attempt} ({detail})"));
+        let Some(attempt) = status["attempt"].as_u64().filter(|n| *n > 0) else {
+            return;
+        };
+        let cause = match action.as_ref().map(|a| a.reason()) {
+            Some("provider_slot" | "context_preparation" | "local_capacity") => return,
+            Some("rate_limited") => "The provider rate-limited the request.",
+            Some("credential_refreshed") => "Provider credentials were refreshed.",
+            None | Some("no_progress" | "transport" | "provider_unavailable" | "retrying") => {
+                "The provider was not answering."
+            }
+            Some(_) => "The provider request was retried.",
+        };
+        let detail: String = message
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(512)
+            .collect();
+        let detail = detail.trim();
+        if !detail.is_empty() {
+            self.last_provider_retry = Some(format!(
+                "{cause} The latest retry followed attempt {attempt} ({detail})."
+            ));
         }
     }
 
@@ -218,19 +237,18 @@ impl ProgressBound {
     ) -> bool {
         let progressing =
             !waits_for_reply && (activity.command_running || activity.provider_waiting);
-        self.observe(progressing);
+        if progressing {
+            self.reset_quiet_bounds();
+        }
         progressing
     }
 
     fn timeout(&self, permissions: &PermissionWatch, session: &SessionId) -> RunError {
         let mut pending = permission_stall::pending_permission_stall(&permissions.pending, session);
-        if let Some(retry) = &self.last_provider_retry {
-            if pending.is_empty() {
-                pending.push('.');
+        if pending.is_empty() {
+            if let Some(retry) = &self.last_provider_retry {
+                pending = format!(". {retry}");
             }
-            pending.push_str(&format!(
-                " The provider was not answering. The latest retry followed {retry}."
-            ));
         }
         RunError::TerminalTimeout {
             maximum: self.max_quiet_polls,

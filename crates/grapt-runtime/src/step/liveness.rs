@@ -2,18 +2,25 @@
 //! hold one open.
 use super::*;
 
-/// A read-only view of one source's provider I/O and retry sleeps. The
-/// source runs a single reader at a time and joins it before backoff.
+#[derive(Debug, Default)]
+struct ProviderWaitsInner {
+    active: std::sync::atomic::AtomicUsize,
+    in_cooldown: AtomicBool,
+}
+
+/// A read-only view of one source's provider I/O and retry sleeps.
 #[derive(Clone, Debug, Default)]
-pub struct ProviderWaits(Arc<AtomicBool>);
+pub struct ProviderWaits(Arc<ProviderWaitsInner>);
 
 impl ProviderWaits {
     pub fn waiting(&self) -> bool {
-        self.0.load(Ordering::Relaxed)
+        self.0.active.load(Ordering::Acquire) > 0 && !self.0.in_cooldown.load(Ordering::Acquire)
     }
 
     pub(crate) fn begin(&self) -> ProviderWait<'_> {
-        self.0.store(true, Ordering::Relaxed);
+        if self.0.active.fetch_add(1, Ordering::AcqRel) == 0 {
+            self.0.in_cooldown.store(false, Ordering::Release);
+        }
         ProviderWait(&self.0)
     }
 
@@ -33,19 +40,25 @@ impl ProviderWaits {
     pub(crate) fn observe(&self, activity: grapt_provider::ProviderActivity) {
         use grapt_provider::ProviderActivity;
         match activity {
-            ProviderActivity::WaitingForCooldown => self.0.store(false, Ordering::Relaxed),
-            ProviderActivity::CooldownFinished => self.0.store(true, Ordering::Relaxed),
+            ProviderActivity::WaitingForCooldown => {
+                self.0.in_cooldown.store(true, Ordering::Release)
+            }
+            ProviderActivity::CooldownFinished => {
+                self.0.in_cooldown.store(false, Ordering::Release)
+            }
             ProviderActivity::Heartbeat | ProviderActivity::Working => {}
         }
     }
 }
 
 /// Owned by the pending future, including when the reader task is aborted.
-pub(crate) struct ProviderWait<'a>(&'a AtomicBool);
+pub(crate) struct ProviderWait<'a>(&'a ProviderWaitsInner);
 
 impl Drop for ProviderWait<'_> {
     fn drop(&mut self) {
-        self.0.store(false, Ordering::Relaxed);
+        if self.0.active.fetch_sub(1, Ordering::AcqRel) == 1 {
+            self.0.in_cooldown.store(false, Ordering::Release);
+        }
     }
 }
 
@@ -242,5 +255,35 @@ impl<O: AttemptOwner> AttemptOwner for ProgressOwner<O> {
 
     fn observe(&mut self, observation: Observation) {
         self.inner.observe(observation)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ProviderWaits;
+    use grapt_provider::ProviderActivity;
+
+    #[test]
+    fn only_the_last_guard_ends_a_provider_wait() {
+        let waits = ProviderWaits::default();
+        let first = waits.begin();
+        let second = waits.begin();
+        drop(first);
+        assert!(waits.waiting());
+        drop(second);
+        assert!(!waits.waiting());
+    }
+
+    #[test]
+    fn cooldown_notifications_cannot_create_a_wait() {
+        let waits = ProviderWaits::default();
+        let guard = waits.begin();
+        waits.observe(ProviderActivity::WaitingForCooldown);
+        drop(guard);
+        waits.observe(ProviderActivity::CooldownFinished);
+        assert!(!waits.waiting());
+        waits.observe(ProviderActivity::WaitingForCooldown);
+        let _next = waits.begin();
+        assert!(waits.waiting());
     }
 }

@@ -132,6 +132,7 @@ pub(crate) trait ExecutionPort: Send + Sync {
         connection: &rusqlite::Connection,
         session: &SessionId,
         execution: &ExecutionId,
+        include_provider_waiting: bool,
     ) -> Value;
     fn transient_generate(
         &self,
