@@ -70,6 +70,7 @@ pub struct ProviderAttemptSource<P: AttemptPlan> {
     opener: Arc<AttemptOpener>,
     fallbacks: Option<fallback::Routing>,
     error_observer: Option<Arc<dyn ProviderErrorObserver>>,
+    waits: crate::step::ProviderWaits,
     capacity_observer: Option<Arc<dyn Fn(Option<usize>) + Send + Sync>>,
     capacity_error: Option<AttemptAdmissionRefusal>,
     capacity_progress: tokio::sync::watch::Sender<()>,
@@ -108,6 +109,7 @@ impl<P: AttemptPlan> ProviderAttemptSource<P> {
             opener,
             fallbacks: None,
             error_observer: None,
+            waits: Default::default(),
             capacity_observer: None,
             capacity_error: None,
             child_capacity: None,
@@ -156,6 +158,12 @@ impl<P: AttemptPlan> ProviderAttemptSource<P> {
         self
     }
 
+    /// Bind a live observation to this execution's physical attempts only.
+    pub fn with_provider_waits(mut self, waits: crate::step::ProviderWaits) -> Self {
+        self.waits = waits;
+        self
+    }
+
     /// Observe actual capacity waits, including their cancellation, without
     /// changing admission policy or minting an attempt.
     pub fn with_capacity_observer(
@@ -180,6 +188,7 @@ impl<P: AttemptPlan> ProviderAttemptSource<P> {
         ProviderCompactionCall {
             opener: self.opener.clone(),
             error_observer: self.error_observer.clone(),
+            waits: self.waits.clone(),
             capacity_observer: self.capacity_observer.clone(),
             child_capacity: self.child_capacity,
             gateway: self.gateway.clone(),
@@ -304,12 +313,12 @@ impl<P: AttemptPlan> ProviderAttemptSource<P> {
             binding.preceding_ordinal = Some(ordinal);
         }
 
-        let observer = self.error_observer.clone();
+        let (observer, waits) = (self.error_observer.clone(), self.waits.clone());
         let send_outcome = self.send_outcome(&reader);
         let observed_attempt = attempt.clone();
         let unbilled = self.unbilled_mark(&attempt, writer);
         let unopened = UnopenedAttempt::new(attempt.clone(), move || {
-            let mut reader = ProviderStreamReader::new(reader);
+            let mut reader = ProviderStreamReader::new(reader, waits);
             reader.fallback_status = fallback_status;
             reader.send_outcome = send_outcome;
             reader.spend = spend;
@@ -558,6 +567,10 @@ impl<P: AttemptPlan> AttemptSource for ProviderAttemptSource<P> {
         Some(trace)
     }
 
+    fn provider_waits(&self) -> Option<&crate::step::ProviderWaits> {
+        Some(&self.waits)
+    }
+
     fn retrying(&mut self, notice: Option<crate::step::RetryNotice>) {
         self.planner.retrying(notice);
     }
@@ -722,6 +735,7 @@ impl<P: AttemptPlan> AttemptSource for ProviderAttemptSource<P> {
 )]
 pub struct ProviderStreamReader {
     inner: AttemptReader,
+    waits: crate::step::ProviderWaits,
     activity: Option<grapt_provider::ProviderActivityObserver>,
     error_observer: Option<(Arc<dyn ProviderErrorObserver>, PhysicalAttemptId)>,
     opening_decided: bool,
@@ -734,9 +748,10 @@ pub struct ProviderStreamReader {
 }
 
 impl ProviderStreamReader {
-    fn new(inner: AttemptReader) -> Self {
+    fn new(inner: AttemptReader, waits: crate::step::ProviderWaits) -> Self {
         Self {
             inner,
+            waits,
             activity: None,
             error_observer: None,
             opening_decided: false,
@@ -751,7 +766,7 @@ impl ProviderStreamReader {
 
 impl ProviderReader for ProviderStreamReader {
     fn observe_activity(&mut self, observer: grapt_provider::ProviderActivityObserver) {
-        self.activity = Some(observer);
+        self.activity = Some(self.waits.tracking_cooldown(observer));
     }
 
     async fn next(&mut self) -> Option<AttemptFragment> {
@@ -759,10 +774,12 @@ impl ProviderReader for ProviderStreamReader {
             if let Some(spend) = &mut self.spend {
                 spend.started();
             }
-            let fragment = self
-                .inner
-                .next_fragment_observing(self.activity.as_ref())
-                .await;
+            let fragment = {
+                let _wait = self.waits.begin();
+                self.inner
+                    .next_fragment_observing(self.activity.as_ref())
+                    .await
+            };
             let refusal = crate::spend_budget::CallRefusal {
                 unsent: self.inner.take_credential_refusal(),
                 status: self.inner.take_http_refusal(),

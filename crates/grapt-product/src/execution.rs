@@ -94,6 +94,9 @@ mod state {
         ) -> Value {
             let mut fields =
                 session_status::state_fields(&self.active, connection, session, Some(execution));
+            if self.active.provider_waiting(session, execution) {
+                fields.insert("providerWaiting".into(), Value::Bool(true));
+            }
             fields.insert("type".into(), serde_json::json!("running"));
             fields.insert("executionID".into(), serde_json::json!(execution.as_str()));
             Value::Object(fields)

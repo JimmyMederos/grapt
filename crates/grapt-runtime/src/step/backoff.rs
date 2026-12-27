@@ -53,6 +53,12 @@ pub(super) async fn wait<S: AttemptSource>(
     notice: RetryNotice,
 ) -> Result<(), StepFailure> {
     source.retrying(Some(notice));
+    // Context preparation and local capacity also use this timer, but
+    // neither is a provider retry.
+    let waiting = source
+        .provider_waits()
+        .filter(|_| notice.preparation_stage.is_none() && notice.capacity_wait.is_none())
+        .map(ProviderWaits::begin);
     // Pin once: losing the cancellation sender must not restart the delay.
     let mut backoff = std::pin::pin!(tokio::time::sleep(notice.after));
     let interrupted = loop {
@@ -67,6 +73,7 @@ pub(super) async fn wait<S: AttemptSource>(
             _ = &mut backoff => break *cancel.borrow(),
         }
     };
+    drop(waiting);
     source.retrying(None);
     match interrupted {
         Some(by) => Err(StepFailure::new(

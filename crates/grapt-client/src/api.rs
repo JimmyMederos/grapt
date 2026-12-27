@@ -167,6 +167,8 @@ pub struct SessionActivity {
     pub parked: bool,
     /// A shell command it started is alive, in the foreground or not.
     pub command_running: bool,
+    /// Provider I/O or retry backoff under the server's timeout policy.
+    pub provider_waiting: bool,
 }
 
 #[derive(Clone)]
@@ -409,6 +411,7 @@ impl ApiClient {
         Ok(row.map(|row| SessionActivity {
             parked: row.execution_id().is_null(),
             command_running: row.command_running().as_present() == Some(&true),
+            provider_waiting: row.provider_waiting().as_present() == Some(&true),
         }))
     }
 

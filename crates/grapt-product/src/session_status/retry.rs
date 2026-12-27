@@ -38,6 +38,10 @@ impl SessionStatusEmitter {
                 "context_preparation",
                 "Context preparation stalled; retrying automatically.",
             ),
+            (None, Some(ProviderFailureClass::NoProgressTimeout)) => (
+                "transport",
+                "The provider did not respond in time. Retrying automatically.",
+            ),
             (None, Some(ProviderFailureClass::RateLimit)) => {
                 ("rate_limited", "Provider busy, retrying.")
             }

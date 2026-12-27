@@ -334,6 +334,9 @@ fn rejected_tool_permission_gives_the_model_specific_retry_guidance() {
     let permission = wait_tool_ask("call_rejected_read", || {
         json(address, "GET", &list_path, "")
     });
+    let active = json(address, "GET", "/api/session/active", "");
+    let row = &active["data"][&session_id];
+    assert!(row["executionID"].is_string() && row.get("providerWaiting").is_none());
     let permission_id = permission["id"]
         .as_str()
         .unwrap_or_else(|| panic!("tool permission carried no id"));

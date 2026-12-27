@@ -25,6 +25,7 @@ pub(crate) struct LiveActiveExecutions {
 struct ActiveEntry {
     execution: ExecutionId,
     retry: Option<grapt_api::wire::SessionStatusInfo>,
+    provider_waits: grapt_runtime::step::ProviderWaits,
     compacting: bool,
     state_available: bool,
     human_input: Option<Arc<Waits>>,
@@ -165,6 +166,7 @@ impl LiveActiveExecutions {
             ActiveEntry {
                 execution: execution.clone(),
                 retry: None,
+                provider_waits: Default::default(),
                 compacting: false,
                 state_available: true,
                 human_input: None,
@@ -179,6 +181,33 @@ impl LiveActiveExecutions {
             session,
             execution,
             released: false,
+        })
+    }
+
+    /// A successor owns a separate signal, even if the old reader is
+    /// still being dropped. A stale source gets a detached observation.
+    pub(crate) fn provider_waits(
+        &self,
+        session: &SessionId,
+        execution: &ExecutionId,
+    ) -> grapt_runtime::step::ProviderWaits {
+        self.lock()
+            .get(session)
+            .filter(|entry| &entry.execution == execution)
+            .map(|entry| entry.provider_waits.clone())
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn provider_waiting(&self, session: &SessionId, execution: &ExecutionId) -> bool {
+        self.lock().get(session).is_some_and(|entry| {
+            &entry.execution == execution
+                && entry.provider_waits.waiting()
+                && !*entry.cancel.borrow()
+                && entry
+                    .human_input
+                    .as_ref()
+                    .and_then(|waits| waits.pending())
+                    .is_none()
         })
     }
 

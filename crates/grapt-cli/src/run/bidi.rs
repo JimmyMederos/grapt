@@ -9,7 +9,6 @@ use tokio::sync::mpsc;
 
 use super::jsonl::JsonlMessages;
 use super::observe::{page_digest, PageDigest};
-use super::permission_stall::pending_permission_stall;
 use super::{
     PermissionWatch, ProgressBound, RunError, RunRows, Runner, MAX_TERMINAL_POLLS,
     TERMINAL_POLL_INTERVAL,
@@ -280,13 +279,7 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
                                 >= TERMINAL_POLL_INTERVAL
                                     .saturating_mul(MAX_TERMINAL_POLLS)
                             {
-                                return Err(RunError::TerminalTimeout {
-                                    maximum: MAX_TERMINAL_POLLS,
-                                    pending: pending_permission_stall(
-                                        &self.permissions.pending,
-                                        self.session,
-                                    ),
-                                });
+                                return Err(self.reconnects.timeout(&self.permissions, self.session));
                             }
                         }
                     } else {
@@ -462,6 +455,7 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
         {
             return Ok(());
         }
+        self.reconnects.note_retry(event);
         if event.is_live_progress() {
             self.reconnects.observe(true);
             if let Some(turn) = self.active_turn.as_mut() {
@@ -501,12 +495,11 @@ impl<O: Write, E: Write> BidiSession<'_, O, E> {
             ObserverRead::IdleClosed => return Ok(()),
         };
         if let Some(activity) = activity {
-            // As in a one-shot run, a live command is no progress on a reply.
-            if activity.command_running && !self.has_unanswered_pending_permission() {
+            let waits_for_reply = self.has_unanswered_pending_permission();
+            if self.reconnects.observe_activity(&activity, waits_for_reply) {
                 if let Some(turn) = self.active_turn.as_mut() {
                     turn.last_progress_at = tokio::time::Instant::now();
                 }
-                self.reconnects.observe(true);
             }
             self.runner.require_live_service().await?;
             return Ok(());

@@ -6,7 +6,6 @@ use grapt_api::wire::SessionMessageInfoDto;
 use grapt_api::SessionMessagesResponseDto;
 use grapt_types::SessionId;
 
-use super::permission_stall;
 use super::{
     auto_refusal, auto_reply_for, progress, refused_request, PermissionWatch, RunError,
     RunRendering, RunRows, RunWatch, Runner, MAX_ADMISSION_PAGES, TERMINAL_POLL_INTERVAL,
@@ -67,6 +66,7 @@ impl Runner {
                                 let page = CursorPage::try_new(vec![record], None, self.client.limits())?;
                                 watch.convergence.admit_advisory(page)?;
                             }
+                            watch.waiting.note_retry(&event);
                             if event.is_live_progress() {
                                 watch.waiting.observe(true);
                             } else if event.requires_durable_relist() {
@@ -88,7 +88,7 @@ impl Runner {
                             }
                             return Ok(());
                         };
-                        observe_command(&activity, watch);
+                        watch.waiting.observe_activity(&activity, watch.permissions.pending.is_some());
                         watch.waiting.reconnect()?;
                         *events = self.client.events_with_auto_reply(
                             (self.auto != crate::AutoReply::Off).then_some(session),
@@ -103,12 +103,9 @@ impl Runner {
                         return Ok(());
                     };
                     self.require_live_service().await?;
-                    observe_command(&activity, watch);
-                    if watch.waiting.quiet_poll_exhausted() {
-                        return Err(RunError::TerminalTimeout {
-                            maximum: watch.waiting.max_quiet_polls,
-                            pending: permission_stall::pending_permission_stall(&watch.permissions.pending, session),
-                        });
+                    if !watch.waiting.observe_activity(&activity, watch.permissions.pending.is_some())
+                        && watch.waiting.quiet_poll_exhausted() {
+                        return Err(watch.waiting.timeout(&watch.permissions, session));
                     }
                     poll.as_mut().reset(tokio::time::Instant::now() + TERMINAL_POLL_INTERVAL);
                 }
@@ -340,16 +337,6 @@ impl Runner {
         }
         Ok(first)
     }
-}
-
-/// A command that is alive may be silent for hours; a server that is up
-/// without one is not progressing. Nor is a run waiting for a permission,
-/// whatever else it left running.
-fn observe_command(activity: &grapt_client::api::SessionActivity, watch: &mut RunWatch) {
-    let waits_for_reply = watch.permissions.pending.is_some();
-    watch
-        .waiting
-        .observe(activity.command_running && !waits_for_reply);
 }
 
 pub(super) struct AutoReplyPlan {

@@ -590,6 +590,7 @@ fn interrupt_live_turn(address: SocketAddr, provider: &ProviderFixture) -> Inter
     });
     wait_calls(&provider.calls, 5);
     let active = json(address, "GET", "/api/session/active", "");
+    assert_eq!(active["data"][&interrupted]["providerWaiting"], true);
     let execution = active["data"][&interrupted]["executionID"]
         .as_str()
         .unwrap_or_else(|| panic!("active execution identity was absent"))

@@ -2,6 +2,53 @@
 //! hold one open.
 use super::*;
 
+/// A read-only view of one source's provider I/O and retry sleeps. The
+/// source runs a single reader at a time and joins it before backoff.
+#[derive(Clone, Debug, Default)]
+pub struct ProviderWaits(Arc<AtomicBool>);
+
+impl ProviderWaits {
+    pub fn waiting(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn begin(&self) -> ProviderWait<'_> {
+        self.0.store(true, Ordering::Relaxed);
+        ProviderWait(&self.0)
+    }
+
+    pub(crate) fn tracking_cooldown(
+        &self,
+        observer: grapt_provider::ProviderActivityObserver,
+    ) -> grapt_provider::ProviderActivityObserver {
+        let waits = self.clone();
+        Arc::new(move |activity| {
+            waits.observe(activity);
+            observer(activity);
+        })
+    }
+
+    /// A shared cooldown can be extended by other sessions. The driver's
+    /// deadlines are suspended then, so the caller must keep its own bound.
+    pub(crate) fn observe(&self, activity: grapt_provider::ProviderActivity) {
+        use grapt_provider::ProviderActivity;
+        match activity {
+            ProviderActivity::WaitingForCooldown => self.0.store(false, Ordering::Relaxed),
+            ProviderActivity::CooldownFinished => self.0.store(true, Ordering::Relaxed),
+            ProviderActivity::Heartbeat | ProviderActivity::Working => {}
+        }
+    }
+}
+
+/// Owned by the pending future, including when the reader task is aborted.
+pub(crate) struct ProviderWait<'a>(&'a AtomicBool);
+
+impl Drop for ProviderWait<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Relaxed);
+    }
+}
+
 /// Cooldown consumes no provider idle budget. Every activity but the wait for
 /// one establishes a new deadline without generating durable output. The end of
 /// a cooldown, and a model at work without a fragment to show it, also restart

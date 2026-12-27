@@ -157,6 +157,28 @@ async fn a_silent_stream_times_out_after_exactly_one_window() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_slow_opening_fits_the_second_window() {
+    let mut source = ScriptSource::new(vec![vec![stop()]]);
+    source.opening = Some(Duration::from_secs(45));
+    let (_interrupt, cancel) = step_interrupt();
+    let started = tokio::time::Instant::now();
+    let (_, report) = StepDriver::run(
+        step(),
+        policy(2).with_stream_silence(Duration::from_secs(90)),
+        &mut source,
+        &mut FakeHistory::new(),
+        Arc::new(InstantTools),
+        RecordingOwner::new(),
+        cancel,
+    )
+    .await;
+    assert!(matches!(report.result, StepResult::Ended { .. }));
+    assert_eq!(report.receipts.len(), 2);
+    // 30s timeout, 2s plus jitter, then a 45s opening.
+    assert!((77..78).contains(&started.elapsed().as_secs()));
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_mid_step_stall_times_out_one_window_after_the_last_commit() {
     // Progress happens, then silence. The deadline resets on that progress, so
     // the total stays inside two windows rather than accumulating a stale one.

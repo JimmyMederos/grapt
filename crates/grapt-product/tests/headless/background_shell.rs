@@ -91,6 +91,7 @@ impl Journey {
             let active = json(self.address, "GET", "/api/session/active", "");
             for (session, row) in active["data"].as_object().into_iter().flatten() {
                 if row["executionID"].is_null() && row["commandRunning"] == true {
+                    assert!(row.get("providerWaiting").is_none());
                     return session.clone();
                 }
             }

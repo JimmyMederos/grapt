@@ -73,6 +73,8 @@ pub(super) enum Script {
     /// Exact HTTP body chunks for transport-boundary witnesses.
     RawChunks(Vec<Vec<u8>>),
     TimedChunks(Vec<(Duration, Vec<u8>)>),
+    /// Read until the caller abandons the request without a response head.
+    NoHead,
     /// The first text, then the second every half second until the peer hangs up.
     Forever(&'static str, &'static str),
     /// A 200 with extra response headers, as a route that hands back routing
@@ -407,6 +409,10 @@ impl ProviderRequestLoop {
     fn respond(&self, mut stream: TcpStream, script: Option<Script>) {
         match script {
             Some(Script::ForRequest(_)) => panic!("provider selectors cannot nest"),
+            Some(Script::NoHead) => {
+                assert!(stream.set_read_timeout(Some(Duration::from_secs(15))).is_ok());
+                let _ = std::io::Read::read(&mut stream, &mut [0]);
+            }
             Some(Script::Success) => respond(&mut stream, 200, SUCCESS),
             Some(Script::SuccessText(text)) => {
                 respond_success_text(&mut stream, text)

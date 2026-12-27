@@ -373,6 +373,23 @@ fn all_49_optional_nullable_sites_encode_absent_null_and_value_independently() {
 }
 
 #[test]
+fn provider_waiting_is_optional_and_non_nullable() -> Result<(), serde_json::Error> {
+    use grapt_api::wire::SessionActiveDto;
+    let mut row = serde_json::json!({"type":"running"});
+    for value in [None, Some(true), Some(false)] {
+        if let Some(waiting) = value {
+            row["providerWaiting"] = waiting.into();
+        }
+        let dto: SessionActiveDto = serde_json::from_value(row.clone())?;
+        assert_eq!(dto.provider_waiting().as_present(), value.as_ref());
+        assert_eq!(serde_json::to_value(dto)?, row);
+    }
+    row["providerWaiting"] = Value::Null;
+    assert!(serde_json::from_value::<SessionActiveDto>(row).is_err());
+    Ok(())
+}
+
+#[test]
 fn request_presence_round_trips_absent_null_and_value_without_defaults() {
     let limits = production_limits();
     let absent: SessionCreateRequestDto = must(decode_request(b"{}", limits), "decode absence");

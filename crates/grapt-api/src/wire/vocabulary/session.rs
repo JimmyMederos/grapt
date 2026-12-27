@@ -152,6 +152,8 @@ closed_object! {
         // Whether a shell command of the Session is alive. Without an execution
         // the Session is parked on it and is woken when it ends.
         optional command_running: bool => "commandRunning",
+        // The execution is awaiting provider I/O or a bounded retry delay.
+        optional provider_waiting: bool => "providerWaiting",
     }
 }
 
