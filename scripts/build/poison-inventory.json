@@ -4702,23 +4702,6 @@
    "note": ""
   },
   {
-   "file": "crates/grapt-tools/src/diagnostics/destination.rs",
-   "line": 57,
-   "function": "write_whole",
-   "guard": "self.0",
-   "kind": "std-lock",
-   "state_bearing": true,
-   "needs_review": true,
-   "poison_recovery": "certain",
-   "suggested_exempt": null,
-   "test": false,
-   "guard_type": null,
-   "scope": "single-scope",
-   "action": "needs-review",
-   "reason": "Single-scope state (a session, connection or request); if confirmed as a plain value, recover by re-establishing that scope rather than swallowing a poisoned guard.",
-   "note": ""
-  },
-  {
    "file": "crates/grapt-tui-driver/src/tests.rs",
    "line": 104,
    "function": "new",
@@ -4925,8 +4908,25 @@
    "note": ""
   },
   {
+   "file": "crates/grapt-types/src/diagnostics/destination.rs",
+   "line": 57,
+   "function": "write_whole",
+   "guard": "self.0",
+   "kind": "std-lock",
+   "state_bearing": true,
+   "needs_review": true,
+   "poison_recovery": "certain",
+   "suggested_exempt": null,
+   "test": false,
+   "guard_type": null,
+   "scope": "single-scope",
+   "action": "needs-review",
+   "reason": "Single-scope state (a session, connection or request); if confirmed as a plain value, recover by re-establishing that scope rather than swallowing a poisoned guard.",
+   "note": ""
+  },
+  {
    "file": "crates/grapt-types/src/lib.rs",
-   "line": 211,
+   "line": 235,
    "function": "secret_redacts_in_debug_and_exposes_only_explicitly",
    "guard": null,
    "kind": "unresolved",

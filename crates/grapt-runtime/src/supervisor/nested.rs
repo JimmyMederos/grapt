@@ -276,7 +276,7 @@ impl NestedState {
             let detail = match owner.capture_diagnostic_detail(message) {
                 Ok(detail) => Some(detail),
                 Err(error) => {
-                    grapt_tools::diagnostics::report(format!(
+                    grapt_types::diagnostics::report(format!(
                         "nested failure diagnostic detail capture degraded for call {}: {}",
                         call.as_str(),
                         error.reason

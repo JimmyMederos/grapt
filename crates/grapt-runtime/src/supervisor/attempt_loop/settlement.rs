@@ -316,7 +316,7 @@ fn unsettled_tool_outcome<O: AttemptOwner>(
     let capture_cause = |owner: &mut O, text: &str| match owner.capture_diagnostic_detail(text) {
         Ok(detail) => Some(detail),
         Err(error) => {
-            grapt_tools::diagnostics::report(format!(
+            grapt_types::diagnostics::report(format!(
                 "tool failure diagnostic detail capture degraded: {}",
                 error.reason
             ));

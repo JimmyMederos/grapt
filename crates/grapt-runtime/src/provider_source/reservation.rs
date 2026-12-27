@@ -49,7 +49,7 @@ impl UnbilledMark {
         match marked {
             Ok(committed) => committed.notices.discard(),
             Err(error) => {
-                grapt_tools::diagnostics::report(format!(
+                grapt_types::diagnostics::report(format!(
                     "a refused provider attempt could not be recorded as unbilled: {error}"
                 ));
             }

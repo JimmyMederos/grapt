@@ -656,7 +656,7 @@ impl Supervision {
         let limit = budget.processes.saturating_mul(4).max(16);
         let report = journal::reclaim(&journal, &LiveCensus, &mut Kernel, own(), limit, reap)?;
         if report.busy || !report.unverified.is_empty() {
-            grapt_tools::diagnostics::report(format!(
+            grapt_types::diagnostics::report(format!(
                 "grapt-plugin: plugin recovery left launches unreclaimed (busy: {}): {}",
                 report.busy,
                 report.unverified.join("; ")
@@ -738,7 +738,7 @@ impl Drop for Supervision {
         if let Ok(watched) = watched {
             for watched in watched {
                 if let Err(error) = watched.control.terminate() {
-                    grapt_tools::diagnostics::report(error.to_string());
+                    grapt_types::diagnostics::report(error.to_string());
                 }
             }
         }
@@ -774,7 +774,7 @@ fn run(registry: &Registry, aggregate: &Aggregate, stranded: &Stranded<Child>) {
             match action {
                 Action::Stop(control) => {
                     if let Err(error) = control.terminate() {
-                        grapt_tools::diagnostics::report(error.to_string());
+                        grapt_types::diagnostics::report(error.to_string());
                     }
                 }
                 Action::Terminate(control, Verdict::Resource(reason)) => {

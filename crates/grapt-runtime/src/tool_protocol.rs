@@ -229,7 +229,7 @@ impl ToolExecutionTerminal {
     /// Keep the storage cause observable even when the failing store cannot
     /// hold a detail artifact for the terminal outcome.
     pub fn capture_failed(error: CaptureError) -> Self {
-        grapt_tools::diagnostics::report(format!("tool artifact capture failed: {error}"));
+        grapt_types::diagnostics::report(format!("tool artifact capture failed: {error}"));
         Self::failed(ToolFailureReason::CaptureFailed, None)
     }
 
@@ -370,7 +370,7 @@ where
                             captured.disposition(),
                         );
                         if artifact.is_none() {
-                            grapt_tools::diagnostics::report(
+                            grapt_types::diagnostics::report(
                                 "governed tool refusal diagnostic artifact disposition mismatch"
                                     .to_owned(),
                             );
@@ -378,14 +378,14 @@ where
                         artifact
                     }
                     Err(error) => {
-                        grapt_tools::diagnostics::report(format!(
+                        grapt_types::diagnostics::report(format!(
                             "governed tool refusal diagnostic artifact capture failed: {error}"
                         ));
                         None
                     }
                 },
                 None => {
-                    grapt_tools::diagnostics::report(
+                    grapt_types::diagnostics::report(
                         "governed tool refusal diagnostic capture bound invalid".to_owned(),
                     );
                     None

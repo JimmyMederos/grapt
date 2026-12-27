@@ -1,4 +1,4 @@
-//! Bounded adapters shared by the runtime and product.
+//! Bounded adapters for document, local, web and code execution tools.
 //!
 //! Enable the `codemode`, `local`, `lsp`, `toolchain` or `web` feature to use the corresponding adapter.
 
@@ -9,7 +9,36 @@ pub const CODEMODE_IN_FLIGHT: usize = 8;
 
 #[cfg(feature = "codemode")]
 pub mod codemode;
-pub mod diagnostics;
+#[cfg(feature = "lsp")]
+/// Document snapshots and language-server diagnostics.
+pub mod diagnostics {
+    pub mod protocol;
+
+    /// Process-local document observation version, not a durable edit or checkpoint identity.
+    #[derive(Clone, Debug)]
+    pub struct Version(pub i32);
+
+    /// Verified workspace document snapshot sent to a language server.
+    #[derive(Clone)]
+    pub struct Document {
+        pub path: std::path::PathBuf,
+        pub uri: url::Url,
+        pub text: String,
+        pub language: String,
+        pub version: Version,
+    }
+
+    impl std::fmt::Debug for Document {
+        fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter
+                .debug_struct("Document")
+                .field("path", &self.path)
+                .field("language", &self.language)
+                .field("version", &self.version)
+                .finish_non_exhaustive()
+        }
+    }
+}
 #[cfg(feature = "local")]
 pub mod local;
 #[cfg(feature = "lsp")]

@@ -258,7 +258,7 @@ impl<S: AttemptSource, H: HistorySource, T: ToolRunner> Driver<'_, S, H, T> {
             FallbackPolicy::Outage
         };
         let trace = self.source.provider_fallback(policy)?;
-        grapt_tools::diagnostics::report(format!("provider-fallback {trace}"));
+        grapt_types::diagnostics::report(format!("provider-fallback {trace}"));
         Some(AttemptDecision::Fallback(trace))
     }
 
@@ -311,7 +311,7 @@ impl<S: AttemptSource, H: HistorySource, T: ToolRunner> Driver<'_, S, H, T> {
                 // No attempt was minted. Charge the Step-wide preparation bound.
                 self.ordinal -= 1;
                 self.preparation_timeouts += 1;
-                grapt_tools::diagnostics::report(format!(
+                grapt_types::diagnostics::report(format!(
                     "context preparation timeout stage={} step={:?} retry={}",
                     stage.as_str(),
                     self.step,
