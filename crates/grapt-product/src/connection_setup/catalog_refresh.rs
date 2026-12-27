@@ -59,17 +59,31 @@ fn fetches_public_catalog() -> bool {
     !cfg!(debug_assertions) && !cfg!(test) && std::env::var_os(DISABLE_VARIABLE).is_none()
 }
 
-/// Retain only the difference while waiting for the connection permit.
-/// The connected set itself can change while the fetch is in flight.
+/// Connections may change in flight. Keep the previous raw cache until we
+/// can check the global listing bound against the current store snapshot.
 enum Change {
     Confirmed,
     First,
-    Providers(std::collections::BTreeSet<String>),
+    Providers {
+        changed: std::collections::BTreeSet<String>,
+        previous: Cached,
+    },
 }
 
 impl Change {
+    fn between(previous: Option<Cached>, fetched: &Cached) -> Self {
+        match previous {
+            None => Self::First,
+            Some(old) if old.describes_same(fetched) => Self::Confirmed,
+            Some(previous) => Self::Providers {
+                changed: previous.changed_providers(fetched),
+                previous,
+            },
+        }
+    }
+
     fn affects_listings(
-        self,
+        &self,
         root: &Path,
         records: &Connections,
         catalog: &Cached,
@@ -81,13 +95,32 @@ impl Change {
             .filter(|connection| {
                 connection.family != grapt_connections::store::Family::ChatgptCodex
             })
-            .map(|connection| connection.catalog_provider.as_str());
+            .map(|connection| connection.catalog_provider.as_str())
+            .peekable();
+        if providers.peek().is_none() {
+            return Ok(false);
+        }
         match self {
             Self::Confirmed => Ok(false),
-            Self::Providers(changed) => Ok(providers.any(|id| changed.contains(id))),
+            // A profile model may already exist but lack prices. The live
+            // generation must acquire the first cache for those lookups.
             Self::First => {
-                grapt_platform::ModelInventory::cache_adds_models(root, catalog, providers)
-                    .map_err(|error| RepublishError::Prepare(std::io::Error::other(error)))
+                Ok(providers.any(|id| catalog.models(id).is_some_and(|models| !models.is_empty())))
+            }
+            Self::Providers { changed, previous } => {
+                if providers.any(|id| changed.contains(id)) {
+                    return Ok(true);
+                }
+                grapt_platform::ModelInventory::refresh_bound_changed(
+                    root,
+                    previous,
+                    catalog,
+                    records
+                        .connections
+                        .iter()
+                        .map(|connection| connection.catalog_provider.as_str()),
+                )
+                .map_err(|error| RepublishError::Prepare(std::io::Error::other(error)))
             }
         }
     }
@@ -151,11 +184,7 @@ impl ConnectionSetup {
                 ),
                 Answer::Body { bytes, etag } => {
                     let fetched = Cached::fetched(&bytes, etag.as_deref(), now)?;
-                    let change = match cached {
-                        None => Change::First,
-                        Some(old) if old.describes_same(&fetched) => Change::Confirmed,
-                        Some(old) => Change::Providers(old.changed_providers(&fetched)),
-                    };
+                    let change = Change::between(cached, &fetched);
                     (fetched, change)
                 }
             })

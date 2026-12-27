@@ -99,13 +99,58 @@ async fn an_unchanged_answer_without_a_cache_is_refused() -> TestResult {
     Ok(())
 }
 
+/// Two slots remain after the profile and supplement. The API key's
+/// existing model needs the cache for its price.
+fn near_limit_profile(root: &Path) -> TestResult {
+    let mut profile = serde_json::json!({
+        "openai":{"id":"openai","models":{"gpt-4o-mini":{
+            "id":"gpt-4o-mini","limit":{"context":128000,"output":16384},
+            "tool_call":true,"modalities":{"input":["text"],"output":["text"]}
+        }}},
+        "p":{"id":"p","models":{}}
+    });
+    let extra = grapt_connections::catalog::supplement_absent_from(&profile, |_, _| false)?;
+    let models = profile["p"]["models"].as_object_mut().ok_or("models")?;
+    for n in 1..16_384 - extra - 2 {
+        models.insert(n.to_string(), serde_json::Value::Null);
+    }
+    std::fs::write(
+        root.join("model-catalog.json"),
+        serde_json::to_vec(&profile)?,
+    )?;
+    Ok(())
+}
+
+fn check_shared_catalog(root: &Path, first: &str, unrelated: &str, connected: &str) -> TestResult {
+    let mut records = Store::read_snapshot(root)?.ok_or("connections")?;
+    let key = records.connections.pop().ok_or("API key")?;
+    let mut codex = key.clone();
+    codex.id = grapt_types::ProviderId::new("chatgpt").ok_or("id")?;
+    codex.family = grapt_connections::store::Family::ChatgptCodex;
+    records.connections.push(codex);
+    let first = Cached::fetched(first.as_bytes(), None, 0)?;
+    let unrelated = Cached::fetched(unrelated.as_bytes(), None, 0)?;
+    let connected = Cached::fetched(connected.as_bytes(), None, 0)?;
+    assert!(!Change::First.affects_listings(root, &records, &first)?);
+    assert!(!Change::between(Some(first), &unrelated).affects_listings(root, &records, &unrelated)?);
+    let change = Change::between(Some(unrelated), &connected);
+    assert!(!change.affects_listings(root, &records, &connected)?);
+    records.connections.push(key);
+    assert!(change.affects_listings(root, &records, &connected)?);
+    assert!(Change::First.affects_listings(root, &records, &connected)?);
+    let absent = Cached::fetched(CATALOG.as_bytes(), None, 0)?;
+    assert!(!Change::First.affects_listings(root, &records, &absent)?);
+    Ok(())
+}
+
 #[tokio::test]
-async fn only_a_change_for_the_connected_catalog_republishes() -> TestResult {
+async fn prices_and_global_admission_changes_republish_the_live_catalog() -> TestResult {
     use crate::connection_setup::install::{KeyInstallRequest, KeySource};
     grapt_login::profile_security::isolate_test_keystore()?;
     let directory = tempfile::tempdir()?;
     let root = directory.path().join("profile");
     crate::connection_setup::first_use::initialize_empty_profile(&root)?;
+    near_limit_profile(&root)?;
     let (owner, _driver) =
         ConnectionSetup::pending(&root, crate::application::event_hub()?, limits()?, false);
     let port = serve(vec![ok(r#"{"data":[{"id":"gpt-4o-mini"}]}"#)]).await?;
@@ -122,26 +167,46 @@ async fn only_a_change_for_the_connected_catalog_republishes() -> TestResult {
         connection: grapt_types::ProviderId::new("work").ok_or("connection")?,
     })?;
     let app = owner.application().ok_or("application")?;
-    let original = app.catalog_snapshot();
-    let initial = r#"{"openai":{"id":"openai","models":{"gpt-4o-mini":{"id":"gpt-4o-mini"}}}}"#;
-    let unrelated = r#"{"openai":{"id":"openai","models":{"gpt-4o-mini":{"id":"gpt-4o-mini"}}},"p":{"id":"p","models":{"m":{"id":"m"}}}}"#;
-    let connected = unrelated.replace("gpt-4o-mini", "new-model");
-    let catalog = source(vec![ok(initial), ok(unrelated), ok(&connected)]).await?;
-    for (body, republished) in [
-        (initial, false),
-        (unrelated, false),
-        (connected.as_str(), true),
-    ] {
+    assert!(app.catalog_snapshot().cached_catalog.is_none());
+    let mut body = serde_json::json!({"openai":{"id":"openai","models":{
+        "gpt-4o-mini":{"id":"gpt-4o-mini","cost":{"input":1,"output":2}}
+    }}});
+    let first = body.to_string();
+    body["p"] = serde_json::json!({"id":"p","models":{"m":{"id":"m"}}});
+    let unrelated = body.to_string();
+    body["openai"]["models"]["new"] = serde_json::json!({"id":"new"});
+    let connected = body.to_string();
+    body["p"]["models"]["extra"] = serde_json::json!({"id":"extra"});
+    let over = body.to_string();
+    check_shared_catalog(&root, &first, &unrelated, &connected)?;
+    // Only p changes in the last two fetches. Its extra model takes the
+    // catalog over the global limit, then its removal restores admission.
+    let steps = [
+        (&first, true, false),
+        (&unrelated, false, false),
+        (&connected, true, true),
+        (&over, true, false),
+        (&connected, true, true),
+    ];
+    let catalog = source(steps.iter().map(|(body, _, _)| ok(body)).collect()).await?;
+    for (body, republished, admitted) in steps {
+        let original = app.catalog_snapshot();
         assert_eq!(
             owner.refresh_catalog(&catalog).await?,
             Refreshed::Replaced { republished }
         );
-        assert_eq!(
-            Arc::ptr_eq(&original, &app.catalog_snapshot()),
-            !republished
-        );
+        let live = app.catalog_snapshot();
+        assert_eq!(Arc::ptr_eq(&original, &live), !republished);
         let cached = Cached::read(&root)?.ok_or("cache")?;
         assert!(cached.describes_same(&Cached::fetched(body.as_bytes(), None, 0)?));
+        if republished {
+            assert_eq!(live.cached_catalog.as_deref(), Some(&cached));
+        }
+        let inventory = live.inventory.as_ref().ok_or("inventory")?;
+        assert_eq!(
+            inventory.providers()["work"]["models"].get("new").is_some(),
+            admitted
+        );
         cached.confirmed(0).write(&root)?;
     }
     Ok(())

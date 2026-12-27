@@ -16,35 +16,23 @@ struct Refreshed {
 }
 
 impl ModelInventory {
-    /// On the first fetch, only models the profile lacks can change a
-    /// listing. Managed connections can also name providers absent from the
-    /// profile, for which the inventory creates an empty listing catalog.
-    pub fn cache_adds_models<'a>(
+    /// A change anywhere in the profile can move the entire cache across
+    /// the inventory bound. Compare both caches against one profile read,
+    /// using the same admission rules without retaining any model records.
+    pub fn refresh_bound_changed<'a>(
         root: &Path,
-        cached: &Cached,
-        providers: impl Iterator<Item = &'a str>,
+        previous: &Cached,
+        fetched: &Cached,
+        catalog_providers: impl Iterator<Item = &'a str>,
     ) -> Result<bool, InventoryError> {
-        let mut candidates = providers
-            .filter_map(|id| {
-                cached
-                    .models(id)
-                    .filter(|models| !models.is_empty())
-                    .map(|models| (id, models))
-            })
-            .peekable();
-        if candidates.peek().is_none() {
-            return Ok(false);
-        }
-        let Some(bytes) = catalog::optional_bytes(root)? else {
-            return Ok(true);
+        let bytes = catalog::optional_bytes(root)?;
+        let public = catalog::for_listings(bytes.as_deref(), catalog_providers)?;
+        let within_bound = |cache| match Self::refreshed(cache, &public, &BTreeSet::new()) {
+            Ok(_) => Ok(true),
+            Err(InventoryError::RefreshedBound { .. }) => Ok(false),
+            Err(error) => Err(error),
         };
-        let public = catalog::parse(&bytes)?;
-        Ok(candidates.any(|(id, models)| {
-            public
-                .models
-                .get(id)
-                .is_none_or(|existing| models.keys().any(|key| !existing.contains_key(key)))
-        }))
+        Ok(within_bound(previous)? != within_bound(fetched)?)
     }
 
     /// Return refreshed records for connected provider-listing accounts.
@@ -223,6 +211,37 @@ mod tests {
         let notices = ModelInventory::refreshed_catalog_notices(&root);
         assert!(notices.len() == 1 && notices[0].contains("unused"));
         std::fs::remove_dir_all(&root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_managed_provider_missing_from_the_profile_counts_toward_refresh_admission(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let root = crate::tmp_guard::Dir::new("refresh-admission")?;
+        let models: serde_json::Map<_, _> = (1..MAX_MODELS)
+            .map(|id| (id.to_string(), Value::Null))
+            .collect();
+        let profile = json!({"p":{"id":"p","models":models}});
+        std::fs::write(root.join(catalog::FILE), serde_json::to_vec(&profile)?)?;
+        // The managed listing for q fills the last slot. Only p changes.
+        let mut cache = json!({"q":{"id":"q","models":{"new":{"id":"new"}}}});
+        let exact = Cached::fetched(&serde_json::to_vec(&cache)?, None, 0)?;
+        cache["p"] = json!({"id":"p","models":{"extra":{"id":"extra"}}});
+        let over = Cached::fetched(&serde_json::to_vec(&cache)?, None, 0)?;
+        for (from, to) in [(&exact, &over), (&over, &exact)] {
+            assert!(ModelInventory::refresh_bound_changed(
+                &root,
+                from,
+                to,
+                ["q"].into_iter()
+            )?);
+            assert!(!ModelInventory::refresh_bound_changed(
+                &root,
+                from,
+                to,
+                std::iter::empty()
+            )?);
+        }
         Ok(())
     }
 

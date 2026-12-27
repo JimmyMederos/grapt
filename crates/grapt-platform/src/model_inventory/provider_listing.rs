@@ -54,23 +54,12 @@ impl ModelInventory {
     ) -> Result<Self, InventoryError> {
         check_account_count(accounts.len())?;
         let bytes = catalog::optional_bytes(root)?;
-        let mut public = catalog::parse(bytes.as_deref().unwrap_or(b"{}"))?;
-        let providers = public
-            .providers
-            .as_object_mut()
-            .ok_or(InventoryError::CatalogNotObject)?;
-        for account in accounts {
-            let id = account.catalog_provider.as_str();
-            if id == "cloudflare-ai-gateway" && !providers.contains_key(id) {
-                providers.insert(
-                    id.into(),
-                    grapt_connections::catalog::cloudflare::metadata()?,
-                );
-            }
-            providers
-                .entry(id.to_owned())
-                .or_insert_with(|| serde_json::json!({"id":id,"name":id,"models":{}}));
-        }
+        let public = catalog::for_listings(
+            bytes.as_deref(),
+            accounts
+                .iter()
+                .map(|account| account.catalog_provider.as_str()),
+        )?;
         let mut inventory = Self::load_with_public(root, public, accounts, window, replacement)?;
         if let Some(primary) = accounts.first() {
             for model in &mut inventory.available {

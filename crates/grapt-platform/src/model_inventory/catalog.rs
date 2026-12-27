@@ -36,6 +36,31 @@ pub(super) fn optional_bytes(root: &Path) -> Result<Option<Vec<u8>>, InventoryEr
     }
 }
 
+/// The same provider set must participate in both listing composition and
+/// refresh admission, including managed connections missing from the profile.
+pub(super) fn for_listings<'a, 'id>(
+    bytes: Option<&'a [u8]>,
+    ids: impl Iterator<Item = &'id str>,
+) -> Result<ProfileCatalog<'a>, InventoryError> {
+    let mut public = parse(bytes.unwrap_or(b"{}"))?;
+    let providers = public
+        .providers
+        .as_object_mut()
+        .ok_or(InventoryError::CatalogNotObject)?;
+    for id in ids {
+        if id == "cloudflare-ai-gateway" && !providers.contains_key(id) {
+            providers.insert(
+                id.into(),
+                grapt_connections::catalog::cloudflare::metadata()?,
+            );
+        }
+        providers
+            .entry(id.to_owned())
+            .or_insert_with(|| serde_json::json!({"id":id,"name":id,"models":{}}));
+    }
+    Ok(public)
+}
+
 /// Count the union of the profile and supplement for every provider before
 /// expanding records. For in-memory inputs the models are already in the row.
 pub(super) fn project(
