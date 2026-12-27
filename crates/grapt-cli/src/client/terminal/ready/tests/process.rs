@@ -193,7 +193,6 @@ async fn interactive_readiness_renews_only_while_the_child_advances() -> TestRes
             }
             std::io::Result::Ok(())
         });
-        let started = tokio::time::Instant::now();
         let error = start(
             &mut child,
             &profile.discovery()?,
@@ -203,24 +202,24 @@ async fn interactive_readiness_renews_only_while_the_child_advances() -> TestRes
         .await
         .err()
         .ok_or("a silent child became ready")?;
-        let waited = started.elapsed().as_secs();
         let (StartupError::Refused { source, .. } | StartupError::Cleanup { source, .. }) = error;
-        assert!(
-            matches!(source, ReadinessError::TimedOut { .. }),
-            "{source}"
-        );
+        let ReadinessError::TimedOut { waited, .. } = source else {
+            return Err(format!("expected the window to expire: {source}").into());
+        };
         growth.await??;
         // Reaping is proven in real time above; the paused clock can expire
         // the drain allowance before the kernel delivers the exit.
         let _killed = child.kill().await;
         waits.push(waited);
     }
-    // Both waits include the same cleanup. The unsupervised one ends at the
-    // fixed window; the last advance at 60s gives the other 60s more.
+    // The unsupervised wait is the fixed window. The other is renewed at the
+    // sample that sees the last advance, at 60s or a second or two later.
+    let window = crate::discovery::LAUNCH_WINDOW;
+    let renewed = Duration::from_secs(60) + window;
+    assert_eq!(waits[1], window, "{waits:?}");
     assert!(
-        waits[1] >= crate::discovery::LAUNCH_WINDOW.as_secs(),
+        (renewed..=renewed + Duration::from_secs(2)).contains(&waits[0]),
         "{waits:?}"
     );
-    assert!((60..=65).contains(&(waits[0] - waits[1])), "{waits:?}");
     Ok(())
 }

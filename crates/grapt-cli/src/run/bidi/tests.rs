@@ -11,10 +11,11 @@ use tokio::sync::{mpsc, Mutex};
 
 use super::{
     parse_stdin_command, read_bounded_line, run_with_frames, PermissionDecision, StdinCommand,
-    StdinFrame,
+    StdinFrame, ACTIVE_POLL_INTERVAL, TERMINAL_POLL_INTERVAL,
 };
 use crate::client::ClientEndpoint;
 use crate::command::completions::Shell;
+use crate::held_clock::HeldClock;
 use crate::{
     ApiClient, AutoReply, BoundedOutput, CliCommand, CliLimitValues, CliLimits, CommandError,
     OutputError, OutputMode, PromptSource, RunError, Runner,
@@ -55,6 +56,8 @@ struct MockState {
     on_interrupt: Option<InterruptHook>,
     on_permission: Option<InterruptHook>,
     on_prompt: Option<PromptHook>,
+    /// Told how long the client pauses after each reply it has read whole.
+    pauses: Option<mpsc::UnboundedSender<Duration>>,
 }
 
 impl Default for MockState {
@@ -89,6 +92,7 @@ impl Default for MockState {
             on_interrupt: None,
             on_permission: None,
             on_prompt: None,
+            pauses: None,
         }
     }
 }
@@ -105,6 +109,42 @@ async fn spawn_mock(
         }
     });
     Ok((endpoint, task))
+}
+
+/// [`spawn_mock`] for a paused clock, which stands still during every exchange
+/// and moves only by the pause the client takes between two of them.
+async fn spawn_paced_mock(
+    state: Arc<Mutex<MockState>>,
+) -> TestResult<(String, tokio::task::JoinHandle<()>)> {
+    let held = HeldClock::hold();
+    let (pauses, mut taken) = mpsc::unbounded_channel();
+    state.lock().await.pauses = Some(pauses);
+    tokio::spawn(async move {
+        let _held = held;
+        while let Some(pause) = taken.recv().await {
+            tokio::time::advance(pause).await;
+        }
+    });
+    spawn_mock(state).await
+}
+
+/// How long the client pauses once it has this reply, if it does not go
+/// straight on to its next request.
+fn pause_after(
+    state: &MockState,
+    (method, path): (&str, &str),
+    retry_after: Option<u64>,
+) -> Option<Duration> {
+    if let Some(seconds) = retry_after {
+        return Some(Duration::from_secs(seconds));
+    }
+    match (method, path) {
+        ("POST", "/api/session/ses_1/prompt") | ("GET", "/api/session/active") => {
+            Some(ACTIVE_POLL_INTERVAL)
+        }
+        ("GET", "/api/session/ses_1/permission") if !state.active => Some(TERMINAL_POLL_INTERVAL),
+        _ => None,
+    }
 }
 
 async fn handle_mock_connection(mut stream: TcpStream, state: Arc<Mutex<MockState>>) {
@@ -166,6 +206,20 @@ async fn handle_mock_connection(mut stream: TcpStream, state: Arc<Mutex<MockStat
         body.len()
     );
     let _ = stream.write_all(resp.as_bytes()).await;
+    let paced = {
+        let state = state.lock().await;
+        state
+            .pauses
+            .clone()
+            .zip(pause_after(&state, (method, path), retry_after))
+    };
+    if let Some((pauses, pause)) = paced {
+        // The client drops its socket once it has the whole reply. By the time
+        // that shows here it has run on to its pause, on this same thread.
+        let _ = stream.shutdown().await;
+        let _ = stream.read(&mut chunk).await;
+        let _ = pauses.send(pause);
+    }
 }
 
 async fn serve_mock_sse(stream: &mut TcpStream, state: &Mutex<MockState>) {
@@ -1203,7 +1257,7 @@ async fn slow_read_from_durable_event_does_not_trip_terminal_timeout() -> TestRe
             );
         }));
     }
-    let (endpoint, server) = spawn_mock(Arc::clone(&state)).await?;
+    let (endpoint, server) = spawn_paced_mock(Arc::clone(&state)).await?;
     let (tx, rx) = mpsc::channel(8);
     let driver = tokio::spawn(async move {
         tx.send(StdinFrame::Line(
@@ -1281,7 +1335,7 @@ async fn quiet_turns_require_a_live_wait_and_no_unanswered_permission() -> TestR
             })),
             ..MockState::default()
         }));
-        let (endpoint, server) = spawn_mock(state).await?;
+        let (endpoint, server) = spawn_paced_mock(state).await?;
         let (tx, rx) = mpsc::channel(8);
         tx.send(StdinFrame::Line(
             br#"{"type":"prompt","id":"p1","text":"ask"}"#.to_vec(),
@@ -1344,7 +1398,7 @@ async fn rejected_reply_during_provider_poll_does_not_restart_the_watchdog() -> 
         })),
         ..MockState::default()
     }));
-    let (endpoint, server) = spawn_mock(Arc::clone(&state)).await?;
+    let (endpoint, server) = spawn_paced_mock(Arc::clone(&state)).await?;
     let (tx, rx) = mpsc::channel(8);
     tx.send(StdinFrame::Line(
         br#"{"type":"prompt","text":"ask"}"#.to_vec(),
@@ -1390,13 +1444,14 @@ async fn rejected_reply_during_provider_poll_does_not_restart_the_watchdog() -> 
 }
 
 async fn wait_mock(state: &Mutex<MockState>, ready: impl Fn(&MockState) -> bool) -> TestResult {
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while !ready(&*state.lock().await) {
-            tokio::time::sleep(Duration::from_millis(10)).await;
+    // Waits in real time, so a paused clock neither moves for this nor ends it.
+    for _ in 0..500 {
+        if ready(&*state.lock().await) {
+            return Ok(());
         }
-    })
-    .await?;
-    Ok(())
+        tokio::task::spawn_blocking(|| std::thread::sleep(Duration::from_millis(10))).await?;
+    }
+    Err("the mock did not reach the awaited state".into())
 }
 
 async fn run_bidi_observing(

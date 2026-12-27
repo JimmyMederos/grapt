@@ -3,6 +3,9 @@
 #[path = "../../../test-support/test_clock.rs"]
 mod test_clock;
 
+#[path = "../../../test-support/held_clock.rs"]
+mod held_clock;
+
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};

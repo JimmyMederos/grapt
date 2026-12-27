@@ -241,6 +241,8 @@ fn runtime_manifest(
     let executable_sha256 = sha256(executable)?;
     let target = if cfg!(windows) {
         "x86_64-pc-windows-msvc"
+    } else if cfg!(target_os = "macos") {
+        "aarch64-apple-darwin"
     } else {
         "x86_64-unknown-linux-gnu"
     };

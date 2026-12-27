@@ -22,9 +22,11 @@ pub(super) enum ReadinessError {
     },
     #[error("{window}; child pid {0}", window = super::TERMINAL_WINDOW)]
     DeadlinePassed(u32),
-    #[error("{window}; child pid {pid}", window = super::TERMINAL_WINDOW)]
+    #[error("{window} (waited {}s); child pid {pid}", .waited.as_secs(), window = super::TERMINAL_WINDOW)]
     TimedOut {
         pid: u32,
+        /// How long readiness was awaited, without the cleanup that followed.
+        waited: std::time::Duration,
         #[source]
         source: tokio::time::error::Elapsed,
     },
@@ -108,7 +110,13 @@ pub(super) async fn start(
                 // Only the elected child's advancing migration renews the
                 // allowance; the notification and discovery stay the same.
                 Err(_) if !window.expired() => window.renew().await,
-                Err(source) => return Err(ReadinessError::TimedOut { pid, source }),
+                Err(source) => {
+                    return Err(ReadinessError::TimedOut {
+                        pid,
+                        waited: window.waited(),
+                        source,
+                    })
+                }
             }
         }
     };

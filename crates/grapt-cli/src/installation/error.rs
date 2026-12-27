@@ -236,6 +236,7 @@ pub enum PackageError {
     UnsignedPackageRefused,
 }
 
+#[cfg(any(target_os = "linux", windows))]
 impl PackageError {
     /// The `Io` refusal for `map_err`, naming its op.
     pub(crate) fn io(op: &'static str) -> impl FnOnce(std::io::Error) -> Self {
@@ -290,6 +291,7 @@ pub enum ActivationError {
     CompatibilityAliasDiffersSignedTarget(String),
 }
 
+#[cfg(any(target_os = "linux", windows))]
 impl ActivationError {
     /// The `Io` refusal for `map_err`, naming its op.
     pub(crate) fn io(op: &'static str) -> impl FnOnce(std::io::Error) -> Self {

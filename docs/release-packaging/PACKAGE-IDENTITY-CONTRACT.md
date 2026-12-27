@@ -125,7 +125,8 @@ rename with the new package's own binary.
     x86_64-pc-windows-msvc    UNSIGNED — no signing identity in either tree
     x86_64-unknown-linux-gnu  release-manifest.sig, Ed25519 over the manifest;
                               no production release key exists yet
-    macOS                     NOT BUILT — inventoried, no runner
+    aarch64-apple-darwin      UNSIGNED — the linker's ad hoc signature names no
+                              publisher; not notarized
 
 A search for signing material found NO code-signing certificate in either
 `CurrentUser/My` or `LocalMachine/My`, and no matching signing variables in the

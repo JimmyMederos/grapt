@@ -30,28 +30,35 @@ and the refused one is the fact the guard names.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import os
 import shutil
+import signal
 import stat
 import subprocess
 import sys
+import tarfile
 import time
 import zipfile
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import exercise_package  # noqa: E402
 import notices  # noqa: E402
 import package  # noqa: E402
 import shipped  # noqa: E402
+import signing_check  # noqa: E402
 import stateengine_payload as se_payload  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
-TARGET = "x86_64-unknown-linux-gnu"
+#: This host's own target: a bundled StateEngine payload runs only on its own.
+TARGET = "aarch64-apple-darwin" if sys.platform == "darwin" else "x86_64-unknown-linux-gnu"
 
 
 def head() -> str:
@@ -342,8 +349,81 @@ def test_a_wrong_profile_is_refused(tmp_path: Path) -> None:
 
 def test_a_wrong_target_is_refused(tmp_path: Path) -> None:
     artifacts, receipt = build_fixture(tmp_path)
-    mutate_receipt(receipt, target="aarch64-apple-darwin")
-    assert "attests target 'aarch64-apple-darwin'" in refusal(tmp_path, artifacts, receipt)
+    mutate_receipt(receipt, target="x86_64-pc-windows-msvc")
+    assert "attests target 'x86_64-pc-windows-msvc'" in refusal(tmp_path, artifacts, receipt)
+
+
+def runtime_fixture(tmp_path: Path, target: str) -> tuple[Path, list[Path]]:
+    """A checkout pinning a runtime for `target` alone, and that runtime's files."""
+    root = tmp_path / "checkout"
+    bridge = root / "packages/plugin-bridge"
+    bridge.mkdir(parents=True)
+    (bridge / "index.mjs").write_bytes(b"bridge")
+    supplied = []
+    for name in ("node", "archive", "LICENSE"):
+        supplied.append(tmp_path / name)
+        supplied[-1].write_bytes(f"fixture {name}".encode())
+        supplied[-1].chmod(0o600)
+    committed = json.loads((ROOT / "packages/plugin-bridge/runtime-pins.json").read_text())
+    hashes = [hashlib.sha256(path.read_bytes()).hexdigest() for path in supplied]
+    committed["targets"] = {target: {
+        **committed["targets"][target], "executable_bytes": supplied[0].stat().st_size,
+        **dict(zip(("executable_sha256", "source_sha256", "license_sha256"), hashes))}}
+    (bridge / "runtime-pins.json").write_text(json.dumps(committed))
+    return root, supplied
+
+
+@pytest.mark.parametrize("target", list(shipped.SUFFIX))
+def test_every_shipped_target_packages_its_own_pinned_runtime(tmp_path: Path, target: str) -> None:
+    root, supplied = runtime_fixture(tmp_path, target)
+    result = package.plugin_runtime(root, tmp_path / "out", target, *supplied, True)
+    assert (result["status"], result["target"]) == ("included", target)
+    windows = target.endswith("windows-msvc")
+    node = tmp_path / "out/plugin-runtime" / ("node.exe" if windows else "node")
+    assert f"plugin-runtime/{node.name}" in result["assets"]
+    if os.name == "posix" and not windows:
+        assert node.stat().st_mode & 0o111 == 0o111
+    supplied[0].write_bytes(b"another runtime")
+    with pytest.raises(package.PackageError, match="does not match pin"):
+        package.plugin_runtime(root, tmp_path / "again", target, *supplied, True)
+
+
+def test_a_macos_package_is_a_complete_tarball_that_claims_no_signature(tmp_path: Path) -> None:
+    target = signing_check.MACOS_TARGET
+    artifacts, receipt = build_fixture(tmp_path, target=target)
+    assert run_packager(tmp_path, artifacts, receipt, target=target) == 0
+    archive = shutil.make_archive(str(tmp_path / "release"), "gztar", tmp_path / "package")
+    with tarfile.open(archive) as bundled:
+        bundled.extractall(tmp_path / "unpacked", filter="data")
+    # The installer checks every digest, the build identity and the mode.
+    manifest, installed = exercise_package.install(tmp_path / "unpacked", tmp_path / "prefix")
+    assert manifest["target"] == target and set(installed) == {"grapt", "grapt-migrate"}
+    assert manifest["publisher"] is None
+    for state in manifest["signing"].values():
+        assert state["signed"] is False and "ad hoc" in state["reason"]
+    with pytest.raises(package.PackageError, match="only for a Windows package"):
+        run_packager(tmp_path, artifacts, receipt, "published", target=target, publisher="CN=Example")
+
+
+@pytest.mark.parametrize("answers, state", [
+    ([(1, "grapt: code object is not signed at all")], "unsigned"),
+    ([(1, "grapt: invalid signature (code or signature have been modified)")], "invalid-signature"),
+    ([(0, ""), (3, "test-requirement: code failed to satisfy specified code requirement(s)")], "unsigned"),
+    ([(0, ""), (0, ""), (0, "Authority=Developer ID Application: Example")], "signed"),
+])
+def test_only_a_macos_signature_anchored_at_apple_is_signed(tmp_path, monkeypatch, answers, state) -> None:
+    for name in shipped.names():
+        (tmp_path / name).write_bytes(b"Mach-O")
+    observe = lambda: signing_check.check_target(tmp_path, signing_check.MACOS_TARGET)
+    monkeypatch.setattr(signing_check.sys, "platform", "linux")
+    assert observe()["states_observed"] == ["unverifiable"]
+    monkeypatch.setattr(signing_check.sys, "platform", "darwin")
+    replies = iter(answers * len(shipped.names()))
+    monkeypatch.setattr(signing_check, "codesign", lambda *_: next(replies))
+    observed = observe()
+    assert observed["states_observed"] == [state]
+    assert observed["all_signed"] == (state == "signed")
+    assert next(replies, None) is None
 
 
 def test_a_malformed_source_commit_is_refused(tmp_path: Path) -> None:
@@ -574,7 +654,7 @@ def test_stateengine_real_shape_and_separate_licenses(tmp_path, native):
     assert se_payload.assemble(repository, tmp_path / 'absent', TARGET, None)['status'] == 'not-included'
 
 
-@pytest.mark.parametrize('target', [TARGET, 'x86_64-pc-windows-msvc'])
+@pytest.mark.parametrize('target', list(shipped.SUFFIX))
 def test_stateengine_native_producer_contract_has_no_node(tmp_path, target):
     payload, document = se_fixture(tmp_path, native=True, target=target)
     pin = se_store(payload, document)
@@ -708,6 +788,13 @@ def test_stateengine_links_nonregular_duplicate_and_missing_refusals(tmp_path):
         se_payload.verify(payload, TARGET, pin)
 
 
+@pytest.mark.parametrize('target', sorted(set(shipped.SUFFIX) - {TARGET}))
+def test_stateengine_smoke_never_runs_another_platforms_payload(tmp_path, target):
+    payload, document = se_fixture(tmp_path, native=True, target=target)
+    with pytest.raises(se_payload.PayloadError, match='target platform'):
+        se_payload.smoke(payload, document)
+
+
 def test_stateengine_smoke_refuses_ambient_node_and_writes(tmp_path):
     payload, document = se_fixture(tmp_path)
     (payload / 'se').write_text('#!/bin/sh\nexec node "$@"\n')
@@ -827,23 +914,52 @@ def test_stateengine_output_and_time_are_bounded(tmp_path, monkeypatch):
         se_payload.smoke(payload, document)
 
 
+@pytest.mark.parametrize('platform, after_reaping, raised, message, attempts', [
+    ('darwin', ProcessLookupError, se_payload.PayloadError, 'byte bound', 2),
+    ('darwin', PermissionError, PermissionError, 'refused', 2),
+    ('linux', ProcessLookupError, PermissionError, 'refused', 1),
+])
+def test_a_zombie_leader_on_macos_does_not_mask_the_refusal(
+        tmp_path, monkeypatch, platform, after_reaping, raised, message, attempts):
+    payload, _document = se_fixture(tmp_path)
+    (payload / 'se').write_text('#!/bin/sh\nprintf "%05000d" 0\n')
+    calls = []
+
+    def killpg(pid, number):
+        calls.append(number)
+        if len(calls) == 1:
+            raise PermissionError('refused')
+        # The leader must be gone, not merely exited, before the second attempt.
+        with pytest.raises(ProcessLookupError):
+            os.kill(pid, 0)
+        raise after_reaping('refused')
+
+    monkeypatch.setattr(se_payload, 'sys', SimpleNamespace(platform=platform))
+    monkeypatch.setattr(se_payload.os, 'killpg', killpg)
+    with pytest.raises(raised, match=message):
+        asyncio.run(se_payload.version_output(payload / 'se', dict(os.environ), payload))
+    assert calls == [signal.SIGKILL] * attempts
+
+
 def test_stateengine_exit_with_live_stdout_descendant_is_reaped(tmp_path, monkeypatch):
     payload, document = se_fixture(tmp_path)
     pid_path = tmp_path / 'child-pid'
     (payload / 'se').write_text(f'#!/bin/sh\nsleep 30 &\necho $! > "{pid_path}"\nexit 0\n')
-    monkeypatch.setattr(se_payload, 'SMOKE_SECONDS', .05)
+    # Long enough that the entry has always started its descendant.
+    monkeypatch.setattr(se_payload, 'SMOKE_SECONDS', 1)
     with pytest.raises(se_payload.PayloadError, match='bound'):
         se_payload.smoke(payload, document)
     pid = int(pid_path.read_text())
     # A dead orphan can briefly remain a zombie until the host reaper joins it.
-    status = Path(f'/proc/{pid}/stat')
     deadline = time.monotonic() + 1
     while True:
-        try:
-            state = status.read_text().split()[2]
-        except (FileNotFoundError, ProcessLookupError):
-            break  # The exact child exited before or during the observation.
-        if state == 'Z':
+        # On Linux and macOS alike, `ps` exits 1 and says nothing for no process.
+        listed = subprocess.run(['ps', '-o', 'stat=', '-p', str(pid)],
+                                capture_output=True, text=True, check=False)
+        state = listed.stdout.strip()
+        assert (listed.returncode, listed.stderr) in ((0, ''), (1, '')), listed
+        assert state or listed.returncode == 1, listed
+        if not state or state.startswith('Z'):
             break
         assert time.monotonic() < deadline, 'owned descendant survived bounded teardown'
         time.sleep(.005)

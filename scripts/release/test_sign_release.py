@@ -21,14 +21,15 @@ def signing_key(path: Path) -> tuple[Path, str]:
 
 
 def assembled(tmp_path: Path, embedded: str, **changes: object) -> Path:
-    artifacts, receipt = build_fixture(tmp_path)
+    target = signing_check.LINUX_TARGET
+    artifacts, receipt = build_fixture(tmp_path, target=target)
     binary = f"embeds {embedded}".encode()
     (artifacts / "grapt").write_bytes(binary)
     document = json.loads(receipt.read_text(encoding="utf-8"))
     document["outputs"]["grapt"].update(
         sha256=hashlib.sha256(binary).hexdigest(), bytes=len(binary))
     receipt.write_text(json.dumps(document), encoding="utf-8")
-    assert run_packager(tmp_path, artifacts, receipt) == 0
+    assert run_packager(tmp_path, artifacts, receipt, target=target) == 0
     package = tmp_path / "package"
     (package / "plugin-bridge").mkdir()
     (package / "plugin-bridge/index.mjs").write_bytes(b"bridge")
@@ -111,6 +112,28 @@ def test_a_refused_or_interrupted_signing_leaves_no_signature(tmp_path: Path, mo
 def test_a_release_key_has_one_spelling(tmp_path: Path, text: str) -> None:
     with pytest.raises(ValueError, match="64 hexadecimal"):
         signing_check.linux_release(tmp_path, text)
+
+
+@pytest.mark.parametrize("answers, state, detail", [
+    ([(0, ""), (3, "code failed to satisfy specified code requirement(s)")],
+     "unsigned", "code failed to satisfy"),
+    ([(0, ""), (1, "errSecInternalComponent")],
+     "unverifiable", "exited 1 checking the publisher: errSecInternalComponent"),
+    ([(0, ""), (2, "invalid requirement")], "unverifiable", "exited 2 checking"),
+    ([(0, ""), (-9, "")], "unverifiable", "exited -9 checking"),
+    ([(0, ""), (0, ""), (1, "No such file or directory")],
+     "unverifiable", "exited 1 naming the publisher: No such file"),
+    ([(0, ""), (0, ""), (0, "Authority=Developer ID Application: Example")],
+     "signed", "Authority=Developer ID"),
+])
+def test_only_an_unmet_requirement_makes_an_intact_macos_file_unsigned(
+        tmp_path: Path, monkeypatch, answers, state, detail) -> None:
+    replies = iter(answers)
+    monkeypatch.setattr(signing_check, "codesign", lambda *_: next(replies))
+    observed = signing_check.macos_signature(tmp_path / "grapt")
+    assert observed["state"] == state
+    assert detail in observed["detail"]
+    assert next(replies, None) is None
 
 
 def test_rehearsals_allow_only_an_unsigned_package_to_be_unsigned(tmp_path: Path) -> None:

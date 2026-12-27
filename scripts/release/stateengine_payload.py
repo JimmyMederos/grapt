@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import hashlib
 import json
 import os
@@ -21,7 +22,7 @@ NATIVE_SCHEMA = "stateengine.native-payload/v1"
 PIN_SCHEMA = "secode.stateengine-payload-pins.v1"  # grapt-rename: keep
 MANIFEST = "stateengine-payload.json"
 NATIVE_MANIFEST = "native-payload.json"
-TARGETS = {"x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc"}
+TARGETS = {"aarch64-apple-darwin", "x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc"}
 MAX_FILES = 8192
 MAX_DEPTH = 16
 MAX_MANIFEST = 2 * 1024 * 1024
@@ -208,6 +209,24 @@ def verify(root, target, pin=None):
     return document, observed_pin
 
 
+async def retire_group(process):
+    """Kill whatever is left of the POSIX process group that `process` leads."""
+    try:
+        return os.killpg(process.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        return
+    except PermissionError:
+        if sys.platform != "darwin":
+            raise
+    # Darwin also answers EPERM when only an exited, unreaped leader is left.
+    # Reap it and ask again: a refusal that remains is a real one.
+    if process.returncode is None:
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(process.wait(), timeout=5)
+    with contextlib.suppress(ProcessLookupError):
+        os.killpg(process.pid, signal.SIGKILL)
+
+
 async def version_output(entry, environment, directory):
     options = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
                if os.name == "nt" else {"start_new_session": True})
@@ -234,26 +253,19 @@ async def version_output(entry, environment, directory):
         # A version process can exit while a descendant retains stdout. On
         # POSIX, retire that owned process group even after its leader exits.
         if os.name != "nt":
-            try:
-                os.killpg(process.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+            await retire_group(process)
         if process.returncode is None:
             if os.name == "nt":
                 # Killing the retained worker closes its private job handle;
                 # Windows retires the whole tree without a PID-based lookup.
                 process.kill()
-            else:
-                try:
-                    os.killpg(process.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
             await asyncio.wait_for(process.wait(), timeout=5)
 
 
 def smoke(root, document):
     windows = document["target"].endswith("windows-msvc")
-    if windows != (os.name == "nt"):
+    macos = document["target"].endswith("apple-darwin")
+    if windows != (os.name == "nt") or macos != (sys.platform == "darwin"):
         raise PayloadError("StateEngine version smoke must run on its target platform")
     with tempfile.TemporaryDirectory(prefix="grapt-se-smoke-") as temporary:
         home = Path(temporary) / "home"

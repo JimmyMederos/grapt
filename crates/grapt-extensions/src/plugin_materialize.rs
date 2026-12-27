@@ -581,6 +581,7 @@ fn runtime_target() -> Result<&'static str, BridgeRuntimeError> {
     match (std::env::consts::OS, std::env::consts::ARCH) {
         ("windows", "x86_64") => Ok("x86_64-pc-windows-msvc"),
         ("linux", "x86_64") => Ok("x86_64-unknown-linux-gnu"),
+        ("macos", "aarch64") => Ok("aarch64-apple-darwin"),
         (os, arch) => Err(BridgeRuntimeError::Platform { os, arch }),
     }
 }
@@ -607,29 +608,37 @@ fn environment_path(
 }
 
 fn packaged_node(_service_root: &Path) -> Option<PathBuf> {
-    let parent = std::env::current_exe().ok()?.parent()?.to_path_buf();
-    let path = if cfg!(windows) {
-        parent.join("plugin-runtime/node.exe")
+    packaged_asset(if cfg!(windows) {
+        "plugin-runtime/node.exe"
     } else {
-        parent.join("plugin-runtime/node")
-    };
-    path.is_file().then_some(path)
+        "plugin-runtime/node"
+    })
 }
 
 fn packaged_runtime_manifest() -> Option<PathBuf> {
-    let path = std::env::current_exe()
-        .ok()?
-        .parent()?
-        .join("plugin-runtime/runtime.json");
-    path.is_file().then_some(path)
+    packaged_asset("plugin-runtime/runtime.json")
 }
 
 fn packaged_bridge(_service_root: &Path) -> Option<PathBuf> {
-    let path = std::env::current_exe()
-        .ok()?
-        .parent()?
-        .join("plugin-bridge/index.mjs");
+    packaged_asset("plugin-bridge/index.mjs")
+}
+
+fn packaged_asset(name: &str) -> Option<PathBuf> {
+    let path = package_directory(std::env::current_exe().ok()?)?.join(name);
     path.is_file().then_some(path)
+}
+
+/// The directory `executable` was installed in. macOS reports the symlink a
+/// program was started through, and the package lies beside its target. Windows
+/// keeps the path as given: resolving one yields a verbatim `\\?\` path, which
+/// not every child accepts.
+fn package_directory(executable: PathBuf) -> Option<PathBuf> {
+    let installed = if cfg!(windows) {
+        executable
+    } else {
+        std::fs::canonicalize(&executable).unwrap_or(executable)
+    };
+    installed.parent().map(Path::to_path_buf)
 }
 
 /// Bind the packaged `plugin-bridge/index.mjs` script (which cannot carry
@@ -715,6 +724,21 @@ pub enum BridgeRuntimeError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_program_finds_the_package_beside_its_target() -> std::io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let package = root.path().join("package");
+        let link = root.path().join("grapt");
+        std::fs::create_dir(&package)?;
+        std::fs::write(package.join("grapt"), b"program")?;
+        std::os::unix::fs::symlink(package.join("grapt"), &link)?;
+        assert_eq!(package_directory(link), Some(package.canonicalize()?));
+        // A path that cannot be resolved is used as it was reported.
+        assert_eq!(package_directory(package.join("gone")), Some(package));
+        Ok(())
+    }
 
     #[test]
     fn a_transform_cannot_bind_a_reference_to_another_plugins_callback() {

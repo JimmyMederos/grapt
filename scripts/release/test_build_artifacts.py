@@ -1,14 +1,19 @@
 """Unit tests for release build path-remapping env and binary leak scanner."""
 from __future__ import annotations
 
+import hashlib
+import os
 import shlex
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import build_artifacts
+import package
+import shipped
 
 
 class BuildCargoEnvTests(unittest.TestCase):
@@ -295,6 +300,50 @@ class BuildCargoEnvTests(unittest.TestCase):
             cxxflags = shlex.split(env["CXXFLAGS_x86_64_unknown_linux_gnu"])
             self.assertIn(f"-ffile-prefix-map={target_dir}=/build/target", cxxflags)
             self.assertIn("'", env["CXXFLAGS_x86_64_unknown_linux_gnu"])
+
+
+class ReceiptTests(unittest.TestCase):
+    def test_every_target_the_builder_knows_has_the_packagers_suffix(self) -> None:
+        suffixes = {target: recipe["suffix"] for target, recipe in build_artifacts.TARGETS.items()}
+        self.assertEqual(suffixes, shipped.SUFFIX)
+
+    def test_a_macos_build_is_native_remapped_and_attested(self) -> None:
+        target = "aarch64-apple-darwin"
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            root, target_dir = base / "src", base / "target"
+            root.mkdir()
+            built = []
+
+            def run(argv, _timeout, env=None):
+                build_artifacts.STEPS.append({"argv": argv, "cwd": "."})
+                if argv[0] != "cargo":
+                    return
+                built.append((argv, env))
+                release = target_dir / target / "release"
+                release.mkdir(parents=True)
+                for name in build_artifacts.BINARIES:
+                    (release / name).write_bytes(f"Mach-O {name}".encode())
+
+            argv = ["build_artifacts.py", "--target", target, "--root", str(root)]
+            environment = {"CARGO_TARGET_DIR": str(target_dir), "HOME": str(base / "home")}
+            with mock.patch.multiple(
+                build_artifacts, run=run, require_toolchain=mock.DEFAULT, STEPS=[], ROOT=root,
+                OUTPUT=root, TARGET=target, custody=mock.Mock(return_value=("a" * 40, "")),
+            ), mock.patch.object(sys, "argv", argv), mock.patch.dict(os.environ, environment, clear=True):
+                self.assertEqual(build_artifacts.main(), 0)
+
+            [(command, env)] = built
+            self.assertEqual(command[2:7], ["build", "--release", "--locked", "--target", target])
+            self.assertIn(f"-ffile-prefix-map={root}=/build/src", env["CFLAGS_aarch64_apple_darwin"])
+            path = root / "artifacts" / build_artifacts.RECEIPT_NAME
+            receipt = package.load_receipt(path)
+            package.complete(sorted(receipt["outputs"]), path, shipped.suffix_for(target))
+            package.accounted_for(receipt, path, sorted(receipt["outputs"]))
+            self.assertEqual((receipt["target"], receipt["tree_dirty"]), (target, False))
+            for name, row in receipt["outputs"].items():
+                copied = (root / "artifacts" / name).read_bytes()
+                self.assertEqual(row["sha256"], hashlib.sha256(copied).hexdigest())
 
 
 class BinaryPathLeakScanTests(unittest.TestCase):

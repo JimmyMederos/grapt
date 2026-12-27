@@ -17,6 +17,9 @@ pub mod command;
 mod command_error;
 pub mod compatibility;
 #[cfg(test)]
+#[path = "../../../test-support/held_clock.rs"]
+mod held_clock;
+#[cfg(test)]
 #[path = "../../../test-support/test_clock.rs"]
 mod test_clock;
 #[cfg(test)]
