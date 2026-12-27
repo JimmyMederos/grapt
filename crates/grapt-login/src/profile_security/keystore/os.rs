@@ -31,13 +31,16 @@ fn entry(service: &str, name: &str) -> io::Result<keyring_core::Entry> {
     native(service, name).map_err(refused)
 }
 
-/// The Secret Service item with the attributes `service`, `username` and
-/// `target`, in the default collection. Stored keys are found by exactly
-/// these, and `target` is only among them when it is named here.
+/// The store's modifiers for every Secret Service item. Stored keys are found
+/// by `service`, `username` and `target`, and `target` is only among those
+/// attributes when it is named here.
+#[cfg(target_os = "linux")]
+const ITEM: [(&str, &str); 2] = [("target", "default"), ("secret-content-type", "text/plain")];
+
+/// The Secret Service item of `service` and `name` in the default collection.
 #[cfg(target_os = "linux")]
 fn native(service: &str, name: &str) -> keyring_core::Result<keyring_core::Entry> {
-    let item = [("target", "default"), ("secret-content-type", "text/plain")];
-    zbus_secret_service_keyring_store::Store::new()?.build(service, name, Some(&item.into()))
+    zbus_secret_service_keyring_store::Store::new()?.build(service, name, Some(&ITEM.into()))
 }
 
 /// The generic credential whose target name is `{name}.{service}`.
@@ -151,6 +154,15 @@ fn absent(_error: &keyring_core::Error) -> bool {
 mod tests {
     use super::*;
 
+    /// Changing either would lose sight of keys already stored, or store new
+    /// ones differently.
+    #[test]
+    fn stored_items_keep_their_target_and_content_type() {
+        let item = std::collections::HashMap::from(ITEM);
+        assert_eq!(item.get("target"), Some(&"default"));
+        assert_eq!(item.get("secret-content-type"), Some(&"text/plain"));
+    }
+
     #[test]
     fn only_an_absent_secret_service_is_unavailable() {
         let unavailable = |error| super::super::is_unavailable(&classify(error, None));
@@ -191,13 +203,12 @@ mod tests {
                 super::super::is_unavailable(&classify(error, None))
             })
         };
-        let root = std::env::temp_dir().join(format!("grapt-dead-bus-{}", std::process::id()));
-        std::fs::create_dir_all(&root)?;
+        let root = crate::tmp_guard::Dir::new("dead-bus")?;
         let socket = root.join("bus");
         assert_eq!(unavailable(&socket), Some(true));
         drop(std::os::unix::net::UnixListener::bind(&socket)?);
         assert_eq!(unavailable(&socket), Some(false));
-        std::fs::remove_dir_all(&root)
+        Ok(())
     }
 
     /// A malformed address refuses before the keystore is tried, and an
