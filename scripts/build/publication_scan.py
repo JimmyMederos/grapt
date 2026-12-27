@@ -341,17 +341,6 @@ WINDOWS_PATH_EXAMPLES = {
     },
     "crates/grapt-runtime/tests/session_application.rs": {'e:\\public-refusal'},
     "crates/grapt-sandbox/src/tests.rs": {'c:\\windows'},
-    "crates/grapt-service/src/custody.rs": {
-        'c:/workspace/repo', 'c:\\workspace', 'c:\\workspace\\repo', 'c:\\workspace\\repo-receipts',
-        'c:\\workspace\\repo\\out', 'c:\\workspace\\repo\\receipts',
-    },
-    "crates/grapt-service/tests/operator_contract.rs": {
-        'c:/fixtures', 'c:/workspace/repo',
-    },
-    "crates/grapt-service/tests/operator_contract/capability.rs": {
-        'c:/fixtures', 'c:/workspace/repo', 'c:/workspace/repo-receipts', 'c:/workspace/repo/receipts',
-    },
-    "crates/grapt-service/tests/operator_contract/refusal.rs": {'c:/workspace/repo'},
     "crates/grapt-session/src/deletion.rs": {'e:\\legacy\\work'},
     "crates/grapt-session/tests/session_list_keyset.rs": {
         'c:/workspace/repo', 'c:\\workspace/repo', 'c:\\workspace\\repo',

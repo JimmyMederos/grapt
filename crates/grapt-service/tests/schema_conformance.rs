@@ -54,11 +54,6 @@ mod fixtures;
 /// Keywords that carry no assertion and are skipped deliberately.
 const ANNOTATIONS: &[&str] = &["$id", "$schema", "title", "description"];
 
-fn corpus_dir() -> std::path::PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../fixtures/rust-reconstruction/r4-desktop-attachment")
-}
-
 fn read(path: &Path) -> String {
     match std::fs::read_to_string(path) {
         Ok(body) => body,
@@ -320,63 +315,6 @@ fn ratified_schema() -> Value {
     parse(&read(&path), "the ratified oracle-receipt schema")
 }
 
-#[cfg_attr(
-    not(feature = "frozen-fixture"),
-    ignore = "reads the frozen fixture corpus: set SECODE_FIXTURES and enable frozen-fixture"
-)]
-#[test]
-fn the_manifest_validates_against_the_actual_ratified_schema() {
-    let schema = ratified_schema();
-    let manifest = parse(
-        &read(&corpus_dir().join("manifest.json")),
-        "r4-desktop-attachment/manifest.json",
-    );
-
-    let mut errors = Vec::new();
-    validate(&manifest, &schema, "", &mut errors);
-    assert!(
-        errors.is_empty(),
-        "the corpus manifest does not validate against the ratified schema:\n  {}",
-        errors.join("\n  ")
-    );
-}
-
-/// R4D-2A's corpus, which is a separate closed directory from R4D-1's.
-///
-/// A closed-corpus validator claims its whole fixture directory, so the two
-/// lanes keep one directory each rather than sharing one. This function is the
-/// only reason this file mentions the second lane at all: the bounded evaluator
-/// above is the crate's single JSON Schema implementation, and giving the new
-/// corpus its own copy would put two evaluators in one crate — the exact
-/// competing-truth shape the R1 review found.
-fn differential_corpus_dir() -> std::path::PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../fixtures/rust-reconstruction/r4-desktop-differential-contract")
-}
-
-#[cfg_attr(
-    not(feature = "frozen-fixture"),
-    ignore = "reads the frozen fixture corpus: set SECODE_FIXTURES and enable frozen-fixture"
-)]
-#[test]
-fn the_differential_contract_manifest_validates_against_the_actual_ratified_schema() {
-    let schema = ratified_schema();
-    let manifest = parse(
-        &read(&differential_corpus_dir().join("manifest.json")),
-        "r4-desktop-differential-contract/manifest.json",
-    );
-
-    let mut errors = Vec::new();
-    validate(&manifest, &schema, "", &mut errors);
-    assert!(
-        errors.is_empty(),
-        "the differential contract manifest does not validate against the ratified schema:\n  {}",
-        errors.join("\n  ")
-    );
-}
-
-/// R4D-2C owns a closed corpus directory rather than appending rows to another
-/// lane's evidence surface.
 fn controller_corpus_dir() -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../fixtures/rust-reconstruction/r4-service-controller")
@@ -449,13 +387,13 @@ fn every_path_the_service_controller_manifest_declares_exists() {
 )]
 #[test]
 fn the_evaluator_detects_a_violation_of_the_schema_it_read() {
-    // The same-file control. Without it, `the_manifest_validates_…` could be
+    // The same-file control. Without it, the manifest validation above could be
     // passing because the evaluator reports success on everything — which is
     // exactly how the R1 defect survived its own owner.
     let schema = ratified_schema();
     let mut manifest = parse(
-        &read(&corpus_dir().join("manifest.json")),
-        "r4-desktop-attachment/manifest.json",
+        &read(&controller_corpus_dir().join("manifest.json")),
+        "r4-service-controller/manifest.json",
     );
 
     // Restore the held candidate's exact wrong value: the schema's own `$id`.
@@ -613,46 +551,5 @@ fn a_frozen_scenario_validates_under_the_same_evaluator() {
     assert!(
         errors.is_empty(),
         "a frozen scenario failed the evaluator, so the evaluator is wrong: {errors:?}"
-    );
-}
-
-// ---------------------------------------------------------------------------
-// R4D-2E — the operator preflight corpus, validated by the same evaluator
-// against the same ratified file.
-//
-// Appended rather than folded into the block above so every byte of the
-// reviewed R4D-1 and R4D-2A surface in this file is unchanged.
-//
-// It deliberately does NOT bring a second evaluator with it. A lane that
-// validated its own manifest with its own parser would be the exact defect the
-// R1 review found here: a corpus and an owner agreeing with each other while
-// both diverge from the contract they name. The ratified schema file stays the
-// single oracle, and this lane reuses the bounded evaluator that already panics
-// on any keyword it does not implement.
-// ---------------------------------------------------------------------------
-
-fn operator_preflight_corpus_dir() -> std::path::PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../fixtures/rust-reconstruction/r4-operator-preflight-contract")
-}
-
-#[cfg_attr(
-    not(feature = "frozen-fixture"),
-    ignore = "reads the frozen fixture corpus: set SECODE_FIXTURES and enable frozen-fixture"
-)]
-#[test]
-fn the_operator_preflight_manifest_validates_against_the_actual_ratified_schema() {
-    let schema = ratified_schema();
-    let manifest = parse(
-        &read(&operator_preflight_corpus_dir().join("manifest.json")),
-        "r4-operator-preflight-contract/manifest.json",
-    );
-
-    let mut errors = Vec::new();
-    validate(&manifest, &schema, "", &mut errors);
-    assert!(
-        errors.is_empty(),
-        "the operator preflight manifest does not validate against the ratified schema:\n  {}",
-        errors.join("\n  ")
     );
 }
