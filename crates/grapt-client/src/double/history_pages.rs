@@ -266,12 +266,14 @@ impl ContractDouble {
                 "execute",
                 &format!("call_{index:012}"),
                 if self.history.completed() {
-                    crate::wire::ToolStateDouble::Completed {
+                    crate::wire::DurableToolState::Completed {
                         input: "{}".to_owned(),
                         output: format!("done {index}"),
                     }
                 } else {
-                    crate::wire::ToolStateDouble::Running
+                    crate::wire::DurableToolState::Running {
+                        input: "{}".to_owned(),
+                    }
                 },
             ),
             Synthetic::TextThenTool | Synthetic::ToolThenText => {

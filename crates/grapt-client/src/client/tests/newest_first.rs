@@ -645,27 +645,22 @@ fn an_error_only_record_is_a_terminal() {
 }
 
 #[test]
-fn a_tool_call_step_continues_the_turn_and_settles_nothing() {
+fn a_tool_call_step_continues_the_turn_and_settles_nothing(
+) -> Result<(), Box<dyn std::error::Error>> {
     let (mut client, id) = seeded(Bounds::PRODUCTION, vec![Synthetic::User, Synthetic::Reply]);
-    let Ok(()) = client.reconcile(&id) else {
-        panic!("reconcile")
-    };
+    client.reconcile(&id)?;
     let held = client.view().and_then(|view| view.held_terminal.clone());
     assert!(held.is_some(), "the first turn's terminal is held");
     client
         .peer_mut()
         .inner
         .extend_history(&id, &[Synthetic::User, Synthetic::Step]);
-    let Ok(()) = client.reconcile(&id) else {
-        panic!("relist")
-    };
+    client.reconcile(&id)?;
     client
         .peer_mut()
         .inner
         .extend_history(&id, &[Synthetic::Step]);
-    let Ok(()) = client.reconcile(&id) else {
-        panic!("relist")
-    };
+    client.reconcile(&id)?;
     assert_eq!(
         client.view().and_then(|view| view.held_terminal.clone()),
         held
@@ -675,6 +670,7 @@ fn a_tool_call_step_continues_the_turn_and_settles_nothing() {
         Some(&ExecutionState::Idle),
         "a step that called a tool settles nothing"
     );
+    Ok(())
 }
 
 #[test]

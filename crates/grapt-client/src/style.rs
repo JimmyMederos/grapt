@@ -62,7 +62,6 @@ impl Emphasis {
     pub const NONE: Self = Self(0);
     pub const BOLD: Self = Self(1);
     pub const ITALIC: Self = Self(1 << 1);
-    pub const UNDERLINE: Self = Self(1 << 2);
     pub const DIM: Self = Self(1 << 3);
 
     pub const fn union(self, other: Self) -> Self {
@@ -119,10 +118,6 @@ impl Style {
             emphasis: self.emphasis.union(emphasis),
             ..self
         }
-    }
-
-    pub fn is_plain(&self) -> bool {
-        *self == Self::PLAIN
     }
 }
 

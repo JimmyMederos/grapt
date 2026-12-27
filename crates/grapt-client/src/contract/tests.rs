@@ -823,20 +823,6 @@ fn a_member_outside_the_vocabulary_decodes_without_envelope_judgement() {
 }
 
 #[test]
-fn terminals_are_three_and_idle_is_not_one_of_them() {
-    let terminals: Vec<_> = EventMember::ALL
-        .iter()
-        .copied()
-        .filter(|m| m.is_execution_terminal())
-        .collect();
-    assert_eq!(terminals.len(), 3, "exactly three execution terminals");
-    assert!(
-        !EventMember::SessionIdle.is_execution_terminal(),
-        "session.idle is quiescence, not a terminal"
-    );
-}
-
-#[test]
 fn the_durable_set_includes_four_tool_lifecycle_members() {
     let durable: Vec<_> = EventMember::ALL
         .iter()
@@ -847,65 +833,6 @@ fn the_durable_set_includes_four_tool_lifecycle_members() {
         durable.len(),
         13,
         "nine frozen and four tool lifecycle members"
-    );
-    let terminals: Vec<_> = durable
-        .iter()
-        .copied()
-        .filter(|m| m.is_execution_terminal())
-        .collect();
-    assert_eq!(
-        terminals.len(),
-        3,
-        "only execution terminals settle an execution"
-    );
-}
-
-#[test]
-fn execution_ids_are_declared_on_exactly_the_four_execution_members() {
-    let carriers: Vec<_> = EventMember::ALL
-        .iter()
-        .copied()
-        .filter(|m| m.carries_execution_id())
-        .collect();
-    assert_eq!(carriers.len(), 4, "four session.execution.* members");
-    for member in carriers {
-        assert!(
-            member.as_str().starts_with("session.execution."),
-            "{} is not an execution member",
-            member.as_str()
-        );
-    }
-}
-
-#[test]
-fn unserved_members_are_exactly_the_measured_three() {
-    // Measured at base 151edd66 against the eleven-member
-    // `dogfood_event_closure!` in `crates/grapt-api/src/wire/events.rs`. When
-    // an emitter lands this reddens, and re-measuring is the point: the client
-    // must not carry a stale claim about what the engine serves.
-    let unserved: BTreeSet<&'static str> = EventMember::ALL
-        .iter()
-        .copied()
-        .filter(|m| !m.is_served_today())
-        .map(EventMember::as_str)
-        .collect();
-    let expected: BTreeSet<&'static str> = [
-        "session.created",
-        "session.execution.started",
-        "session.idle",
-    ]
-    .into_iter()
-    .collect();
-    assert_eq!(
-        unserved, expected,
-        "the served/unserved split drifted; re-measure against grapt-api's event closure"
-    );
-    assert_eq!(
-        EventMember::ALL.len() - unserved.len(),
-        19,
-        "the sixteen previously served members, plus session.status admitted by the \
-         SESSION-QUIESCENCE emitter (re-measured at base c755c828), plus \
-         session.continuity.attention"
     );
 }
 

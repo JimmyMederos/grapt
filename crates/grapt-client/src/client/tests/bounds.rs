@@ -209,22 +209,16 @@ fn a_truncated_older_history_is_named_not_laundered_into_a_whole_one() {
 }
 
 #[test]
-fn a_complete_readable_page_does_earn_liveness() {
+fn a_complete_readable_page_does_earn_liveness() -> Result<(), Box<dyn std::error::Error>> {
     // The positive control. A refusal that fired on every page would satisfy
     // the witness above while making the client permanently degraded.
     let mut client = Client::new(ContractDouble::new(), Bounds::PRODUCTION);
     if let Err(error) = client.select_first_offer() {
         panic!("the double must offer a selection: {error}");
     }
-    let Ok(id) = client.create_session() else {
-        panic!("create")
-    };
-    let Ok(()) = client.submit_prompt("hello") else {
-        panic!("prompt")
-    };
-    let Ok(()) = client.reconcile(&id) else {
-        panic!("reconcile")
-    };
+    let id = client.create_session()?;
+    client.submit_prompt("hello")?;
+    client.reconcile(&id)?;
     let Ok(_) = client.pump() else { panic!("pump") };
     assert!(
         client.stream_state().is_live(),
@@ -240,6 +234,7 @@ fn a_complete_readable_page_does_earn_liveness() {
         0,
         "and nothing was degraded"
     );
+    Ok(())
 }
 
 #[test]
@@ -478,8 +473,13 @@ fn the_producers_session_store_is_bounded_exactly_and_refuses_visibly() {
     ) else {
         panic!("catalog identities parse")
     };
-    let Ok(body) = crate::wire::encode_session_create(&agent, &model, &provider, "/work/project-a")
-    else {
+    let Ok(body) = crate::wire::encode_session_create_choice(
+        &agent,
+        &model,
+        &provider,
+        "/work/project-a",
+        None,
+    ) else {
         panic!("encode")
     };
     let Ok(request) = WireRequest::new(Operation::Session(SessionOperation::Create), None, None)
@@ -651,7 +651,7 @@ fn the_producers_compaction_record_is_bounded_and_refuses_past_it() {
         ) else {
             panic!("compact must address");
         };
-        let Ok(body) = crate::wire::encode_compact() else {
+        let Ok(body) = crate::wire::encode_compact_with_instructions(None) else {
             panic!("compact must encode");
         };
         match double.call(&request.with_body(body)) {

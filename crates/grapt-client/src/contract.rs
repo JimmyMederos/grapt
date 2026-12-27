@@ -21,9 +21,7 @@
 //! The vocabulary retains the frozen members and the existing tool lifecycle
 //! extension: version-1 openings and version-2 terminals refresh durable rows.
 //! These hints never render their payloads as tool results.
-//! So the compatibility vocabulary below preserves the FROZEN one. [`EventMember::is_served_today`]
-//! records the gap explicitly, as a fact the client can report, rather than as
-//! an absence nobody wrote down.
+//! So the compatibility vocabulary below preserves the FROZEN one.
 //!
 //! ## The durable/live asymmetry
 //!
@@ -162,21 +160,6 @@ impl EventMember {
         )
     }
 
-    /// The three terminal outcomes of one execution.
-    ///
-    /// `session.idle` is NOT a terminal outcome. It is a session-level
-    /// quiescence signal the frozen union declares WITHOUT a `durable` block,
-    /// and rendering it as a terminal is precisely the mistake that would show
-    /// a settled run that never settled.
-    pub fn is_execution_terminal(self) -> bool {
-        matches!(
-            self,
-            EventMember::ExecutionSucceeded
-                | EventMember::ExecutionFailed
-                | EventMember::ExecutionInterrupted
-        )
-    }
-
     /// Whether the frozen record REQUIRES a `durable` block on this member.
     ///
     /// The match is EXHAUSTIVE with no wildcard on purpose. Adding a member
@@ -217,58 +200,6 @@ impl EventMember {
     /// direction or the other.
     pub fn requires_created(self) -> bool {
         !matches!(self, EventMember::ServerConnected)
-    }
-
-    /// The four `session.execution.*` members, the only ones the frozen record
-    /// gives an `executionID`.
-    ///
-    /// Attribution reads this. A start or terminal carrying no execution id is
-    /// MISSING EVIDENCE, and a projection that counted such frames globally
-    /// could not tell one execution settling twice from two executions
-    /// settling once each.
-    pub fn carries_execution_id(self) -> bool {
-        matches!(self, EventMember::ExecutionStarted) || self.is_execution_terminal()
-    }
-
-    /// Whether `grapt-api`'s wire closure emits this member TODAY.
-    ///
-    /// This is a measured fact about the current engine, not a property of the
-    /// contract, and it is recorded so the client can say "the contract
-    /// promises this and nothing emits it yet" instead of rendering a silent
-    /// hole. Measured at base `151edd66` against the eleven-member
-    /// `dogfood_event_closure!` in `crates/grapt-api/src/wire/events.rs`, and
-    /// re-measured at base `c755c828` when the SESSION-QUIESCENCE emitter
-    /// admitted `session.status` to the
-    /// twelve-member closure.
-    ///
-    /// When another emitter lands, this function changes and
-    /// `unserved_members_are_exactly_the_measured_three` fails until somebody
-    /// re-measures. That failure is the point.
-    pub fn is_served_today(self) -> bool {
-        match self {
-            EventMember::SessionCreated
-            | EventMember::ExecutionStarted
-            | EventMember::SessionIdle => false,
-            EventMember::ServerConnected
-            | EventMember::ReasoningStarted
-            | EventMember::ReasoningDelta
-            | EventMember::ReasoningEnded
-            | EventMember::TextStarted
-            | EventMember::TextDelta
-            | EventMember::TextEnded
-            | EventMember::UsageUpdated
-            | EventMember::ToolProgress
-            | EventMember::ToolInputStarted
-            | EventMember::ToolCalled
-            | EventMember::ToolSuccess
-            | EventMember::ToolFailed
-            | EventMember::ExecutionSucceeded
-            | EventMember::ExecutionFailed
-            | EventMember::ExecutionInterrupted
-            | EventMember::SessionStatus
-            | EventMember::MailAttention
-            | EventMember::ContinuityAttention => true,
-        }
     }
 }
 

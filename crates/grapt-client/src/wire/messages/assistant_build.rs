@@ -2,8 +2,7 @@
 use super::*;
 use grapt_api::wire::{
     SessionMessageAssistantDtoContentItem as ContentItem, SessionMessageAssistantDtoFinish,
-    SessionMessageAssistantToolDtoState, SessionMessageInfoDto, SessionStructuredErrorDto,
-    TokenUsageInfoDto,
+    SessionMessageInfoDto, SessionStructuredErrorDto, TokenUsageInfoDto,
 };
 
 /// The time every built row carries.
@@ -161,136 +160,24 @@ fn assistant_row(
     )))
 }
 
-/// What a built tool row should say it was doing.
-///
-/// The double needs every arm the contract has, or the client's rendering of an
-/// errored or completed call would have no witness at all.
-#[derive(Debug, Clone)]
-pub enum ToolStateDouble {
-    Running,
-    Completed {
-        input: String,
-        output: String,
-    },
-    Error {
-        input: String,
-        kind: String,
-        message: String,
-    },
-}
-
-pub fn assistant_tool_message(id: &str, name: &str) -> Result<SessionMessageInfoDto, WireError> {
-    assistant_tool_message_in(id, name, "call_000000000001", ToolStateDouble::Running)
-}
-
+/// Build one assistant message carrying a single tool call.
 pub fn assistant_tool_message_in(
     id: &str,
     name: &str,
     call_id: &str,
-    state: ToolStateDouble,
+    state: DurableToolState,
 ) -> Result<SessionMessageInfoDto, WireError> {
-    use grapt_api::wire::{
-        SessionMessageAssistantToolDto, SessionMessageAssistantToolDtoTime,
-        SessionMessageAssistantToolDtoType,
+    let tool = DurableTool {
+        duration_ms: None,
+        id: WireId::parse(call_id.to_owned()).ok_or_else(|| WireError::Invalid {
+            what: "tool call id",
+            value: call_id.to_owned(),
+        })?,
+        name: name.to_owned(),
+        state,
+        progress: Vec::new(),
     };
-    let message_id = message_id(id)?;
-    let call = WireId::parse(call_id.to_owned()).ok_or_else(|| WireError::Invalid {
-        what: "tool call id",
-        value: call_id.to_owned(),
-    })?;
-    let state = double_state(&state)?;
-    let tool = SessionMessageAssistantToolDto {
-        kind: Required::new(SessionMessageAssistantToolDtoType::Tool),
-        id: Required::new(call),
-        name: Required::new(dto_string(name)?),
-        executed: Optional::absent(),
-        provider_state: Optional::absent(),
-        provider_result_state: Optional::absent(),
-        state: Required::new(state),
-        time: Required::new(SessionMessageAssistantToolDtoTime::new(
-            Required::new(finite(BUILT_AT)?),
-            Optional::absent(),
-            Optional::absent(),
-        )),
-    };
-    assistant_row(
-        message_id,
-        vec![ContentItem::Tool(Box::new(tool))],
-        Optional::absent(),
-        Optional::absent(),
-        None,
-    )
-}
-
-fn double_state(state: &ToolStateDouble) -> Result<SessionMessageAssistantToolDtoState, WireError> {
-    use grapt_api::wire::{
-        SessionMessageToolStateCompletedDto, SessionMessageToolStateCompletedDtoStatus,
-        SessionMessageToolStateErrorDto, SessionMessageToolStateErrorDtoStatus,
-        SessionMessageToolStateRunningDto, SessionMessageToolStateRunningDtoStatus, ToolContentDto,
-        ToolTextContentDto, ToolTextContentDtoType,
-    };
-    Ok(match state {
-        ToolStateDouble::Running => SessionMessageAssistantToolDtoState::Running(Box::new(
-            SessionMessageToolStateRunningDto::new(
-                Required::new(SessionMessageToolStateRunningDtoStatus::Running),
-                Required::new(tool_input("{}")?),
-                Required::new(empty_object()?),
-            ),
-        )),
-        ToolStateDouble::Completed { input, output } => {
-            let content = BoundedVec::try_new(vec![ToolContentDto::TextContent(Box::new(
-                ToolTextContentDto::new(
-                    Required::new(ToolTextContentDtoType::Text),
-                    Required::new(dto_string(output)?),
-                ),
-            ))])
-            .map_err(|reason| WireError::Invalid {
-                what: "tool content",
-                value: reason.to_owned(),
-            })?;
-            SessionMessageAssistantToolDtoState::Completed(Box::new(
-                SessionMessageToolStateCompletedDto::new(
-                    Required::new(SessionMessageToolStateCompletedDtoStatus::Completed),
-                    Required::new(tool_input(input)?),
-                    Required::new(content),
-                    Optional::absent(),
-                ),
-            ))
-        }
-        ToolStateDouble::Error {
-            input,
-            kind,
-            message,
-        } => SessionMessageAssistantToolDtoState::Error(Box::new(
-            SessionMessageToolStateErrorDto::new(
-                Required::new(SessionMessageToolStateErrorDtoStatus::Error),
-                Required::new(tool_input(input)?),
-                Required::new(structured_error(kind, message)?),
-                Optional::absent(),
-                Optional::absent(),
-            ),
-        )),
-    })
-}
-
-/// A tool input object, decoded from its JSON text as the wire would carry it.
-fn tool_input(text: &str) -> Result<grapt_api::wire::ToolInputObject, WireError> {
-    let invalid = || WireError::Invalid {
-        what: "tool input",
-        value: text.to_owned(),
-    };
-    let value: serde_json::Value = serde_json::from_str(text).map_err(|_| invalid())?;
-    serde_json::from_value(value).map_err(|_| invalid())
-}
-
-/// `OpenObject` has no public constructor, so an empty one is DECODED through
-/// its own `Deserialize` — the same route the wire takes. A parallel
-/// constructor would be a second way to build a contract value.
-fn empty_object() -> Result<grapt_api::wire::OpenObject, WireError> {
-    serde_json::from_slice(b"{}").map_err(|error| WireError::Invalid {
-        what: "open object",
-        value: error.to_string(),
-    })
+    assistant_message(id, &[MessageItem::Tool(tool)], None, None, None)
 }
 
 #[cfg(test)]
@@ -300,7 +187,7 @@ mod tests {
     #[test]
     fn malformed_input_is_reported_before_an_oversized_name() {
         let name = "n".repeat(grapt_api::wire::limits::MAX_DTO_STRING_BYTES + 1);
-        let state = ToolStateDouble::Completed {
+        let state = DurableToolState::Completed {
             input: "not json".to_owned(),
             output: String::new(),
         };

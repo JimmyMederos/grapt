@@ -29,7 +29,7 @@ use crate::contract::{
     CatalogOperation, EventEnvelope, FormOperation, McpOperation, Operation, PermissionOperation,
     SessionOperation,
 };
-use crate::cursor::{Admission, GapReason, StreamState};
+use crate::cursor::{Admission, StreamState};
 use crate::projection::{ProjectionError, SessionView};
 #[cfg(test)]
 use crate::transport::Transport;
@@ -807,14 +807,6 @@ impl<C: Connection> Client<C> {
         self.catalogs
             .set_subagent_model(crate::wire::decode_subagent_model(&bytes)?);
         Ok(())
-    }
-
-    /// The reason the client is reconciling, if it is.
-    pub fn gap_reason(&self) -> Option<&GapReason> {
-        match self.stream.cursor.state() {
-            StreamState::Reconciling { reason } => Some(reason),
-            StreamState::Live => None,
-        }
     }
 
     /// Whether the event stream is currently being replaced after a

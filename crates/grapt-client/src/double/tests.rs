@@ -100,11 +100,6 @@ fn the_double_serves_frozen_members_the_engine_has_no_emitter_for() {
         EventMember::SessionIdle,
     ] {
         assert!(
-            !unserved.is_served_today(),
-            "{} is one of the three the engine does not emit",
-            unserved.as_str()
-        );
-        assert!(
             members.contains(&unserved),
             "the double must serve {} anyway",
             unserved.as_str()

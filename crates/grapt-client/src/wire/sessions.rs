@@ -303,14 +303,6 @@ pub fn encode_prompt(text: &str) -> Result<Vec<u8>, WireError> {
     Ok(bytes)
 }
 
-/// Startup provenance is public presentation metadata, never permission authority.
-pub fn encode_seat_startup(
-    text: &str,
-    id: &WireId<grapt_types::MessageId>,
-) -> Result<Vec<u8>, WireError> {
-    encode_submission(text, id, &[], super::SubmissionOrigin::SeatStartup)
-}
-
 pub fn encode_submission(
     text: &str,
     id: &WireId<grapt_types::MessageId>,
@@ -407,12 +399,6 @@ pub fn encode_fork(before: Option<&WireId<grapt_types::MessageId>>) -> Result<Ve
     Ok(bytes)
 }
 
-/// Encode a real `CompactRequestDto`, validated by the real decoder. The
-/// server mints the compaction id, so the body names none.
-pub fn encode_compact() -> Result<Vec<u8>, WireError> {
-    encode_compact_with_instructions(None)
-}
-
 pub fn encode_compact_with_instructions(instructions: Option<&str>) -> Result<Vec<u8>, WireError> {
     let mut body = serde_json::json!({});
     if let Some(instructions) = instructions {
@@ -464,26 +450,11 @@ pub fn decode_reconciled(bytes: &[u8]) -> Result<u64, WireError> {
 
 /// Encode a real `SessionCreateRequestDto`, validated by the real decoder.
 ///
-/// The request carries the whole selection — agent, model reference and the
-/// project's directory as the `Location.Ref` — because those are the fields the
-/// frozen record declares and because a session created without them is created
-/// against whatever the server defaults to. The user would then be chatting to
-/// an agent and a model they never chose, with a screen that says otherwise.
-///
-/// This function takes the selection by VALUE rather than accepting `None`s: a
-/// caller with an incomplete selection is refused earlier, by
-/// `Client::create_session` (in `grapt-client`), where the refusal can name what is
-/// missing.
-pub fn encode_session_create(
-    agent: &AgentWireId,
-    model: &ModelWireId,
-    provider: &ProviderWireId,
-    directory: &str,
-) -> Result<Vec<u8>, WireError> {
-    encode_session_create_choice(agent, model, provider, directory, None)
-}
-
-/// Carry the complete chosen model coordinate on initial session creation.
+/// The request carries the whole selection: the agent, the complete chosen
+/// model coordinate and the project's directory as the `Location.Ref`. A
+/// session created without them is created against whatever the server
+/// defaults to, so an incomplete selection is refused earlier, by
+/// `Client::create_session`, where the refusal can name what is missing.
 pub fn encode_session_create_choice(
     agent: &AgentWireId,
     model: &ModelWireId,

@@ -15,7 +15,7 @@ fn synthetic_prompts_keep_their_origin_and_full_text() -> Result<(), Box<dyn std
     let session = session_id("ses_automated")?;
     let mut view = crate::projection::SessionView::new(&session);
     view.apply_durable(&page.messages[0], crate::Bounds::PRODUCTION)?;
-    assert_eq!(view.user_row_count(), 1);
+    assert_eq!(view.slices.len(), 1);
     assert_eq!(view.slices[0].kind, crate::SliceKind::Automated);
     assert_eq!(view.slices[0].text, "PRIVATE_WAKE_PACKET\nsecond line");
     Ok(())

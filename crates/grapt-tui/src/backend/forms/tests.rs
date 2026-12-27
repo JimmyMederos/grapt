@@ -533,7 +533,6 @@ fn global_reads_refuse_scope_and_owner_changes_and_fresh_schema_changes_block_wr
         actual.owner = grapt_client::wire::FormOwner::Unattributed("unknown".into());
     }
     assert!(client.refresh_location_forms().is_err());
-    assert!(client.location_form(&location, &row.id).is_err());
     assert!(execute(&mut client, request.clone()).state.is_none());
     if let Some((_, actual, _)) = client.peer_mut().global.as_mut() {
         actual.owner = grapt_client::wire::FormOwner::Global;

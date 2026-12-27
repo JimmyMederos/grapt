@@ -258,8 +258,13 @@ fn durable_error(kind: &str, message: &str) -> Option<crate::wire::DurableError>
     })
 }
 
+/// A call still running, with no arguments.
+fn running() -> crate::wire::DurableToolState {
+    crate::wire::DurableToolState::Running { input: "{}".into() }
+}
+
 /// Rebuild a view from tool rows, through the REAL codec.
-fn rebuilt_tools(rows: Vec<(&str, &str, &str, crate::wire::ToolStateDouble)>) -> SessionView {
+fn rebuilt_tools(rows: Vec<(&str, &str, &str, crate::wire::DurableToolState)>) -> SessionView {
     let mut messages = Vec::new();
     for (message_id, name, call_id, state) in rows {
         let Ok(message) = crate::wire::assistant_tool_message_in(message_id, name, call_id, state)

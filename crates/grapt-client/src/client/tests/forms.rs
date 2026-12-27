@@ -6,19 +6,16 @@
 use super::*;
 
 #[test]
-fn a_pending_form_is_rendered_from_the_real_list_route_and_scoped_to_its_session() {
+fn a_pending_form_is_rendered_from_the_real_list_route_and_scoped_to_its_session(
+) -> Result<(), Box<dyn std::error::Error>> {
     // Forms are read through `v2.session.form.list`, decoded as the real
     // `SessionFormListResponseDto`. The scoping is the part worth witnessing:
     // the floor-wide list would attribute another session's question to this
     // transcript, which is the same class of defect as rendering another
     // session's events.
     let mut client = client();
-    let Ok(first) = client.create_session() else {
-        panic!("create")
-    };
-    let Ok(second) = client.create_session() else {
-        panic!("create")
-    };
+    let first = client.create_session()?;
+    let second = client.create_session()?;
     let Some(raised) = client
         .peer_mut()
         .raise_form(&first, "which branch should I work on?")
@@ -33,18 +30,14 @@ fn a_pending_form_is_rendered_from_the_real_list_route_and_scoped_to_its_session
     };
 
     // `second` is selected, so its own question is the one on screen.
-    let Ok(()) = client.refresh_forms() else {
-        panic!("forms")
-    };
+    client.refresh_forms()?;
     assert_eq!(client.forms().len(), 1);
     assert_eq!(client.forms()[0].title, "another session's question");
 
     // Selecting the first session picks up ITS pending question, without a
     // separate call: a run waiting on a form must not look like one that
     // simply stopped.
-    let Ok(()) = client.select(&first) else {
-        panic!("select")
-    };
+    client.select(&first)?;
     assert_eq!(client.forms().len(), 1, "one session, one question");
     let form = &client.forms()[0];
     assert_eq!(form.id, raised);
@@ -60,6 +53,7 @@ fn a_pending_form_is_rendered_from_the_real_list_route_and_scoped_to_its_session
         !form.fields[1].required,
         "an absent `required` is not required, rather than defaulted to true"
     );
+    Ok(())
 }
 
 #[test]
@@ -265,7 +259,7 @@ fn a_form_owned_by_something_that_is_not_a_session_is_rendered_rather_than_refus
     // sentinel at the wire edge — so a client would have dropped every
     // elicitation form and shown nothing where the product had asked a
     // question. Carrying the owner as what it is renders it instead.
-    let Ok(rendered) = crate::wire::decode_form_requests(
+    let Ok((_, rendered)) = crate::wire::decode_location_forms(
         br#"{"location":{"directory":"/work/project-a","project":{"id":"prj_double_a","directory":"/work/project-a"}},"data":[{"id":"frm_000000000001","sessionID":"global","title":"an elicitation","fields":[{"key":"token","type":"string"}]}]}"#,
     ) else {
         panic!("a non-session owner must not refuse the row")
@@ -286,35 +280,26 @@ fn a_form_owned_by_something_that_is_not_a_session_is_rendered_rather_than_refus
 }
 
 #[test]
-fn a_permission_can_be_listed_allowed_and_denied() {
+fn a_permission_can_be_listed_allowed_and_denied() -> Result<(), Box<dyn std::error::Error>> {
     // Deliverable 2. Allow and deny are the same route with different bodies,
     // and settling removes the ask from the outstanding list.
     let mut client = client();
-    let Ok(id) = client.create_session() else {
-        panic!("create");
-    };
+    let id = client.create_session()?;
     let first = seed_ask(client.peer_mut(), &id, "write a file");
     let second = seed_ask(client.peer_mut(), &id, "run a command");
 
-    let Ok(()) = client.refresh_permissions() else {
-        panic!("permission list")
-    };
+    client.refresh_permissions()?;
     assert_eq!(client.permissions().len(), 2);
 
-    let Ok(()) = client.reply_permission(&id, &first, crate::wire::PermissionReplyChoice::Once)
-    else {
-        panic!("allow")
-    };
+    client.reply_permission(&id, &first, crate::wire::PermissionReplyChoice::Once)?;
     assert_eq!(client.permissions().len(), 1, "the allowed ask is settled");
 
-    let Ok(()) = client.reply_permission(&id, &second, crate::wire::PermissionReplyChoice::Reject)
-    else {
-        panic!("deny")
-    };
+    client.reply_permission(&id, &second, crate::wire::PermissionReplyChoice::Reject)?;
     assert!(
         client.permissions().is_empty(),
         "the denied ask is settled too"
     );
+    Ok(())
 }
 
 #[test]

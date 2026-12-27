@@ -23,22 +23,12 @@ impl<C: Connection> Client<C> {
         self.submit_with_origin(text, files, SubmissionOrigin::Composer)
     }
 
-    /// A locally queued follow-up waits for any concurrently started execution.
-    /// Its uncertain retry retains that delivery mode and never clears a composer.
-    pub fn submit_queued_prompt(
-        &mut self,
-        text: &str,
-        files: &[grapt_api::wire::PromptInputFileAttachmentDto],
-    ) -> Result<(), ClientError> {
-        self.submit_with_origin(text, files, SubmissionOrigin::Followup)
-    }
-
     /// Prepared-seat input uses explicit provenance, including uncertain retries.
     pub fn submit_seat_startup(&mut self, text: &str) -> Result<(), ClientError> {
         self.submit_with_origin(text, &[], SubmissionOrigin::SeatStartup)
     }
 
-    fn submit_with_origin(
+    pub(super) fn submit_with_origin(
         &mut self,
         text: &str,
         files: &[grapt_api::wire::PromptInputFileAttachmentDto],

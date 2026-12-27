@@ -234,22 +234,6 @@ impl SessionView {
         }
     }
 
-    /// The number of user rows in the transcript: one per turn. The
-    /// durable re-list stamps no terminal, so the rows order the terminals
-    /// it carries — a new turn's terminal arrives with its new row (the
-    /// User arm), and a re-list of an unchanged history adds none.
-    pub fn user_row_count(&self) -> usize {
-        self.slices
-            .iter()
-            .filter(|slice| {
-                matches!(
-                    slice.kind,
-                    SliceKind::User | SliceKind::Automated | SliceKind::SeatStartup
-                )
-            })
-            .count()
-    }
-
     /// Close the slice an unfinished durable answer left open. It is kept
     /// open for that answer's live deltas, but one left unfinished by an
     /// interrupt or a lost process must not take a later answer's text.
