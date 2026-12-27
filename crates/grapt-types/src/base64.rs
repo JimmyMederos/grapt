@@ -157,6 +157,8 @@ mod tests {
             Some(sample.to_vec())
         );
         assert_eq!(decode_url_safe_no_pad(&url_encoded), Some(sample.to_vec()));
+        assert_eq!(decode_standard_canonical("-__-"), None);
+        assert_eq!(decode_url_safe_no_pad("+//+"), None);
         assert_eq!(decode_standard_canonical(&url_encoded), None);
         assert_eq!(decode_url_safe_no_pad(&std_encoded), None);
         assert_eq!(decode_standard_canonical(""), Some(Vec::new()));

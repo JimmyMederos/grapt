@@ -293,7 +293,8 @@
         {"id": "retained-event-store", "argv": ["cargo", "+1.97.1", "test", "-p", "grapt-store", "--lib", "--no-fail-fast"], "timeout_ms": 1200000},
         {"id": "retained-runtime", "argv": ["cargo", "+1.97.1", "test", "-p", "grapt-runtime", "--lib", "--no-fail-fast"], "timeout_ms": 1200000},
         {"id": "retained-api", "argv": ["cargo", "+1.97.1", "test", "-p", "grapt-api", "--lib", "--no-fail-fast"], "timeout_ms": 1200000},
-        {"id": "retained-product", "argv": ["cargo", "+1.97.1", "test", "-p", "grapt-product", "--lib", "--bin", "grapt-server", "--test", "product_root", "--test", "dependency_direction", "--no-fail-fast"], "timeout_ms": 1200000}
+        {"id": "retained-product", "argv": ["cargo", "+1.97.1", "test", "-p", "grapt-product", "--lib", "--bin", "grapt-server", "--test", "product_root", "--no-fail-fast"], "timeout_ms": 1200000},
+        {"id": "retained-product-dependency-direction", "argv": ["cargo", "+1.97.1", "test", "-p", "grapt-product", "--test", "integration", "dependency_direction::", "--no-fail-fast"], "timeout_ms": 600000}
       ],
       "resource_class": "focused",
       "timeout_ms": 1200000,

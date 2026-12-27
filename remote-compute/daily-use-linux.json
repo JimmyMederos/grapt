@@ -672,11 +672,24 @@
             "grapt-server",
             "--test",
             "product_root",
-            "--test",
-            "dependency_direction",
             "--no-fail-fast"
           ],
           "timeout_ms": 1200000
+        },
+        {
+          "id": "retained-product-dependency-direction",
+          "argv": [
+            "cargo",
+            "+1.97.1",
+            "test",
+            "-p",
+            "grapt-product",
+            "--test",
+            "integration",
+            "dependency_direction::",
+            "--no-fail-fast"
+          ],
+          "timeout_ms": 600000
         }
       ],
       "resource_class": "focused",
@@ -1357,6 +1370,8 @@
             "test",
             "-p",
             "grapt-provider",
+            "--features",
+            "frozen-fixture",
             "--test",
             "integration",
             "d2_transcripts::",
