@@ -28,6 +28,7 @@ use crate::decode_sink::BlockState;
 use crate::decode_sink::{DecodeSink, ToolAccumulations};
 use crate::fragment::{AttemptFragment, ProviderFailureClass};
 use crate::transport::capture::{CaptureOutcome, CaptureTap};
+use crate::transport::client_pool::ConnectionLeaseGuard;
 use crate::transport::framing::{FrameItem, Framing};
 use crate::transport::slot::AttemptSlot;
 
@@ -155,15 +156,19 @@ pub struct ProviderStream {
     /// this type doing anything.
     capture: Option<CaptureTap>,
     timing: Option<crate::transport::dispatch::DispatchTiming>,
+    /// Evicts this attempt's pooled client generation if the stream hits a
+    /// transport/framing fault or is dropped before reaching a clean terminal.
+    connection_guard: Option<ConnectionLeaseGuard>,
 }
 
 impl ProviderStream {
-    pub(crate) fn new(
+    pub(super) fn new(
         response: reqwest::Response,
         route: RouteDecoder,
         slot: AttemptSlot,
         capture: Option<CaptureTap>,
         timing: Option<crate::transport::dispatch::DispatchTiming>,
+        connection_guard: ConnectionLeaseGuard,
     ) -> Self {
         let http_status = response.status().as_u16();
         let mut pending = std::collections::VecDeque::new();
@@ -187,6 +192,7 @@ impl ProviderStream {
             slot: Some(slot),
             capture,
             timing,
+            connection_guard: Some(connection_guard),
         }
     }
 
@@ -447,6 +453,9 @@ impl ProviderStream {
         self.observe_usage(pending);
         if terminated {
             self.finished = true;
+            if let Some(mut guard) = self.connection_guard.take() {
+                guard.disarm();
+            }
             self.response = None;
             // A terminal frees capacity here, not when the caller
             // eventually drops the object.
@@ -507,6 +516,9 @@ impl ProviderStream {
         self.observe_usage(pending);
         if terminated {
             self.finished = true;
+            if let Some(mut guard) = self.connection_guard.take() {
+                guard.disarm();
+            }
             self.response = None;
             self.slot = None;
             self.timing = None;
@@ -552,6 +564,9 @@ impl ProviderStream {
         self.pending.push_back(fragment);
         self.diagnose_terminal(pending, None);
         self.finished = true;
+        // Drop the armed guard now so a retry does not wait for the caller to
+        // drop this stream before opening a fresh connection.
+        self.connection_guard = None;
         self.response = None;
         self.slot = None;
         self.timing = None;

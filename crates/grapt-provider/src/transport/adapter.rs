@@ -36,7 +36,7 @@ use crate::replay::ReplayCoordinates;
 use crate::request::ProviderRequest;
 use crate::route::ProviderEndpoint;
 use crate::transport::capture::CaptureExchange;
-use crate::transport::client_pool::{ClientFactory, ScopedClients};
+use crate::transport::client_pool::{ClientFactory, PooledClient, ScopedClients};
 use crate::transport::slot::{ActiveAttempts, AttemptSlot};
 use crate::transport::stream::{ProviderStream, RouteDecoder};
 
@@ -434,7 +434,10 @@ impl ProviderAdapter {
             .with_routing(session_header, turn_state)
         })();
         let decoder = decoder_for(&input, usage_only)?;
-        let client = self.clients.for_attempt(&input.lease, &input.endpoint)?;
+        let PooledClient {
+            generation: client_generation,
+            client,
+        } = self.clients.for_attempt(&input.lease, &input.endpoint)?;
         let wire_bytes = u64::try_from(body.len()).unwrap_or(u64::MAX);
         let request = self
             .headers(&client, &input, family, turn_state)?
@@ -443,6 +446,7 @@ impl ProviderAdapter {
         let error_lease = Some(input.lease);
         Ok(StagedAttempt {
             clients: self.clients.clone(),
+            client_generation,
             wire_bytes,
             request_fingerprint,
             diagnostic_model: input.request.model().clone(),
@@ -480,6 +484,7 @@ impl ProviderAdapter {
 )]
 pub(crate) struct StagedAttempt {
     clients: ScopedClients,
+    client_generation: u64,
     wire_bytes: u64,
     request_fingerprint: Option<crate::RequestFingerprint>,
     diagnostic_session: Option<grapt_types::SessionId>,
