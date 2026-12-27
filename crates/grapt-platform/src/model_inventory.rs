@@ -4,15 +4,17 @@
 //! discovery snapshot determines which of its models may actually be issued.
 //! Reading metadata never creates a connection to another provider.
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::{self, Read};
+use std::io;
 use std::path::Path;
 
+use grapt_connections::catalog::ProfileCatalog;
 use grapt_types::{
     AccountId, BaseModelId, CredentialVersion, ModelCatalogRecord, ModelFamilyId, ModelId,
     ModelVariantId, ProviderId,
 };
 use serde_json::Value;
 
+mod catalog;
 mod compose;
 use compose::SignIns;
 pub use compose::{composed_catalogs_advice, ComposedCatalog, SignInStamp, COMPOSED_CATALOGS};
@@ -408,13 +410,14 @@ impl ModelInventory {
         window: Option<u64>,
     ) -> Result<Self, InventoryError> {
         check_account_count(accounts.len())?;
-        let public = read(root, "model-catalog.json")?;
+        let bytes = catalog::read_bytes(root, catalog::FILE)?;
+        let public = catalog::parse(&bytes)?;
         Self::load_with_public(root, public, accounts, window, None)
     }
 
     fn load_with_public(
         root: &Path,
-        public: Value,
+        public: ProfileCatalog<'_>,
         accounts: &[InventoryAccount],
         window: Option<u64>,
         replacement: Option<(&ProviderId, &[u8])>,
@@ -429,9 +432,9 @@ impl ModelInventory {
                 account.provider.clone(),
                 match replacement {
                     Some((provider, bytes)) if provider == &account.provider => {
-                        decode_listing(discovery_name(&account.discovery)?, bytes)?
+                        catalog::decode_listing(discovery_name(&account.discovery)?, bytes)?
                     }
-                    _ => read(root, discovery_name(&account.discovery)?)?,
+                    _ => catalog::read_listing(root, discovery_name(&account.discovery)?)?,
                 },
                 account.metadata,
                 account.shape,
@@ -479,7 +482,7 @@ impl ModelInventory {
         window: Option<u64>,
     ) -> Result<Self, InventoryError> {
         Self::compose_with_aliases(
-            public,
+            public.into(),
             accounts,
             window,
             &BTreeMap::new(),
@@ -827,46 +830,6 @@ fn discovery_name(name: &str) -> Result<&str, InventoryError> {
     Ok(name)
 }
 
-fn read(root: &Path, name: &str) -> Result<Value, InventoryError> {
-    let path = root.join(name);
-    let file = std::fs::File::open(&path).map_err(|error| InventoryError::Unreadable {
-        name: name.to_owned(),
-        source: error,
-    })?;
-    if !file
-        .metadata()
-        .map_err(|source| InventoryError::Io {
-            step: "metadata",
-            source,
-        })?
-        .is_file()
-    {
-        return Err(InventoryError::NotAFile {
-            name: name.to_owned(),
-        });
-    }
-    let mut bytes = Vec::new();
-    file.take(MAX_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|source| InventoryError::Io {
-            step: "read",
-            source,
-        })?;
-    decode_listing(name, &bytes)
-}
-
-fn decode_listing(name: &str, bytes: &[u8]) -> Result<Value, InventoryError> {
-    if bytes.len() as u64 > MAX_BYTES {
-        return Err(InventoryError::TooLarge {
-            name: name.to_owned(),
-        });
-    }
-    serde_json::from_slice(bytes).map_err(|error| InventoryError::Malformed {
-        name: name.to_owned(),
-        source: error,
-    })
-}
-
 #[cfg(test)]
 #[path = "model_inventory_bounds_tests.rs"]
 mod bounds_tests;
@@ -904,6 +867,8 @@ mod tests {
         let inventory = ModelInventory::decode(public, vec![(provider.clone(), account)])?;
         assert_eq!(inventory.providers.len(), 2);
         assert!(inventory.providers.contains_key("openrouter"));
+        assert!(inventory.providers["openrouter"].get("models").is_none());
+        assert!(inventory.providers["openai"]["models"].is_object());
         // Metadata breadth is retained, but openrouter is NOT connected: it has
         // no configured account, so it can never be issued from this inventory.
         assert_eq!(inventory.connected(), std::slice::from_ref(&provider));

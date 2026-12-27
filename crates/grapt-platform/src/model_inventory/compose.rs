@@ -57,7 +57,7 @@ pub fn composed_catalogs_advice() -> String {
 
 impl ModelInventory {
     pub(super) fn compose_with_aliases(
-        mut public: Value,
+        mut public: ProfileCatalog<'_>,
         mut accounts: Vec<(ProviderId, Value, Metadata, DiscoveryShape)>,
         window: Option<u64>,
         aliases: &BTreeMap<ProviderId, CatalogAlias>,
@@ -67,13 +67,19 @@ impl ModelInventory {
         check_account_count(accounts.len())?;
         // A profile's catalog is written once; newer public records still
         // describe models its providers have started listing since.
-        grapt_connections::catalog::merge_supplement(&mut public)?;
+        grapt_connections::catalog::merge_supplement(&mut public.providers)?;
         use grapt_types::ClockAuthority;
         let now = grapt_store::SystemClock.now().as_millis();
+        let mut catalogs = BTreeSet::new();
+        let mut codex_catalogs = BTreeSet::new();
         for (provider, listing, metadata, shape) in &mut accounts {
             let catalog = aliases
                 .get(provider)
                 .map_or(&*provider, |alias| &alias.provider);
+            catalogs.insert(catalog.as_str());
+            if *shape == DiscoveryShape::Codex {
+                codex_catalogs.insert(catalog.as_str());
+            }
             if catalog.as_str() == "openai"
                 && *metadata == Metadata::CatalogOrListing
                 && *shape == DiscoveryShape::Codex
@@ -81,32 +87,19 @@ impl ModelInventory {
                 chatgpt_window::prepare(listing, now, window)?;
             }
         }
-        let providers = public.as_object().ok_or(InventoryError::CatalogNotObject)?;
-        if providers.is_empty() || providers.len() > MAX_PROVIDERS {
-            return Err(InventoryError::OutsideBound("model catalog provider count"));
-        }
-        let mut count = 0usize;
-        for (id, row) in providers {
-            if row.get("id").and_then(Value::as_str) != Some(id.as_str()) {
-                return Err(InventoryError::ProviderIdentityDisagrees { id: id.clone() });
-            }
-            let models = row
-                .get("models")
-                .and_then(Value::as_object)
-                .ok_or_else(|| InventoryError::ProviderWithoutModels { id: id.clone() })?;
-            count = count.saturating_add(models.len());
-            if count > MAX_MODELS {
-                return Err(InventoryError::ExceedsBound {
-                    what: "model catalog",
-                    bound: "its model bound",
-                });
-            }
-        }
-        let mut projected = providers.clone();
+        let mut projected = catalog::project(public, &catalogs)?;
+        // A Codex alias and an API key can share a catalog. Only that overlap
+        // needs a copy of the row from before the listing refresh.
+        let mut originals = serde_json::Map::new();
         for (provider, added) in refreshed {
-            let models = projected
+            let row = projected
                 .get_mut(&provider)
-                .and_then(|row| row["models"].as_object_mut())
+                .ok_or(InventoryError::AbsentFromCatalog("refreshed provider"))?;
+            if codex_catalogs.contains(provider.as_str()) {
+                originals.insert(provider, row.clone());
+            }
+            let models = row["models"]
+                .as_object_mut()
                 .ok_or(InventoryError::AbsentFromCatalog("refreshed provider"))?;
             models.extend(added);
         }
@@ -122,14 +115,14 @@ impl ModelInventory {
             let catalog = aliases
                 .get(provider)
                 .map_or(provider, |alias| &alias.provider);
-            let catalogs = if *shape == DiscoveryShape::Codex {
+            let original = if *shape == DiscoveryShape::Codex {
                 codex_connections.insert(provider.as_str());
-                providers
+                originals.get(catalog.as_str())
             } else {
-                &projected
+                None
             };
-            let models = catalogs
-                .get(catalog.as_str())
+            let models = original
+                .or_else(|| projected.get(catalog.as_str()))
                 .and_then(|row| row.get("models"))
                 .and_then(Value::as_object)
                 .ok_or(InventoryError::AbsentFromCatalog("connected provider"))?;
@@ -161,8 +154,7 @@ impl ModelInventory {
                 sign_ins.record(provider, stamp, sign_in, &available[first..]);
             }
         }
-        let aliased = display_aliases(aliases, &codex_connections, providers, &projected)?;
-        projected.extend(aliased);
+        display_aliases(aliases, &codex_connections, &originals, &mut projected)?;
         Ok(Self {
             providers: projected.into_iter().collect(),
             connected,
@@ -273,27 +265,39 @@ fn display_aliases(
     aliases: &BTreeMap<ProviderId, CatalogAlias>,
     codex_connections: &BTreeSet<&str>,
     profile: &serde_json::Map<String, Value>,
-    refreshed: &serde_json::Map<String, Value>,
-) -> Result<Vec<(String, Value)>, InventoryError> {
+    refreshed: &mut serde_json::Map<String, Value>,
+) -> Result<(), InventoryError> {
     let mut rows = Vec::with_capacity(aliases.len());
     for (connection, alias) in aliases {
-        let catalogs = if codex_connections.contains(connection.as_str()) {
-            profile
+        let original = if codex_connections.contains(connection.as_str()) {
+            profile.get(alias.provider.as_str())
         } else {
-            refreshed
+            None
         };
-        let mut row = catalogs
-            .get(alias.provider.as_str())
+        // Most connections already use their catalog id. Keep the row in
+        // place unless this connection needs the pre-refresh version.
+        if connection == &alias.provider && original.is_none() {
+            continue;
+        }
+        let mut row = original
+            .or_else(|| refreshed.get(alias.provider.as_str()))
             .ok_or(InventoryError::AliasCatalogProviderAbsent)?
             .clone();
         row["id"] = connection.as_str().into();
+        rows.push((connection.as_str().to_owned(), row));
+    }
+    refreshed.extend(rows);
+    // Apply names only after each alias has copied the original metadata.
+    for (connection, alias) in aliases {
         if let Some(label) = &alias.label {
             if label.is_empty() || label.len() > 256 || label.chars().any(char::is_control) {
                 return Err(InventoryError::Invalid("connection label"));
             }
+            let row = refreshed
+                .get_mut(connection.as_str())
+                .ok_or(InventoryError::AliasCatalogProviderAbsent)?;
             row["name"] = label.as_str().into();
         }
-        rows.push((connection.as_str().to_owned(), row));
     }
-    Ok(rows)
+    Ok(())
 }

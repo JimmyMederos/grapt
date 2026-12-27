@@ -121,3 +121,34 @@ fn model_admission_refuses_before_retaining_an_excess_row() -> Result<(), Box<dy
     assert_eq!(available.len(), MAX_ISSUABLE_RECORDS);
     Ok(())
 }
+
+#[test]
+fn bundled_inventory_keeps_only_connected_model_maps() -> Result<(), Box<dyn std::error::Error>> {
+    let root = crate::tmp_guard::Dir::new("inventory-bundled")?;
+    std::fs::write(
+        root.join("model-catalog.json"),
+        grapt_connections::catalog::bundled()?,
+    )?;
+    std::fs::write(root.join("listing.json"), br#"{"data":[{"id":"o3-mini"}]}"#)?;
+    let provider = ProviderId::new("openai").ok_or("provider")?;
+    let account = InventoryAccount {
+        provider: provider.clone(),
+        catalog_provider: provider,
+        label: None,
+        discovery: "listing.json".into(),
+        metadata: Metadata::Catalog,
+        shape: DiscoveryShape::ProviderList,
+        sign_in: None,
+    };
+    let inventory = ModelInventory::load(&root, &[account], None)?;
+    assert_eq!(inventory.providers.len(), 235);
+    assert_eq!(
+        inventory.providers["openai"]["models"]["o3-mini"]["id"],
+        "o3-mini"
+    );
+    assert!(inventory
+        .providers
+        .iter()
+        .all(|(id, row)| row["id"] == *id && (id == "openai" || row.get("models").is_none())));
+    Ok(())
+}
