@@ -270,7 +270,7 @@
       "steps": [
         {"id": "shell-fmt", "argv": ["cargo", "+1.97.1", "fmt", "-p", "grapt-store", "--check"], "timeout_ms": 600000},
         {"id": "shell-clippy", "argv": ["cargo", "+1.97.1", "clippy", "-p", "grapt-store", "--all-targets", "--", "-D", "warnings"], "timeout_ms": 1200000},
-        {"id": "shell-test", "argv": ["cargo", "+1.97.1", "test", "-p", "grapt-store", "--test", "shell_schema", "--no-fail-fast"], "timeout_ms": 1200000}
+        {"id": "shell-test", "argv": ["cargo", "+1.97.1", "test", "-p", "grapt-store", "--test", "integration", "shell_schema::", "--no-fail-fast"], "timeout_ms": 1200000}
       ],
       "resource_class": "focused",
       "timeout_ms": 1200000,

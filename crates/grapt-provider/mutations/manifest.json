@@ -169,8 +169,8 @@
       "package": "grapt-provider",
       "file": "crates/grapt-provider/src/transport/stream.rs",
       "test": "codex::tests::ordinals_capacity_and_eof::a_successful_terminal_releases_capacity_before_the_object_is_dropped",
-      "old": "            // A terminal frees capacity here, not when the caller\n            // eventually drops the object.\n            self.slot = None;\n            self.timing = None;",
-      "new": "            // A terminal frees capacity here, not when the caller\n            // eventually drops the object.\n            self.timing = None;"
+      "old": "        // A terminal frees capacity here, not when the caller eventually drops the object.\n        self.slot = None;\n        self.timing = None;",
+      "new": "        // A terminal frees capacity here, not when the caller eventually drops the object.\n        self.timing = None;"
     },
     {
       "id": "Z16",
@@ -178,8 +178,8 @@
       "package": "grapt-provider",
       "file": "crates/grapt-provider/src/transport/stream.rs",
       "test": "codex::tests::ordinals_capacity_and_eof::an_error_terminal_releases_capacity_before_the_object_is_dropped",
-      "old": "        if terminated {\n            self.finished = true;\n            self.response = None;\n            // A terminal frees capacity here, not when the caller\n            // eventually drops the object.\n            self.slot = None;\n            self.timing = None;",
-      "new": "        if terminated {\n            self.finished = true;\n            self.response = None;\n            // A terminal frees capacity here, not when the caller\n            // eventually drops the object.\n            self.timing = None;"
+      "old": "        self.response = None;\n        // A terminal frees capacity here, not when the caller eventually drops the object.\n        self.slot = None;\n        self.timing = None;",
+      "new": "        self.response = None;\n        // A terminal frees capacity here, not when the caller eventually drops the object.\n        self.timing = None;"
     },
     {
       "id": "Z17",

@@ -1912,7 +1912,7 @@
     "grapt-provider::allowed_external_dependencies": {
       "total": 0.04
     },
-    "grapt-provider::d2_transcripts": {
+    "grapt-provider::integration": {
       "total": 0.035
     },
     "grapt-provider::real_credential_smoke": {
@@ -1942,7 +1942,7 @@
     "grapt-schema::compile_fail": {
       "total": 16.671
     },
-    "grapt-schema::dependency_direction": {
+    "grapt-schema::integration": {
       "total": 0.004
     },
     "grapt-schema::strict_boundary": {
@@ -1960,17 +1960,11 @@
     "grapt-session": {
       "total": 24.67
     },
-    "grapt-session::inbox": {
-      "total": 2.059
-    },
     "grapt-session::inbox_admission": {
       "total": 0.26700000000000007
     },
-    "grapt-session::instruction": {
-      "total": 0.5
-    },
     "grapt-session::integration": {
-      "total": 20.434
+      "total": 22.993
     },
     "grapt-store": {
       "total": 15.105999999999995
@@ -1991,10 +1985,7 @@
       "total": 0.868
     },
     "grapt-store::integration": {
-      "total": 11.947000000000001
-    },
-    "grapt-store::shell_schema": {
-      "total": 0.16299999999999998
+      "total": 12.11
     },
     "grapt-store::write_chokepoint": {
       "total": 13.396999999999998
@@ -2032,26 +2023,14 @@
     "grapt-types::crate_graph": {
       "total": 0.261
     },
-    "grapt-types::dependency_direction": {
-      "total": 0.035
-    },
     "grapt-types::direct_include_format": {
       "total": 8.936999999999998
     },
-    "grapt-types::model_authority_read_channels": {
-      "total": 0.07600000000000001
-    },
-    "grapt-types::no_generator_quirk_reimplementation": {
-      "total": 13.224999999999998
+    "grapt-types::integration": {
+      "total": 13.453
     },
     "grapt-types::no_god_files": {
       "total": 1.577
-    },
-    "grapt-types::usage_compat_acceptance_corpus": {
-      "total": 0.096
-    },
-    "grapt-types::version_precedence_corpus": {
-      "total": 0.021
     },
     "grapt-worktree": {
       "total": 2.532

@@ -130,13 +130,22 @@ impl ProviderAdapter {
 
 /// Whether the request asks for a provider compaction.
 fn triggers_compaction(request: &ProviderRequest) -> bool {
-    matches!(
-        request.family(),
-        ProtocolFamily::OpenAiResponses | ProtocolFamily::ChatGptCodex
-    ) && request
-        .items()
-        .iter()
-        .any(|item| matches!(item, crate::CodexInputItem::CompactionTrigger))
+    let supports_compaction = match request.family() {
+        ProtocolFamily::OpenAiResponses | ProtocolFamily::ChatGptCodex => true,
+        ProtocolFamily::GoogleGemini
+        | ProtocolFamily::CohereChat
+        | ProtocolFamily::VertexGemini
+        | ProtocolFamily::AnthropicMessages
+        | ProtocolFamily::VertexAnthropic
+        | ProtocolFamily::OpenAiCompatible
+        | ProtocolFamily::BedrockConverse
+        | ProtocolFamily::WatsonxChat => false,
+    };
+    supports_compaction
+        && request
+            .items()
+            .iter()
+            .any(|item| matches!(item, crate::CodexInputItem::CompactionTrigger))
 }
 
 pub(super) fn verify_scope(input: &AttemptInput, family: ProtocolFamily) -> Result<(), CodexError> {

@@ -82,11 +82,20 @@ pub mod profile_files {
         TooLarge,
     }
 
+    /// Whether caller authority verification runs before or after confirming
+    /// that the opened descriptor still matches the pre-open path identity.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum VerifyOrder {
+        BeforeIdentity,
+        AfterIdentity,
+    }
+
     /// Read an optional bounded, unlinked regular file without following links
     /// or blocking on FIFOs, verifying handle identity across open and running
     /// `verify` on the opened file handle before reading its bytes.
     pub fn read_bounded_unlinked(
         path: &Path,
+        order: VerifyOrder,
         verify: impl FnOnce(&Path, &File) -> io::Result<()>,
     ) -> Result<Option<Vec<u8>>, ReadBoundedError> {
         let before = match std::fs::symlink_metadata(path) {
@@ -116,6 +125,12 @@ pub mod profile_files {
         if !opened.is_file() || is_linked(&opened) {
             return Err(ReadBoundedError::TypeChanged);
         }
+        let mut verify = Some(verify);
+        if order == VerifyOrder::BeforeIdentity {
+            if let Some(check) = verify.take() {
+                check(path, &file).map_err(ReadBoundedError::AuthorityInvalid)?;
+            }
+        }
         #[cfg(windows)]
         if before_identity
             != same_file::Handle::from_file(file.try_clone().map_err(ReadBoundedError::Io)?)
@@ -130,7 +145,9 @@ pub mod profile_files {
                 return Err(ReadBoundedError::IdentityChanged);
             }
         }
-        verify(path, &file).map_err(ReadBoundedError::AuthorityInvalid)?;
+        if let Some(check) = verify.take() {
+            check(path, &file).map_err(ReadBoundedError::AuthorityInvalid)?;
+        }
         let mut bytes = Vec::new();
         file.take(DOCUMENT_BYTES as u64 + 1)
             .read_to_end(&mut bytes)

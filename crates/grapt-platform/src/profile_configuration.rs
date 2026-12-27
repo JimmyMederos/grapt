@@ -11,7 +11,7 @@ use grapt_config::{
 };
 pub use grapt_login::profile_files::{configuration_names, CONFIGURATION, LEGACY_CONFIGURATION};
 use grapt_login::profile_files::{
-    is_linked as linked, read_bounded_unlinked, ReadBoundedError, DOCUMENT_BYTES,
+    is_linked as linked, read_bounded_unlinked, ReadBoundedError, VerifyOrder, DOCUMENT_BYTES,
 };
 use grapt_types::profile_names::{Choice, Spelling};
 use serde::{Deserialize, Serialize};
@@ -94,7 +94,7 @@ impl std::fmt::Debug for ProfileConfiguration {
 }
 
 fn capture_file(path: &Path) -> io::Result<Option<Vec<u8>>> {
-    read_bounded_unlinked(path, |path, file| {
+    read_bounded_unlinked(path, VerifyOrder::BeforeIdentity, |path, file| {
         if path.file_name() == Some(std::ffi::OsStr::new("connections.json")) {
             grapt_login::profile_security::verify_owner_only_file(path, file)?;
         }

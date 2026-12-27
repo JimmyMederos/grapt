@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use grapt_login::profile_files::CONFIGURATION;
 use grapt_login::profile_files::{
     configuration_names, is_linked as linked, profile_spelling, read_bounded_unlinked,
-    ReadBoundedError,
+    ReadBoundedError, VerifyOrder,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -43,7 +43,7 @@ fn read(path: &Path) -> Result<Option<Vec<u8>>, ProfileTrustError> {
 }
 
 fn read_input(path: &Path, private: bool) -> Result<Option<Vec<u8>>, ProfileTrustError> {
-    read_bounded_unlinked(path, |path, file| {
+    read_bounded_unlinked(path, VerifyOrder::AfterIdentity, |path, file| {
         if !private {
             return Ok(());
         }

@@ -618,13 +618,6 @@ impl ProviderRequest {
     }
 }
 
-/// Each concrete request names the model it will be sent for and the tools it
-/// offers, so [`crate::authority::ProviderAttemptCarrier`] can refuse one whose
-/// model is not the issuance the registry minted, or whose tools the effective
-/// graph does not make visible.
-///
-/// The fields stay public: a caller may build any request it likes, and the
-/// carrier is what decides whether it may travel.
 fn request_tool_choice(choice: Option<&ToolChoice>) -> crate::authority::RequestToolChoice {
     match choice {
         // `None` and `Auto` both leave the provider free; neither constrains
@@ -639,6 +632,13 @@ fn request_tool_choice(choice: Option<&ToolChoice>) -> crate::authority::Request
     }
 }
 
+/// Each concrete request names the model it will be sent for and the tools it
+/// offers, so [`crate::authority::ProviderAttemptCarrier`] can refuse one whose
+/// model is not the issuance the registry minted, or whose tools the effective
+/// graph does not make visible.
+///
+/// The fields stay public: a caller may build any request it likes, and the
+/// carrier is what decides whether it may travel.
 macro_rules! targeted_request {
     ($request:ty $(, $native:ident)?) => {
         impl crate::authority::TargetedRequest for $request {

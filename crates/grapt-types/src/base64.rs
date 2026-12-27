@@ -115,6 +115,9 @@ pub fn decode_standard_canonical(value: &str) -> Option<Vec<u8>> {
 
 /// Decode canonical unpadded URL-safe base64, rejecting non-zero trailing bits.
 pub fn decode_url_safe_no_pad(text: &str) -> Option<Vec<u8>> {
+    if text.len() % 4 == 1 {
+        return None;
+    }
     let mut value: u32 = 0;
     let mut bits = 0usize;
     let mut out = Vec::new();
@@ -136,4 +139,40 @@ pub fn decode_url_safe_no_pad(text: &str) -> Option<Vec<u8>> {
         return None;
     }
     Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn round_trips_and_separates_standard_from_url_safe_alphabets() {
+        let sample = [0xfb, 0xff, 0xfe, 0x00, 0x10];
+        let std_encoded = encode_standard(&sample);
+        let url_encoded = encode_url_safe_no_pad(&sample);
+        assert_eq!(std_encoded, "+//+ABA=");
+        assert_eq!(url_encoded, "-__-ABA");
+        assert_eq!(
+            decode_standard_canonical(&std_encoded),
+            Some(sample.to_vec())
+        );
+        assert_eq!(decode_url_safe_no_pad(&url_encoded), Some(sample.to_vec()));
+        assert_eq!(decode_standard_canonical(&url_encoded), None);
+        assert_eq!(decode_url_safe_no_pad(&std_encoded), None);
+        assert_eq!(decode_standard_canonical(""), Some(Vec::new()));
+        assert_eq!(decode_url_safe_no_pad(""), Some(Vec::new()));
+    }
+
+    #[test]
+    fn rejects_invalid_lengths_padding_whitespace_and_nonzero_tail_bits() {
+        for bad_url in ["A", "YWJjA", "AB", "AAB", "AA==", "AA=A", "AA AA", "AA\n"] {
+            assert_eq!(decode_url_safe_no_pad(bad_url), None, "url: {bad_url:?}");
+        }
+        for bad_std in [
+            "A", "AB==", "AAB=", "AA=A", "A==A", "====", "AA AA", "AAA\n",
+        ] {
+            assert_eq!(decode_standard_canonical(bad_std), None, "std: {bad_std:?}");
+            assert!(!is_valid_canonical_standard(bad_std.as_bytes()));
+        }
+    }
 }

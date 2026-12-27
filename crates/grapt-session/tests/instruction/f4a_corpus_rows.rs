@@ -25,7 +25,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::fixtures;
+#[path = "../../../../test-support/fixtures.rs"]
+pub(crate) mod fixtures;
 use grapt_types::{
     ArtifactDigest, ArtifactId, ArtifactRef, CompactionDescriptor, CompactionDescriptorParts,
     CompactionId, CompactionSummary, CompactionTrigger, ContextEpoch, ContextFailure,

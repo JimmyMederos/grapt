@@ -519,7 +519,8 @@
             "-p",
             "grapt-store",
             "--test",
-            "shell_schema",
+            "integration",
+            "shell_schema::",
             "--no-fail-fast"
           ],
           "timeout_ms": 1200000
@@ -1324,8 +1325,8 @@
             "--features",
             "frozen-fixture",
             "--test",
-            "instruction",
-            "f4a_corpus_rows::",
+            "integration",
+            "instruction::f4a_corpus_rows::",
             "--no-fail-fast",
             "-j",
             "8"
@@ -1357,7 +1358,8 @@
             "-p",
             "grapt-provider",
             "--test",
-            "d2_transcripts",
+            "integration",
+            "d2_transcripts::",
             "--no-fail-fast",
             "-j",
             "8"
