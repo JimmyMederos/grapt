@@ -95,7 +95,11 @@ impl Encoding {
                 if let Some(value) = dict.get(b"Differences".as_slice()) {
                     doc.with_array(value, |items| result.apply_differences(items, budget))?;
                 }
-                dict.get(b"BaseEncoding".as_slice())
+                let base = dict.get(b"BaseEncoding".as_slice());
+                if matches!(base, None | Some(Value::Null)) && result.differences.is_empty() {
+                    return Err(PdfError::Unsupported("font encoding"));
+                }
+                base
             }
             value => value,
         };
@@ -104,15 +108,10 @@ impl Encoding {
             Some(Value::Name(name)) if name == b"WinAnsiEncoding" => Base::WinAnsi,
             Some(Value::Name(name)) if name == b"PDFDocEncoding" => Base::PdfDoc,
             Some(Value::Name(name)) if name == b"StandardEncoding" => Base::Standard,
-            None | Some(Value::Null) if !result.differences.is_empty() => Base::Unknown,
-            None | Some(Value::Null) if matches!(encoding, None | Some(Value::Null)) => {
-                if standard_encoding(doc, font)? {
-                    Base::Standard
-                } else {
-                    Base::Unknown
-                }
-            }
-            Some(Value::Name(_) | Value::Null) | None if !result.map.is_empty() => Base::Unknown,
+            // Differences override individual codes in the font's built-in encoding.
+            None | Some(Value::Null) if standard_encoding(doc, font)? => Base::Standard,
+            None | Some(Value::Null) => Base::Unknown,
+            Some(Value::Name(_)) if !result.map.is_empty() => Base::Unknown,
             _ => return Err(PdfError::Unsupported("font encoding")),
         };
         result.widths = Widths::simple(doc, font, budget)?;
@@ -182,10 +181,14 @@ fn standard_encoding(doc: &Document<'_>, font: &Dict) -> Result<bool, PdfError> 
     match font.get(b"FontDescriptor".as_slice()) {
         None | Some(Value::Null) => Ok(true),
         Some(value) => doc.with_dict(value, |descriptor| {
-            let flags = descriptor
-                .get(b"Flags".as_slice())
-                .and_then(Value::as_uint)
-                .unwrap_or(0);
+            let flags = match descriptor.get(b"Flags".as_slice()) {
+                None | Some(Value::Null) => Some(0),
+                Some(Value::Ref(id)) => doc.object(*id)?.value.as_uint(),
+                Some(value) => value.as_uint(),
+            };
+            let Some(flags) = flags else {
+                return Ok(false);
+            };
             let embedded = [b"FontFile".as_slice(), b"FontFile2", b"FontFile3"]
                 .iter()
                 .any(|key| !matches!(descriptor.get(*key), None | Some(Value::Null)));

@@ -116,12 +116,6 @@ pub struct PageReport {
     pub warnings: Vec<(usize, String)>,
 }
 
-/// Return every requested page or an error. Callers able to display partial
-/// results and clamping notices can use [read_page_report] instead.
-pub fn read_pages(bytes: &[u8], selection: &PageRange) -> Result<Vec<PdfPage>, PdfError> {
-    read_page_report(bytes, selection)?.into_pages()
-}
-
 impl PageReport {
     /// Require a complete selection for consumers with a fixed page-array contract.
     pub fn into_pages(self) -> Result<Vec<PdfPage>, PdfError> {

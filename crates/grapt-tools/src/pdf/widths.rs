@@ -80,13 +80,12 @@ impl Widths {
                 .first()
                 .ok_or(PdfError::Malformed("missing descendant font"))?;
             doc.with_dict(child, |cid| {
+                let default = match cid.get(b"DW".as_slice()) {
+                    Some(Value::Ref(id)) => doc.object(*id)?.value.as_number(),
+                    value => value.and_then(Value::as_number),
+                };
                 let mut widths = Self {
-                    default: Some(
-                        cid.get(b"DW".as_slice())
-                            .and_then(Value::as_number)
-                            .unwrap_or(1000.0)
-                            / 1000.,
-                    ),
+                    default: Some(default.unwrap_or(1000.0) / 1000.),
                     ..Self::default()
                 };
                 if let Some(w) = cid

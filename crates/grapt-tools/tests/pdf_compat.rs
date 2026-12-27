@@ -1,6 +1,6 @@
 //! Synthetic documents with deliberately small cross-reference tables.
 use flate2::{write::ZlibEncoder, Compression};
-use grapt_tools::pdf::{read_page_report, read_pages, PageRange, PdfError};
+use grapt_tools::pdf::{read_page_report, PageRange, PdfError};
 use std::io::Write;
 
 #[path = "pdf_compat/metrics.rs"]
@@ -52,9 +52,14 @@ fn classic(objects: &[&[u8]], trailer: &str) -> TestResult<Vec<u8>> {
     Ok(pdf)
 }
 
+fn page_text(pdf: &[u8], page: &str) -> TestResult<String> {
+    let report = read_page_report(pdf, &PageRange::parse(page)?)?;
+    Ok(report.into_pages()?.remove(0).text)
+}
+
 fn text(content: &[u8], font: &[u8], extra: &[u8]) -> TestResult<String> {
     let pdf = classic(&[CATALOG, PAGES, PAGE, content, font, extra], "")?;
-    Ok(read_pages(&pdf, &PageRange::parse("1")?)?.remove(0).text)
+    page_text(&pdf, "1")
 }
 
 #[test]
@@ -297,7 +302,7 @@ fn compressed_page_tree_hybrid_revisions_and_png_rows() -> TestResult {
     for hybrid in [true, false] {
         for predictor in 0..5 {
             let pdf = modern(hybrid, predictor, false)?;
-            assert_eq!(read_pages(&pdf, &PageRange::parse("1")?)?[0].text, "Modern");
+            assert_eq!(page_text(&pdf, "1")?, "Modern");
         }
     }
     Ok(())
@@ -306,7 +311,7 @@ fn compressed_page_tree_hybrid_revisions_and_png_rows() -> TestResult {
 #[test]
 fn compressed_page_tree_does_not_spend_the_content_budget() -> TestResult {
     let pdf = modern(false, 0, true)?;
-    assert_eq!(read_pages(&pdf, &PageRange::parse("1")?)?[0].text, "Modern");
+    assert_eq!(page_text(&pdf, "1")?, "Modern");
     Ok(())
 }
 
@@ -334,14 +339,14 @@ fn empty_user_password_requires_a_matching_user_entry() -> TestResult {
             "/ID [<000102030405060708090a0b0c0d0e0f> <000102030405060708090a0b0c0d0e0f>] /Encrypt 6 0 R")
         };
         let range=PageRange::parse("1")?;
-        assert_eq!(read_pages(&build(user, &content)?,&range)?[0].text,"Open");
+        assert_eq!(page_text(&build(user, &content)?, "1")?,"Open");
         if aes {
-            assert!(read_pages(&build(user, &stream("", b""))?, &range)?[0].text.is_empty());
+            assert!(page_text(&build(user, &stream("", b""))?, "1")?.is_empty());
             for length in [1, 16, 31, 33] {
-                assert!(matches!(read_pages(&build(user, &stream("", &vec![0;length]))?, &range), Err(PdfError::Malformed(_))));
+                assert!(matches!(read_page_report(&build(user, &stream("", &vec![0;length]))?, &range), Err(PdfError::Malformed(_))));
             }
         }
-        assert!(matches!(read_pages(&build(&"0".repeat(64), &content)?,&range),Err(PdfError::Encrypted)));
+        assert!(matches!(read_page_report(&build(&"0".repeat(64), &content)?,&range),Err(PdfError::Encrypted)));
     }
     Ok(())
 }
@@ -368,7 +373,7 @@ fn never_guesses_text_for_unknown_encodings() -> TestResult {
         )?;
         assert!(
             matches!(
-                read_pages(&pdf, &PageRange::parse("1")?),
+                read_page_report(&pdf, &PageRange::parse("1")?),
                 Err(PdfError::Unsupported("font encoding"))
             ),
             "{fields}"
@@ -423,7 +428,7 @@ fn indirect_arrays_and_a_broken_later_subtree() -> TestResult {
         ],
         "",
     )?;
-    assert_eq!(read_pages(&pdf, &PageRange::parse("1")?)?[0].text, "Ω");
+    assert_eq!(page_text(&pdf, "1")?, "Ω");
     let report = read_page_report(&pdf, &PageRange::parse("1-2")?)?;
     assert_eq!(report.pages[0].text, "Ω");
     assert!(matches!(
@@ -483,14 +488,14 @@ fn encrypted_form_reuses_object_keys_and_bounds_string_work() -> TestResult {
     };
     let range = PageRange::parse("1")?;
     let open = build(&"()".repeat(10000))?;
-    assert_eq!(read_pages(&open, &range)?[0].text, ["Z"; 64].join("\n"));
+    assert_eq!(page_text(&open, "1")?, ["Z"; 64].join("\n"));
     // 64 calls spend exactly the render allowance. The string in the
     // catalog belongs to the independent structure allowance.
     let full = build(&"(a)".repeat(4096))?;
-    assert_eq!(read_pages(&full, &range)?[0].text, ["Z"; 64].join("\n"));
+    assert_eq!(page_text(&full, "1")?, ["Z"; 64].join("\n"));
     let costly = build(&"(a)".repeat(5000))?;
     assert!(matches!(
-        read_pages(&costly, &range),
+        read_page_report(&costly, &range),
         Err(PdfError::StructureLimit("encrypted strings"))
     ));
     Ok(())
@@ -511,14 +516,14 @@ fn only_range_ends_are_clamped() -> TestResult {
     )?;
     let report = read_page_report(&pdf, &PageRange::parse("1-3")?)?;
     assert_eq!(report.clamped_to, Some(2));
+    assert_eq!(report.pages.len(), 2);
     assert!(matches!(
-        read_pages(&pdf, &PageRange::parse("1-3")?),
+        report.into_pages(),
         Err(PdfError::PageOutOfBounds {
             requested: 3,
             available: 2
         })
     ));
-    assert_eq!(report.pages.len(), 2);
     for invalid in ["3-4", "1,3", "1-3,3"] {
         assert!(matches!(
             read_page_report(&pdf, &PageRange::parse(invalid)?),
@@ -536,7 +541,7 @@ fn unsupported_encryption_does_not_imply_a_bad_password() -> TestResult {
     let pdf = classic(&[CATALOG,PAGES,PAGE],
         "/ID [<01> <01>] /Encrypt << /Filter /Standard /V 5 /R 6 /CF << /StdCF << /CFM /AESV3 >> >> >>")?;
     assert!(
-        matches!(read_pages(&pdf, &PageRange::parse("1")?), Err(PdfError::Unsupported(reason)) if reason.contains("AES-256"))
+        matches!(read_page_report(&pdf, &PageRange::parse("1")?), Err(PdfError::Unsupported(reason)) if reason.contains("AES-256"))
     );
     Ok(())
 }
@@ -594,7 +599,7 @@ fn descendant_default_array_and_range_widths_measure_cids() -> TestResult {
         &stream("",b"1 beginbfrange <0001> <0003> <0041> endbfrange"),
         b"<< /Subtype /CIDFontType2 /DW 500 /W [1 [300] 2 2 400] >>",
     ],"")?;
-    assert_eq!(read_pages(&pdf, &PageRange::parse("1")?)?[0].text, "ABCA B");
+    assert_eq!(page_text(&pdf, "1")?, "ABCA B");
     Ok(())
 }
 
@@ -611,7 +616,7 @@ fn stale_count_does_not_erase_a_completed_selection() -> TestResult {
         ],
         "",
     )?;
-    assert_eq!(read_pages(&pdf, &PageRange::parse("1")?)?[0].text, "found");
+    assert_eq!(page_text(&pdf, "1")?, "found");
     // The indirect count on the first subtree is needed to continue the walk.
     let pdf = classic(
         &[
@@ -626,7 +631,7 @@ fn stale_count_does_not_erase_a_completed_selection() -> TestResult {
         ],
         "",
     )?;
-    assert_eq!(read_pages(&pdf, &PageRange::parse("2")?)?[0].text, "found");
+    assert_eq!(page_text(&pdf, "2")?, "found");
     Ok(())
 }
 
@@ -636,7 +641,7 @@ fn spacing_operators_require_one_number() -> TestResult {
         let content = stream("", format!("BT 1 2 {op} ET").as_bytes());
         let pdf = classic(&[CATALOG, PAGES, PAGE, &content], "")?;
         assert!(matches!(
-            read_pages(&pdf, &PageRange::parse("1")?),
+            read_page_report(&pdf, &PageRange::parse("1")?),
             Err(PdfError::Malformed(_))
         ));
     }
@@ -695,6 +700,6 @@ fn page_tree_and_font_use_separate_compressed_member_allowances() -> TestResult 
         ),
     )?;
     writeln!(pdf, "startxref\n{xref}\n%%EOF")?;
-    assert_eq!(read_pages(&pdf, &PageRange::parse("1")?)?[0].text, "ok");
+    assert_eq!(page_text(&pdf, "1")?, "ok");
     Ok(())
 }

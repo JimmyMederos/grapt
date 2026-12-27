@@ -2,13 +2,37 @@
 use super::*;
 
 #[test]
-fn explicit_differences_do_not_imply_a_latin_base() -> TestResult {
+fn differences_override_only_the_named_codes_of_a_known_base() -> TestResult {
     let run = stream("", b"BT /F 10 Tf (AB) Tj ET");
-    for base in ["", "/BaseFont /Helvetica"] {
+    let program = stream("", b"synthetic font");
+    for (base, expected) in [
+        ("", "α�"),
+        ("/BaseFont /Helvetica", "αB"),
+        ("/BaseFont /Helvetica /FontDescriptor << /Flags 4 >>", "α�"),
+        (
+            "/BaseFont /Helvetica /FontDescriptor << /FontFile 6 0 R >>",
+            "α�",
+        ),
+    ] {
         let font = format!("<< /Subtype /Type1 {base} /Encoding << /Differences [65 /alpha] >> >>");
-        assert_eq!(text(&run, font.as_bytes(), b"null")?, "α�");
-        let empty = format!("<< /Subtype /Type1 {base} /Encoding << >> >>");
-        assert!(text(&run, empty.as_bytes(), b"null").is_err());
+        assert_eq!(text(&run, font.as_bytes(), &program)?, expected, "{base}");
+    }
+    Ok(())
+}
+
+#[test]
+fn empty_encoding_dictionary_is_invalid_even_with_a_unicode_map() -> TestResult {
+    let run = stream("", b"BT /F 10 Tf (A) Tj ET");
+    let map = stream("", b"1 beginbfchar <41> <03B1> endbfchar");
+    for base in ["", "/BaseFont /Helvetica"] {
+        for unicode in ["", "/ToUnicode 6 0 R"] {
+            let empty = format!("<< /Subtype /Type1 {base} /Encoding << >> {unicode} >>");
+            let pdf = classic(&[CATALOG, PAGES, PAGE, &run, empty.as_bytes(), &map], "")?;
+            assert!(matches!(
+                read_page_report(&pdf, &PageRange::parse("1")?),
+                Err(PdfError::Unsupported("font encoding"))
+            ));
+        }
     }
     Ok(())
 }
@@ -17,17 +41,31 @@ fn explicit_differences_do_not_imply_a_latin_base() -> TestResult {
 fn symbolic_descriptors_and_invalid_encoding_shapes_do_not_guess() -> TestResult {
     let run = stream("", b"BT /F 10 Tf (m) Tj ET");
     let font = b"<< /Subtype /TrueType /BaseFont /Helvetica /FontDescriptor 6 0 R >>";
-    for descriptor in [b"<< /Flags 4 >>".as_slice(), b"<< /FontFile2 7 0 R >>"] {
-        let program = stream("", b"synthetic font");
-        let pdf = classic(
-            &[CATALOG, PAGES, PAGE, &run, font, descriptor, &program],
-            "",
-        )?;
+    let program = stream("", b"synthetic font");
+    for (descriptor, extra) in [
+        (b"<< /Flags 4 >>".as_slice(), b"null".as_slice()),
+        (b"<< /Flags 7 0 R >>", b"4"),
+        (b"<< /FontFile2 7 0 R >>", &program),
+    ] {
+        let pdf = classic(&[CATALOG, PAGES, PAGE, &run, font, descriptor, extra], "")?;
         assert!(matches!(
-            read_pages(&pdf, &PageRange::parse("1")?),
+            read_page_report(&pdf, &PageRange::parse("1")?),
             Err(PdfError::Unsupported("font encoding"))
         ));
     }
+    let nonsymbolic = classic(
+        &[
+            CATALOG,
+            PAGES,
+            PAGE,
+            &run,
+            font,
+            b"<< /Flags 7 0 R >>",
+            b"32",
+        ],
+        "",
+    )?;
+    assert_eq!(page_text(&nonsymbolic, "1")?, "m");
     let map = stream("", b"1 beginbfchar <6D> <03BC> endbfchar");
     for subtype in ["Type1", "Type0"] {
         let invalid = format!("<< /Subtype /{subtype} /Encoding 17 /ToUnicode 6 0 R >>");
@@ -65,15 +103,21 @@ fn composite(encoding: &str, fields: &str, dx: f64) -> TestResult<String> {
             &map,
             child.as_bytes(),
             b"[800 800]",
+            b"800",
         ],
         "",
     )?;
-    Ok(read_pages(&pdf, &PageRange::parse("1")?)?.remove(0).text)
+    page_text(&pdf, "1")
 }
 
 #[test]
 fn cid_widths_are_optional_compact_and_identity_only() -> TestResult {
-    for fields in ["/W [7 8 0 R]", "/W [0 65535 800]", "/DW 800 /W null"] {
+    for fields in [
+        "/W [7 8 0 R]",
+        "/W [0 65535 800]",
+        "/DW 800 /W null",
+        "/DW 9 0 R",
+    ] {
         assert_eq!(composite("Identity-H", fields, 8.)?, "AB");
         assert_eq!(composite("Identity-V", fields, 10.)?, "A B");
     }
