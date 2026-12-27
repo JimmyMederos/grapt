@@ -86,6 +86,7 @@ def cargo_coordinates() -> dict[str, tuple[str, str]]:
 #: HERE, at the one place that knows the membership, rather than being stripped
 #: and re-added by every consumer that compares two lists.
 SUFFIX: dict[str, str] = {
+    "aarch64-apple-darwin": "",
     "x86_64-unknown-linux-gnu": "",
     "x86_64-pc-windows-msvc": ".exe",
 }

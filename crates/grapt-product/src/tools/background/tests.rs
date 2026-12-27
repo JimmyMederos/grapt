@@ -2,6 +2,7 @@
 //! a configured credential variable private, and says where one was.
 use super::*;
 use crate::process_control::{Attended, Patience, ShellOwners};
+use crate::tools::effects::ShellWaitError;
 use grapt_runtime::ToolCancellation;
 use grapt_types::ToolCallId;
 
@@ -51,6 +52,16 @@ async fn end(
     Ok(end.await)
 }
 
+/// Every failure here that shows what the operating system said, `detail`.
+fn told(detail: &str) -> Vec<ShellWorkFailure> {
+    let said = || std::io::Error::other(detail.to_owned());
+    vec![
+        ShellWorkFailure::Wait(ShellWaitError::Observe(said())),
+        #[cfg(any(windows, target_os = "linux"))]
+        ShellWorkFailure::Helper(said()),
+    ]
+}
+
 #[tokio::test]
 async fn a_configured_credential_never_reaches_the_record_of_an_end() -> TestResult {
     let secret = std::env::var(CREDENTIAL)?;
@@ -76,13 +87,13 @@ async fn a_configured_credential_never_reaches_the_record_of_an_end() -> TestRes
     assert!(ended.stdout.starts_with("built with "), "{ended:?}");
     assert!(!ended.text(&task, "make").contains(&secret), "{ended:?}");
 
-    let failed = std::io::Error::other(format!("no helper at {secret}"));
-    let ended = end("", ShellWorkFailure::Helper(failed)).await?;
-    let text = ended.text(&task, "make");
-    assert!(
-        text.contains("no helper at ") && !text.contains(&secret),
-        "{text}"
-    );
+    for failure in told(&format!("no answer at {secret}")) {
+        let text = end("", failure).await?.text(&task, "make");
+        assert!(
+            text.contains("no answer at ") && !text.contains(&secret),
+            "{text}"
+        );
+    }
     Ok(())
 }
 
@@ -92,8 +103,9 @@ async fn a_configured_credential_never_reaches_the_record_of_an_end() -> TestRes
 async fn an_end_marks_last_bytes_that_began_like_a_credential() -> TestResult {
     let secret = std::env::var(CREDENTIAL)?;
     let last = &secret[..secret.len() / 2];
-    let failed = std::io::Error::other("no helper");
-    let ended = end(&format!("wrote {last}"), ShellWorkFailure::Helper(failed)).await?;
-    assert_eq!(ended.stdout, "wrote [private]");
+    for failure in told("no answer") {
+        let ended = end(&format!("wrote {last}"), failure).await?;
+        assert_eq!(ended.stdout, "wrote [private]");
+    }
     Ok(())
 }

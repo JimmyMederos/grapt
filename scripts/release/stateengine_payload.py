@@ -21,7 +21,7 @@ NATIVE_SCHEMA = "stateengine.native-payload/v1"
 PIN_SCHEMA = "secode.stateengine-payload-pins.v1"  # grapt-rename: keep
 MANIFEST = "stateengine-payload.json"
 NATIVE_MANIFEST = "native-payload.json"
-TARGETS = {"x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc"}
+TARGETS = {"aarch64-apple-darwin", "x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc"}
 MAX_FILES = 8192
 MAX_DEPTH = 16
 MAX_MANIFEST = 2 * 1024 * 1024
@@ -253,7 +253,8 @@ async def version_output(entry, environment, directory):
 
 def smoke(root, document):
     windows = document["target"].endswith("windows-msvc")
-    if windows != (os.name == "nt"):
+    macos = document["target"].endswith("apple-darwin")
+    if windows != (os.name == "nt") or macos != (sys.platform == "darwin"):
         raise PayloadError("StateEngine version smoke must run on its target platform")
     with tempfile.TemporaryDirectory(prefix="grapt-se-smoke-") as temporary:
         home = Path(temporary) / "home"

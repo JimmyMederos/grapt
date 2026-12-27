@@ -2,6 +2,7 @@
 //! the server ending it mid-prompt (benchmark rows B01..R01, 2026-10-07).
 use super::*;
 
+use crate::held_clock::HeldClock;
 use std::time::Duration;
 
 use tokio::net::TcpListener;
@@ -580,11 +581,13 @@ async fn an_event_stream_that_keeps_delivering_outlives_the_request_allowance() 
     let paced = (0..6)
         .map(|_| (Duration::from_secs(25), beat.clone()))
         .collect();
+    let _held = HeldClock::hold();
     let (endpoint, server) = spawn_paced_stream(paced, Duration::ZERO).await?;
     let mut events = client(&endpoint)?.events().await?;
     let began = tokio::time::Instant::now();
     assert_eq!(events.next().await?.kind(), "server.connected");
     for _beat in 0..6 {
+        tokio::time::advance(Duration::from_secs(25)).await;
         assert_eq!(events.next().await?.kind(), "session.text.delta");
     }
     assert!(began.elapsed() >= Duration::from_secs(150));
@@ -595,9 +598,11 @@ async fn an_event_stream_that_keeps_delivering_outlives_the_request_allowance() 
 /// A stream that goes silent ends at the idle allowance, not never.
 #[tokio::test(start_paused = true)]
 async fn a_silent_event_stream_ends_at_the_idle_allowance() -> TestResult {
+    let held = HeldClock::hold();
     let (endpoint, server) = spawn_paced_stream(Vec::new(), Duration::from_secs(600)).await?;
     let mut events = client(&endpoint)?.events().await?;
     assert_eq!(events.next().await?.kind(), "server.connected");
+    drop(held);
     let began = tokio::time::Instant::now();
     let ended = events.next().await;
     let silent = began.elapsed();
@@ -770,6 +775,7 @@ async fn a_stream_of_only_unknown_kinds_ends_after_a_bounded_run() -> TestResult
     let paced = (0..400)
         .map(|_| (Duration::ZERO, unknown.clone()))
         .collect();
+    let _held = HeldClock::hold();
     let (endpoint, server) = spawn_paced_stream(paced, Duration::from_secs(600)).await?;
     let mut events = client(&endpoint)?.events().await?;
     assert_eq!(events.next().await?.kind(), "server.connected");

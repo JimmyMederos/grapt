@@ -7,6 +7,7 @@ use super::STOP_SETTLE_BOUND;
 use super::{lock, ExecSpec};
 #[cfg(target_os = "macos")]
 use crate::process_control::macos;
+#[cfg(any(windows, target_os = "linux"))]
 use grapt_types::RealizedEnforcement;
 use std::sync::{Arc, Mutex};
 #[cfg(any(windows, target_os = "linux"))]

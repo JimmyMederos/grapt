@@ -199,6 +199,7 @@ impl Environment {
     }
 
     /// The filtered variables a contained command receives.
+    #[cfg(any(windows, target_os = "linux"))]
     pub(in crate::tools) fn vars(&self) -> &FilteredEnvironment {
         &self.0
     }

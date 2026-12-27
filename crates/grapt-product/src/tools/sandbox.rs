@@ -18,10 +18,12 @@ pub(crate) use grapt_sandbox::plan::{CommandEnd, Plan, PrivatePaths, SandboxConf
 use grapt_sandbox::receipt::failure_value;
 #[cfg(not(any(windows, target_os = "linux")))]
 pub(super) use grapt_sandbox::receipt::unsupported_platform_refusal;
+#[cfg(any(windows, target_os = "linux"))]
+pub(super) use grapt_sandbox::receipt::StartFailure;
 pub(crate) use grapt_sandbox::receipt::{
     command_text, project as project_receipt, receipt, CommandTextError, ReceiptError,
 };
-pub(super) use grapt_sandbox::receipt::{degraded, failure, refusal, value, Receipt, StartFailure};
+pub(super) use grapt_sandbox::receipt::{degraded, failure, refusal, value, Receipt};
 pub(crate) use preflight::run as preflight;
 
 /// Why sandbox enablement could not be read from configuration.

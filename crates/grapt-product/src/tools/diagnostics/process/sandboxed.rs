@@ -158,8 +158,10 @@ pub(in crate::tools) enum ContainmentError {
     Unsupported,
     #[error("sandbox helper image unavailable")]
     HelperImage(#[source] std::io::Error),
+    #[cfg(any(target_os = "linux", windows))]
     #[error("sandbox helper process identity is unavailable; no server ran")]
     HelperIdentity,
+    #[cfg(any(target_os = "linux", windows))]
     #[error("language server sandbox did not start: {0}")]
     Start(#[source] sandbox::StartFailure),
     #[cfg(target_os = "linux")]

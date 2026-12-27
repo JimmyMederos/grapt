@@ -364,7 +364,13 @@ pub(super) fn plugin_environment(
         &manifest,
         serde_json::to_vec_pretty(&serde_json::json!({
             "schema": "grapt.plugin-runtime.v1",
-            "target": if cfg!(windows) { "x86_64-pc-windows-msvc" } else { "x86_64-unknown-linux-gnu" },
+            "target": if cfg!(windows) {
+                "x86_64-pc-windows-msvc"
+            } else if cfg!(target_os = "macos") {
+                "aarch64-apple-darwin"
+            } else {
+                "x86_64-unknown-linux-gnu"
+            },
             "version": version,
             "executable_sha256": executable_sha256,
             "bridge_sha256": sha256(&bridge),

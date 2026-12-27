@@ -21,14 +21,15 @@ def signing_key(path: Path) -> tuple[Path, str]:
 
 
 def assembled(tmp_path: Path, embedded: str, **changes: object) -> Path:
-    artifacts, receipt = build_fixture(tmp_path)
+    target = signing_check.LINUX_TARGET
+    artifacts, receipt = build_fixture(tmp_path, target=target)
     binary = f"embeds {embedded}".encode()
     (artifacts / "grapt").write_bytes(binary)
     document = json.loads(receipt.read_text(encoding="utf-8"))
     document["outputs"]["grapt"].update(
         sha256=hashlib.sha256(binary).hexdigest(), bytes=len(binary))
     receipt.write_text(json.dumps(document), encoding="utf-8")
-    assert run_packager(tmp_path, artifacts, receipt) == 0
+    assert run_packager(tmp_path, artifacts, receipt, target=target) == 0
     package = tmp_path / "package"
     (package / "plugin-bridge").mkdir()
     (package / "plugin-bridge/index.mjs").write_bytes(b"bridge")

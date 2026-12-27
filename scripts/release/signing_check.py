@@ -41,6 +41,10 @@ bytes.
                              every file the manifest attests. One altered file
                              makes the whole release not signed. Without a key a
                              present signature is `unverifiable`.
+    aarch64-apple-darwin     Mach-O code signatures, via macOS's own codesign.
+                             Only a chain to Apple counts as signed: the ad hoc
+                             signature every arm64 linker writes names nobody.
+                             On any other host the result is `unverifiable`.
 
 Signing IDENTITIES are enumerated separately from signature STATE, because
 "this machine could sign" and "this artifact is signed" are different questions
@@ -70,7 +74,9 @@ import stateengine_payload
 
 WINDOWS_TARGET = "x86_64-pc-windows-msvc"
 LINUX_TARGET = "x86_64-unknown-linux-gnu"
+MACOS_TARGET = "aarch64-apple-darwin"
 POWERSHELL_TIMEOUT = 120
+CODESIGN_TIMEOUT = 120
 MAX_PUBLISHER_BYTES = 1024
 MANIFEST = "release-manifest.json"
 #: Raw Ed25519 signature of the exact manifest bytes; `grapt update` reads it.
@@ -194,7 +200,7 @@ def available_identities() -> dict:
     if os.name != "nt":
         return {
             "enumerated": False,
-            "reason": "certificate stores are a Windows concept; not enumerable here",
+            "reason": "only Windows certificate stores are enumerated by this check",
             "count": 0,
         }
     code, out, err = powershell(
@@ -257,6 +263,37 @@ def authenticode(path: Path) -> dict:
         "signer": result.get("signer"),
         "thumbprint": result.get("thumbprint"),
     }
+
+
+def codesign(path: Path, *arguments: str) -> tuple[int, str]:
+    """Run macOS's own signature tool over one file."""
+    done = subprocess.run(
+        ["/usr/bin/codesign", *arguments, str(path)],
+        capture_output=True, text=True, timeout=CODESIGN_TIMEOUT, check=False)
+    return done.returncode, (done.stdout + done.stderr).strip()
+
+
+def macos_signature(path: Path) -> dict:
+    """The state of one Mach-O file's code signature, observed on this Mac."""
+    verified = path.resolve()
+    observed = {"verifier": "codesign", "verified_file": str(verified)}
+    try:
+        intact, detail = codesign(verified, "--verify", "--strict")
+        if intact != 0:
+            absent = "not signed at all" in detail
+            return {**observed, "state": "unsigned" if absent else "invalid-signature",
+                    "detail": detail[:300]}
+        # An intact signature proves only that the bytes are unchanged. Who made
+        # them is known only when its certificate chain ends at Apple.
+        anchored, detail = codesign(
+            verified, "--verify", "--strict", "-R=anchor apple generic")
+        if anchored != 0:
+            return {**observed, "state": "unsigned",
+                    "detail": f"ad hoc or untrusted signature names no publisher: {detail[:300]}"}
+        _code, signer = codesign(verified, "--display", "--verbose=2")
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return {**observed, "state": "unverifiable", "detail": str(error)}
+    return {**observed, "state": "signed", "detail": signer[:300]}
 
 
 def release_key_argument(text: str) -> str:
@@ -473,6 +510,15 @@ def check_target(
                 per_binary[name] = observed
         elif target == LINUX_TARGET:
             per_binary[name] = release
+        elif target == MACOS_TARGET and sys.platform == "darwin":
+            per_binary[name] = macos_signature(path)
+        elif target == MACOS_TARGET:
+            per_binary[name] = {
+                "state": "unverifiable",
+                "verifier": None,
+                "verified_file": str(path.resolve()),
+                "detail": "codesign verification requires a macOS host; this check ran elsewhere",
+            }
         else:
             per_binary[name] = {"state": "unknown", "detail": f"no check is defined for {target}"}
 

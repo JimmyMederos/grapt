@@ -277,8 +277,10 @@ it could have produced either way.
 
 ## What this recipe does not cover
 
-- **macOS.** Declared nowhere in the build and no runner is available. It is
-  inventoried explicitly rather than dropped silently.
+- **Installing on macOS.** The `package_release` input of the macOS workflow
+  builds, packages and exercises `aarch64-apple-darwin`, but `grapt update` and
+  `grapt revert` refuse there: the package runs from its extracted directory.
+  Intel Macs are not built.
 - **Production migration.** `grapt-migrate` here is exercised as a delivered
   operator that runs and refuses correctly. Migrating real data is
   migration recovery's outcome, not this one's, and this package does not

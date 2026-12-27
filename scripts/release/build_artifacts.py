@@ -65,7 +65,11 @@ import shipped
 #: Linux execution producing a Windows TARGET -- it is not the Windows-host
 #: build the shared scheduler forbids, and it is the route the accepted desktop
 #: host was built by.
+#:
+#: The macOS target is built on an arm64 Mac: its linker and SDK exist nowhere
+#: else.
 TARGETS = {
+    "aarch64-apple-darwin": {"build": ["build"], "suffix": ""},
     "x86_64-unknown-linux-gnu": {"build": ["build"], "suffix": ""},
     "x86_64-pc-windows-msvc": {"build": ["xwin", "build"], "suffix": ".exe"},
 }

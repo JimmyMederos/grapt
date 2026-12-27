@@ -581,6 +581,7 @@ fn runtime_target() -> Result<&'static str, BridgeRuntimeError> {
     match (std::env::consts::OS, std::env::consts::ARCH) {
         ("windows", "x86_64") => Ok("x86_64-pc-windows-msvc"),
         ("linux", "x86_64") => Ok("x86_64-unknown-linux-gnu"),
+        ("macos", "aarch64") => Ok("aarch64-apple-darwin"),
         (os, arch) => Err(BridgeRuntimeError::Platform { os, arch }),
     }
 }

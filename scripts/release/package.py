@@ -280,6 +280,9 @@ def signing_state(target: str) -> dict:
 
     A Linux release is signed after assembly, over this whole manifest, by
     `sign_release.py`; the manifest cannot state the outcome of signing itself.
+
+    An arm64 macOS linker signs every binary ad hoc, or the kernel would not
+    run it. That names no publisher, so it is reported as unsigned.
     """
     if target == signing_check.LINUX_TARGET:
         return {
@@ -288,6 +291,17 @@ def signing_state(target: str) -> dict:
             "reason": (
                 "ELF binaries carry no embedded signature; a signed release is "
                 f"authenticated by {signing_check.SIGNATURE} over this manifest"
+            ),
+            "target": target,
+        }
+    if target == signing_check.MACOS_TARGET:
+        return {
+            "signed": False,
+            "verifier": None,
+            "reason": (
+                "Mach-O binaries carry only the linker's ad hoc signature, which "
+                "names no publisher; no Developer ID identity exists in this tree "
+                "and the package is not notarized"
             ),
             "target": target,
         }
@@ -359,10 +373,11 @@ def plugin_runtime(
     bridge_dir = output / "plugin-bridge"
     runtime_dir.mkdir(parents=True)
     bridge_dir.mkdir()
-    runtime_name = "node.exe" if target == "x86_64-pc-windows-msvc" else "node"
+    windows = target == signing_check.WINDOWS_TARGET
+    runtime_name = "node.exe" if windows else "node"
     packaged_executable = runtime_dir / runtime_name
     shutil.copy2(executable, packaged_executable)
-    if target == "x86_64-unknown-linux-gnu":
+    if not windows:
         packaged_executable.chmod(
             packaged_executable.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH
         )

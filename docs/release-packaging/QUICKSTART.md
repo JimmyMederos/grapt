@@ -51,6 +51,16 @@ installation). Unsigned local or preview Windows packages require explicit
 & "$package\grapt.exe" update --from $package --allow-unsigned
 ```
 
+On an Apple silicon Mac, `grapt update` cannot install yet. Keep the extracted
+files together and run `/path/to/package/grapt` directly. The package is not
+signed by a publisher or notarized, so macOS blocks a copy that a browser
+downloaded. Compare the tarball's `shasum -a 256` with the published one, then
+clear the block:
+
+```sh
+xattr -dr com.apple.quarantine /path/to/package
+```
+
 Upgrade across the rename with the new package's own binary: run the extracted
 package's `grapt` (or `grapt.exe`) to install, as above. An installed pre-rename
 `secode` refuses a grapt package before it stages anything, and that refusal is <!-- grapt-rename: keep -->
