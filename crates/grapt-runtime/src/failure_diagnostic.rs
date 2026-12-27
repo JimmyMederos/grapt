@@ -72,7 +72,7 @@ pub(crate) fn step_failed(
         .filter(|c| !c.is_control())
         .take(MAX_DETAIL)
         .collect();
-    grapt_tools::diagnostics::report(format!(
+    grapt_types::diagnostics::report(format!(
         "step-failed session={session} step={step} reason={class} detail={sanitised}"
     ));
 }

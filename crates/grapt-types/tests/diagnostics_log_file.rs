@@ -8,8 +8,8 @@ use std::time::Duration;
 fn concurrent_writers_leave_only_whole_records() -> Result<(), Box<dyn std::error::Error>> {
     let directory = tempfile::tempdir()?;
     let path = directory.path().join("server.log");
-    grapt_tools::diagnostics::install_file(std::fs::File::create(&path)?)?;
-    let timing = Arc::new(grapt_tools::diagnostics::LossyOutput::process_log(
+    grapt_types::diagnostics::install_file(std::fs::File::create(&path)?)?;
+    let timing = Arc::new(grapt_types::diagnostics::LossyOutput::process_log(
         Arc::new(AtomicU64::new(0)),
         "LOSS",
     ));
@@ -19,9 +19,9 @@ fn concurrent_writers_leave_only_whole_records() -> Result<(), Box<dyn std::erro
             std::thread::spawn(move || {
                 for line in 0..25 {
                     let record = format!("server {writer} {line} {}\n", "x".repeat(512));
-                    let _written = grapt_tools::diagnostics::write_record(record.as_bytes());
+                    let _written = grapt_types::diagnostics::write_record(record.as_bytes());
                     let _offered =
-                        grapt_tools::diagnostics::report(format!("diag {writer} {line}"));
+                        grapt_types::diagnostics::report(format!("diag {writer} {line}"));
                     let _sampled = timing.send(format!("timing {writer} {line}\n"));
                 }
             })
@@ -45,7 +45,7 @@ fn concurrent_writers_leave_only_whole_records() -> Result<(), Box<dyn std::erro
             || line.starts_with("server ") && line.ends_with(&"x".repeat(512))
     }));
     let again =
-        grapt_tools::diagnostics::install_file(std::fs::File::create(path.with_extension("2"))?);
+        grapt_types::diagnostics::install_file(std::fs::File::create(path.with_extension("2"))?);
     assert!(again.is_err_and(|error| error.kind() == ErrorKind::AlreadyExists));
     Ok(())
 }

@@ -1933,7 +1933,6 @@ name = "grapt-provider"
 version = "0.1.0"
 dependencies = [
  "grapt-config",
- "grapt-tools",
  "grapt-types",
  "reqwest",
  "rustls",
@@ -1969,7 +1968,6 @@ dependencies = [
  "grapt-provider",
  "grapt-session",
  "grapt-store",
- "grapt-tools",
  "grapt-types",
  "http-body-util",
  "hyper",
@@ -2179,6 +2177,7 @@ dependencies = [
  "regex-lite",
  "serde_json",
  "syn 2.0.119",
+ "tempfile",
  "toml",
  "trybuild",
 ]

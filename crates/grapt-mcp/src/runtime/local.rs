@@ -182,12 +182,12 @@ impl LiveIo {
     async fn end_local(&mut self) {
         if let Some(process) = self.child.as_mut() {
             if let Err(reason) = process.kill_tree() {
-                grapt_tools::diagnostics::report(format!(
+                grapt_types::diagnostics::report(format!(
                     "MCP_SHUTDOWN_KILL_FAILED reason={reason}"
                 ));
             }
             if let Err(reason) = process.child.wait().await {
-                grapt_tools::diagnostics::report(format!(
+                grapt_types::diagnostics::report(format!(
                     "MCP_SHUTDOWN_REAP_FAILED reason={reason}"
                 ));
             }

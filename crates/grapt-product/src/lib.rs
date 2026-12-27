@@ -6,6 +6,7 @@ pub mod session_cleanup;
 
 #[cfg(test)]
 use grapt_store::EventStore;
+use grapt_types::diagnostics;
 #[cfg(test)]
 #[path = "../../../test-support/commit_fault.rs"]
 mod commit_fault;
@@ -157,14 +158,6 @@ mod continuation;
 mod continuity_attention;
 mod continuity_packet;
 mod continuity_principal;
-mod diagnostics {
-    //! Shared best-effort output for product lifecycle and timing diagnostics.
-    pub(crate) use grapt_tools::diagnostics::{LossyOutput, Offer};
-
-    pub(crate) fn report(message: String) -> (Offer, u64) {
-        grapt_tools::diagnostics::report(message)
-    }
-}
 mod execution;
 mod execution_port;
 mod execution_started;

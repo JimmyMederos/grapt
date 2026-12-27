@@ -1,6 +1,6 @@
 //! An actual worker survives a recoverable sink failure and reports its loss.
 use super::*;
-use tokio::sync::oneshot;
+use std::sync::mpsc;
 
 const LOSS: &[u8] = b"GRAPT_PROVIDER_TAIL_LOSS";
 
@@ -14,7 +14,7 @@ struct RecoveringSink {
     fault: Fault,
     failed: bool,
     bytes: Vec<u8>,
-    finished: Option<oneshot::Sender<Vec<u8>>>,
+    finished: mpsc::Sender<Vec<u8>>,
 }
 
 impl Write for RecoveringSink {
@@ -46,14 +46,12 @@ impl Write for RecoveringSink {
 
 impl Drop for RecoveringSink {
     fn drop(&mut self) {
-        if let Some(finished) = self.finished.take() {
-            let _receiver_gone = finished.send(std::mem::take(&mut self.bytes));
-        }
+        let _receiver_gone = self.finished.send(std::mem::take(&mut self.bytes));
     }
 }
 
-async fn recovers(fault: Fault) -> Result<(), Box<dyn std::error::Error>> {
-    let (finished, result) = oneshot::channel();
+fn recovers(fault: Fault) -> Result<(), Box<dyn std::error::Error>> {
+    let (finished, result) = mpsc::channel();
     let initial = if matches!(fault, Fault::Notice) { 3 } else { 0 };
     let lost = Arc::new(AtomicU64::new(initial));
     let output = LossyOutput::start(
@@ -61,7 +59,7 @@ async fn recovers(fault: Fault) -> Result<(), Box<dyn std::error::Error>> {
             fault,
             failed: false,
             bytes: Vec::new(),
-            finished: Some(finished),
+            finished,
         },
         Arc::clone(&lost),
         "GRAPT_PROVIDER_TAIL_LOSS tail_count_at_least",
@@ -71,7 +69,7 @@ async fn recovers(fault: Fault) -> Result<(), Box<dyn std::error::Error>> {
     output.send("still-writing\n".into());
     drop(output);
     // Completion is the real sink's drop after the worker drains its queue.
-    let bytes = tokio::time::timeout(std::time::Duration::from_secs(3), result).await??;
+    let bytes = result.recv_timeout(std::time::Duration::from_secs(3))?;
     let text = std::str::from_utf8(&bytes)?;
     assert!(
         text.contains("after-loss\n") && text.contains("still-writing\n"),
@@ -88,14 +86,14 @@ async fn recovers(fault: Fault) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-#[tokio::test]
-async fn transient_data_write_failure_keeps_later_log_lines_and_loss_count(
+#[test]
+fn transient_data_write_failure_keeps_later_log_lines_and_loss_count(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    recovers(Fault::Data).await
+    recovers(Fault::Data)
 }
 
-#[tokio::test]
-async fn transient_loss_notice_failure_retries_the_notice_and_keeps_writing(
+#[test]
+fn transient_loss_notice_failure_retries_the_notice_and_keeps_writing(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    recovers(Fault::Notice).await
+    recovers(Fault::Notice)
 }

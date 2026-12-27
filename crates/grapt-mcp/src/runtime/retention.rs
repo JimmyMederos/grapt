@@ -126,7 +126,7 @@ impl super::McpRegistry {
         // The separate aggregate connection permit still accounts for retired
         // I/O until its final holder releases it.
         if let Some(released) = locations.remove(&oldest) {
-            grapt_tools::diagnostics::report(format!(
+            grapt_types::diagnostics::report(format!(
                 "MCP_LOCATION_EVICTED at_ms={} location={:?} last_read_age_ms={} bound_producer={}",
                 now_ms,
                 oldest.chars().take(4096).collect::<String>(),

@@ -363,7 +363,7 @@ impl Drop for LiveForms {
         // Best effort during a dropped future only. Normal call exits use the
         // explicit fallible settlement path; process loss is recovered at startup.
         if let Err(error) = self.suspend() {
-            grapt_tools::diagnostics::report(format!("global form suspension failed: {error}"));
+            grapt_types::diagnostics::report(format!("global form suspension failed: {error}"));
         }
     }
 }

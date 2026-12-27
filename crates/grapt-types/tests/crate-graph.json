@@ -157,7 +157,6 @@
   "grapt-provider": {
    "deps": [
     "grapt-config",
-    "grapt-tools",
     "grapt-types"
    ],
    "dev": []
@@ -176,7 +175,6 @@
     "grapt-provider",
     "grapt-session",
     "grapt-store",
-    "grapt-tools",
     "grapt-types"
    ],
    "dev": []
