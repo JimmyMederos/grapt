@@ -12,4 +12,5 @@ fn styles_compose_without_naming_a_colour_twice() {
     assert!(!style.emphasis.contains(Emphasis::ITALIC));
     assert!(Emphasis::NONE.is_empty());
     assert_eq!(Style::default(), Style::PLAIN);
+    assert_ne!(Style::PLAIN.with(Emphasis::DIM), Style::PLAIN);
 }

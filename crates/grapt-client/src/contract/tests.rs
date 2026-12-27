@@ -823,17 +823,28 @@ fn a_member_outside_the_vocabulary_decodes_without_envelope_judgement() {
 }
 
 #[test]
-fn the_durable_set_includes_four_tool_lifecycle_members() {
-    let durable: Vec<_> = EventMember::ALL
-        .iter()
-        .copied()
-        .filter(|m| m.requires_durable())
-        .collect();
-    assert_eq!(
-        durable.len(),
-        13,
-        "nine frozen and four tool lifecycle members"
-    );
+fn the_vocabulary_keeps_its_literal_wire_names_and_durability() {
+    // Spelled here on purpose: a round trip through `as_str` cannot see a
+    // wire name change. Order follows `ALL`, so swapped names fail too.
+    let durable = "session.created session.reasoning.started session.reasoning.ended \
+        session.text.started session.text.ended session.tool.input.started session.tool.called \
+        session.tool.success session.tool.failed session.execution.started \
+        session.execution.succeeded session.execution.failed session.execution.interrupted";
+    let live = "server.connected session.reasoning.delta session.text.delta session.usage.updated \
+        session.tool.progress session.idle session.status session.mail.attention \
+        session.continuity.attention";
+    for (names, required) in [(durable, true), (live, false)] {
+        let members = EventMember::ALL.iter();
+        let members = members.filter(|m| m.requires_durable() == required);
+        let found: Vec<_> = members.map(|m| m.as_str()).collect();
+        assert_eq!(found.join(" "), names, "durable: {required}");
+    }
+    assert_eq!(EventMember::ALL.len(), 22, "13 durable and 9 live members");
+    for member in EventMember::ALL {
+        let execution = format!("{member:?}").starts_with("Execution");
+        let prefixed = member.as_str().starts_with("session.execution.");
+        assert_eq!(prefixed, execution, "{member:?}");
+    }
 }
 
 #[test]
