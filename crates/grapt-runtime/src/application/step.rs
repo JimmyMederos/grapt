@@ -435,6 +435,8 @@ fn step_error(
     step: &crate::owner::StepFailure,
     receipts: &[crate::step::AttemptReceipt],
 ) -> CoordinatorError {
+    use grapt_types::ProviderFailureClass;
+
     let reason = format!(
         "step {index} failed: {:?}: {}",
         step.reason(),
@@ -442,7 +444,7 @@ fn step_error(
     );
     match step.reason() {
         StepTerminalReason::ProviderFailure {
-            class: grapt_types::ProviderFailureClass::Quota,
+            class: ProviderFailureClass::Quota,
         } => CoordinatorError::ProviderLimit {
             session: session.clone(),
             reset: match step.diagnostic() {
@@ -454,21 +456,24 @@ fn step_error(
         },
         // Preserve the durable policy limit and the adapter's bounded
         // diagnosis. A shorter HTTP deadline can expire before the watchdog.
-        StepTerminalReason::PolicyLimit { .. }
-            if matches!(
-                receipts
-                    .last()
-                    .and_then(|r| r.outcome.provider_failure_class()),
-                Some(
-                    grapt_types::ProviderFailureClass::NoProgressTimeout
-                        | grapt_types::ProviderFailureClass::Transport
-                )
-            ) =>
-        {
+        StepTerminalReason::PolicyLimit { .. } => {
+            let summary = match receipts
+                .last()
+                .and_then(|r| r.outcome.provider_failure_class())
+            {
+                Some(ProviderFailureClass::NoProgressTimeout) => "The provider did not answer",
+                Some(ProviderFailureClass::Transport) => "The provider request failed",
+                _ => {
+                    return CoordinatorError::Run {
+                        session: session.as_str().to_owned(),
+                        reason,
+                    }
+                }
+            };
             CoordinatorError::ProviderFailed {
                 session: session.clone(),
                 summary: format!(
-                    "The provider did not answer on attempt {} ({}).",
+                    "{summary} on attempt {} ({}).",
                     receipts.len(),
                     step.detail().as_str()
                 ),

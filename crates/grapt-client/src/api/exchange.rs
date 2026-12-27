@@ -293,6 +293,49 @@ mod tests {
     use super::*;
     use std::error::Error;
 
+    #[tokio::test]
+    async fn session_activity_opts_in_to_provider_waiting_on_the_wire() -> Result<(), Box<dyn Error>>
+    {
+        use crate::api::{ClientEndpoint, REQUEST_ALLOWANCE};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let endpoint =
+            ClientEndpoint::attributed_loopback(&format!("http://{}", listener.local_addr()?))?;
+        let client =
+            ApiClient::loopback(endpoint, None, 1024, REQUEST_ALLOWANCE, REQUEST_ALLOWANCE)?;
+        let session = "ses_a".parse()?;
+        let serve = async {
+            let (mut stream, _) = listener.accept().await?;
+            let mut head = Vec::new();
+            while !head.ends_with(b"\r\n\r\n") {
+                assert!(head.len() < 8192);
+                head.push(stream.read_u8().await?);
+            }
+            let body = r#"{"data":{"ses_a":{"type":"running","providerWaiting":true}}}"#;
+            let reply = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+            stream.write_all(reply.as_bytes()).await?;
+            Ok::<_, std::io::Error>(head)
+        };
+        let (head, activity) = tokio::join!(
+            tokio::time::timeout(REQUEST_ALLOWANCE, serve),
+            client.session_activity(&session)
+        );
+        let head = String::from_utf8(head??)?;
+        assert!(
+            head.starts_with("GET /api/session/active HTTP/1.1\r\n"),
+            "{head}"
+        );
+        assert!(
+            head.lines()
+                .any(|line| line
+                    .eq_ignore_ascii_case("x-grapt-active-capabilities: provider-waiting")),
+            "{head}"
+        );
+        assert!(activity?.is_some_and(|row| row.provider_waiting));
+        Ok(())
+    }
+
     #[test]
     fn a_selection_is_allowed_the_services_whole_refresh_wait() {
         for operation in [

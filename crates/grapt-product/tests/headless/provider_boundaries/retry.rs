@@ -247,6 +247,9 @@ fn missing_response_heads_exhaust_provider_retries_before_the_cli() {
     assert!(
         outcome.failed()
             && outcome.printed.contains("execution failed")
+            && outcome
+                .printed
+                .contains("provider did not answer on attempt 5")
             && outcome.printed.contains("no-progress timeout")
             && !outcome.printed.contains("consecutive quiet polls"),
         "{}",
@@ -281,7 +284,7 @@ fn a_short_transport_deadline_reports_the_missing_response_head() {
         outcome.failed()
             && outcome
                 .printed
-                .contains("provider did not answer on attempt 5")
+                .contains("provider request failed on attempt 5")
             && outcome
                 .printed
                 .contains("response-head deadline elapsed before the provider replied"),
