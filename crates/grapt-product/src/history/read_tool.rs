@@ -93,31 +93,16 @@ fn respond(
 ) -> Result<Vec<u8>, ReadToolError> {
     // The model cannot supply a Session or principal. The authenticated,
     // permission-governed runner supplies its own Session; use the same
-    // bounded, redacted handlers as the public message routes.
-    let limits = grapt_api::wire::WireLimits::production()?;
+    // bounded public index and cursor rules as the message routes.
     let result = match request {
         ReadHistoryRequest::List { cursor } => {
             let query = serde_json::from_value(serde_json::json!({"limit":"16", "cursor":cursor}))?;
-            let page = crate::history::messages_get(
-                read,
-                session,
-                query,
-                grapt_api::wire::MessageListView::Durable,
-            )
-            .map_err(ReadToolError::Listing)?;
-            // Keep the route's byte bound even though only its public identities
-            // are returned here. Content is fetched on demand, never dumped whole.
-            let encoded = grapt_api::wire::encode_page(&page, limits)?;
-            let page: serde_json::Value = serde_json::from_slice(&encoded)?;
-            let messages = page["data"]
-                .as_array()
-                .ok_or(ReadToolError::MissingPageData)?
-                .iter()
-                .map(|row| {
-                    serde_json::json!({"id":row["id"], "type":row["type"], "time":row["time"]})
-                })
-                .collect::<Vec<_>>();
-            serde_json::json!({"messages":messages, "next_cursor":page["cursor"]["next"]})
+            let page = super::MessagePage::parse(query).map_err(ReadToolError::Listing)?;
+            crate::application::context::require_readable_session(read, session)
+                .map_err(ReadToolError::Session)?;
+            super::History::from_read(*read)
+                .listing(session, &page)
+                .map_err(|e| ReadToolError::Listing(e.into_application()))?
         }
         ReadHistoryRequest::Message {
             id,
@@ -126,6 +111,7 @@ fn respond(
             active_target,
             live_body_limit,
         } => {
+            let limits = grapt_api::wire::WireLimits::production()?;
             // message_get checks Session readability before reporting a miss.
             // Mail is private to the recipient and absent from public listings.
             let bytes = match crate::history::message_get(read, session, &id) {
@@ -243,8 +229,8 @@ mod tests {
 pub(crate) enum ReadToolError {
     #[error("history mail refused: {0}")]
     Mail(#[from] grapt_session::inbox::operation_mail::PresentedRowsError),
-    #[error("history page has no data")]
-    MissingPageData,
+    #[error("history session refused: {0:?}")]
+    Session(grapt_api::wire::SessionLookupApplicationError),
     #[error("history offset is outside the message or splits UTF-8")]
     OffsetOutsideText,
     #[error("history chunk budget is smaller than the next character; raise max_bytes")]

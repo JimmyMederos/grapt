@@ -246,4 +246,65 @@ mod tests {
         );
         Ok(())
     }
+
+    #[test]
+    fn all_null_listing_skips_large_payloads_and_keeps_cursor(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use serde_json::{json, Value};
+        let root = tempfile::tempdir()?;
+        let database = root.path().join("history.sqlite3");
+        let (app, _driver) = crate::application::test_provider::open(
+            root.path(),
+            grapt_store::EventStore::open(&database, "history")?,
+            &crate::production::tests::projection_target()?,
+            crate::application::event_hub()?,
+            crate::plugin_runtime::PluginRuntime::empty(),
+        )?;
+        let session = app.create_session_record(&grapt_session::SessionSeed::new(
+            app.catalog_snapshot().project.clone(),
+            root.path().to_str().ok_or("workspace")?.to_owned(),
+            "history listing",
+        )?)?;
+        let list = |cursor: Value| -> Result<Value, Box<dyn std::error::Error>> {
+            let input = BoundedToolInput::new(serde_json::to_vec(&json!({
+                "message":null,"cursor":cursor,"offset":null,"max_bytes":null
+            }))?)?;
+            let EffectTarget::ReadHistory(request) = prepare(root.path(), &input)?.target else {
+                return Err("expected history".into());
+            };
+            Ok(serde_json::from_slice(&read(&app, &session, request)?)?)
+        };
+        assert_eq!(
+            list(Value::Null)?,
+            json!({"messages":[],"next_cursor":null})
+        );
+        let conn = rusqlite::Connection::open(database)?;
+        for index in 1..=17 {
+            let id = format!("msg_listing_{index}");
+            conn.execute("INSERT INTO event (id,aggregate_family,aggregate_id,seq,created,type,data,writer_epoch)
+                VALUES (?1,'session',?2,?3,?3,'session.input.admitted.1',?4,1)",
+                rusqlite::params![format!("evt_listing_{index}"),session.as_str(),100+index,json!({"inputID":id}).to_string()])?;
+            conn.execute(
+                "INSERT INTO session_message (id,session_id,type,text,delivery,seq)
+                VALUES (?1,?2,'user',printf('%.*c',?3,'X'),'queue',?4)",
+                rusqlite::params![
+                    id,
+                    session.as_str(),
+                    if index >= 15 { 3 * 1024 * 1024 } else { 1 },
+                    200 + index
+                ],
+            )?;
+        }
+        let page = list(Value::Null)?;
+        assert_eq!(page["messages"].as_array().ok_or("messages")?.len(), 16);
+        assert_eq!(
+            page["messages"][0],
+            json!({"type":"user","id":"msg_listing_17","time":{"created":117}})
+        );
+        assert!(page.to_string().len() < 2048);
+        let next = list(page["next_cursor"].clone())?;
+        assert_eq!(next["messages"][0]["id"], "msg_listing_1");
+        assert!(list(json!("invalid")).is_err());
+        Ok(())
+    }
 }

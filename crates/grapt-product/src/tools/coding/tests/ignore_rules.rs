@@ -263,3 +263,36 @@ fn p7_ignore_metadata_refuses_linked_files_and_git_parents() -> Result<(), Strin
     assert!(call(root, GLOB_TOOL, serde_json::json!({"pattern":"**"})).is_err());
     Ok(())
 }
+
+#[cfg(unix)]
+#[test]
+fn glob_skips_links_but_refuses_a_linked_scope() -> Result<(), Box<dyn std::error::Error>> {
+    use serde_json::json;
+    let scratch = scratch_dir("glob-links")?;
+    let root = &scratch.0;
+    put(root, "main.py", "")?;
+    put(root, "sub/module.py", "")?;
+    std::os::unix::fs::symlink("../main.py", root.join("sub/LICENSE"))?;
+    std::os::unix::fs::symlink("sub", root.join("linked"))?;
+    std::os::unix::fs::symlink("main.py", root.join("alias.py"))?;
+    let result = call(root, GLOB_TOOL, json!({"pattern":"**/*.py"}))?;
+    assert_eq!(result["paths"], json!(["main.py", "sub/module.py"]));
+    assert_eq!(result["complete"], false);
+    assert_eq!(
+        result["skipped"],
+        json!([
+            {"path":"alias.py","reason":"symlink-or-reparse-point"},
+            {"path":"linked","reason":"symlink-or-reparse-point"},
+            {"path":"sub/LICENSE","reason":"symlink-or-reparse-point"}
+        ])
+    );
+    let error = call(
+        root,
+        GLOB_TOOL,
+        json!({"pattern":"**/*.py","path":"linked"}),
+    )
+    .err()
+    .ok_or("followed a linked scope")?;
+    assert!(error.contains("symlink"), "{error}");
+    Ok(())
+}

@@ -150,6 +150,7 @@ fn scope_policy(
         .path
         .strip_prefix(root)
         .map_err(|_| SearchError::Refused("scope escaped workspace"))?;
+    reject_links(root, relative)?;
     let mut policy = ScopePolicy {
         rules: Vec::new(),
         exclusion: None,
@@ -313,11 +314,8 @@ impl SearchWalk<'_> {
             return Ok(None);
         }
         if is_link(&metadata) {
-            if self.tolerant {
-                scan.skip(&display, "symlink-or-reparse-point")?;
-                return Ok(None);
-            }
-            return Err(refused(PathRefusal::Linked, &display));
+            scan.skip(&display, "symlink-or-reparse-point")?;
+            return Ok(None);
         }
         if metadata.is_dir() {
             if !self.glob.may_descend(&relative) {
@@ -339,11 +337,7 @@ impl SearchWalk<'_> {
             }
             scan.files.push((path, workspace_path));
         } else if !metadata.is_file() {
-            if self.tolerant {
-                scan.skip(&display, "non-regular")?;
-                return Ok(None);
-            }
-            return Err(refused(PathRefusal::NonRegular, &display));
+            scan.skip(&display, "non-regular")?;
         }
         Ok(None)
     }

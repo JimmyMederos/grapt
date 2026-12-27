@@ -1,41 +1,53 @@
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
-use super::syntax::{Lexer, Token, Value};
+use super::font::Encoding;
+use super::syntax::{space, Lexer, Token, Value};
 use super::PdfError;
 
 const MAX_OPERANDS: usize = 64;
 const MAX_GRAPHICS_DEPTH: usize = 32;
 
-#[derive(Clone, Copy)]
-pub(super) enum Encoding {
-    Standard,
-    WinAnsi,
-}
+type Font = Rc<Encoding>;
+type Draw<'a> = dyn Fn(&[u8], Option<Font>) -> Result<String, PdfError> + 'a;
 
 #[derive(Default)]
 pub(super) struct Text {
     output: String,
+    limit: usize,
     line_break: bool,
     text_y: f64,
     in_text: bool,
-    encoding: Option<Encoding>,
-    graphics: Vec<Option<Encoding>>,
-    fonts: BTreeMap<Vec<u8>, Encoding>,
+    encoding: Option<Font>,
+    graphics: Vec<Option<Font>>,
+    fonts: BTreeMap<Vec<u8>, Font>,
 }
 
 impl Text {
+    pub fn new(encoding: Option<Font>, limit: usize) -> Self {
+        Self {
+            encoding,
+            limit,
+            ..Self::default()
+        }
+    }
+
     pub fn read(
         &mut self,
         bytes: &[u8],
-        font: impl Fn(&[u8]) -> Result<Encoding, PdfError>,
-        image: impl Fn(&[u8]) -> Result<(), PdfError>,
+        font: impl Fn(&[u8]) -> Result<Font, PdfError>,
+        draw: &Draw<'_>,
     ) -> Result<(), PdfError> {
         let mut lexer = Lexer::new(bytes);
         let mut operands = Vec::new();
         while let Some(token) = lexer.next()? {
             match token {
                 Token::Word(word) if is_operator(word) => {
-                    self.operator(word, &operands, &font, &image)?;
+                    if word == b"BI" && operands.is_empty() {
+                        inline_image(&mut lexer)?;
+                    } else {
+                        self.operator(word, &operands, &font, draw)?;
+                    }
                     operands.clear();
                 }
                 token => {
@@ -62,9 +74,9 @@ impl Text {
     fn operator(
         &mut self,
         operator: &[u8],
-        operands: &[Value<'_>],
-        font: &impl Fn(&[u8]) -> Result<Encoding, PdfError>,
-        image: &impl Fn(&[u8]) -> Result<(), PdfError>,
+        operands: &[Value],
+        font: &impl Fn(&[u8]) -> Result<Font, PdfError>,
+        draw: &Draw<'_>,
     ) -> Result<(), PdfError> {
         match (operator, operands) {
             (b"BT", []) if !self.in_text => {
@@ -102,12 +114,24 @@ impl Text {
             {
                 self.move_line(numeric(y)?);
             }
-            (b"Do", [Value::Name(name)]) => image(name)?,
+            (b"Do", [Value::Name(name)]) => {
+                let text = draw(name, self.encoding.clone())?;
+                if !text.is_empty() {
+                    if !self.output.is_empty() {
+                        self.output.push('\n');
+                    }
+                    self.output.push_str(&text);
+                    if self.output.len() > self.limit {
+                        return Err(PdfError::StructureLimit("extracted text"));
+                    }
+                    self.line_break = true;
+                }
+            }
             (b"q", []) => {
                 if self.graphics.len() == MAX_GRAPHICS_DEPTH {
                     return Err(PdfError::StructureLimit("graphics state nesting"));
                 }
-                self.graphics.push(self.encoding);
+                self.graphics.push(self.encoding.clone());
             }
             (b"Q", []) => {
                 self.encoding = self
@@ -115,7 +139,7 @@ impl Text {
                     .pop()
                     .ok_or(PdfError::Malformed("unmatched Q"))?;
             }
-            (b"BI", _) => return Err(PdfError::Unsupported("inline images")),
+
             (
                 b"BT" | b"ET" | b"Tf" | b"Tj" | b"TJ" | b"'" | b"\"" | b"T*" | b"Td" | b"TD"
                 | b"Tm" | b"Do" | b"q" | b"Q",
@@ -134,13 +158,13 @@ impl Text {
     fn set_font(
         &mut self,
         name: &[u8],
-        resolve: &impl Fn(&[u8]) -> Result<Encoding, PdfError>,
+        resolve: &impl Fn(&[u8]) -> Result<Font, PdfError>,
     ) -> Result<(), PdfError> {
-        let encoding = if let Some(&encoding) = self.fonts.get(name) {
-            encoding
+        let encoding = if let Some(encoding) = self.fonts.get(name) {
+            encoding.clone()
         } else {
             let encoding = resolve(name)?;
-            self.fonts.insert(name.to_owned(), encoding);
+            self.fonts.insert(name.to_owned(), encoding.clone());
             encoding
         };
         self.encoding = Some(encoding);
@@ -154,7 +178,7 @@ impl Text {
         self.text_y = y;
     }
 
-    fn show_array(&mut self, parts: &[Value<'_>]) -> Result<(), PdfError> {
+    fn show_array(&mut self, parts: &[Value]) -> Result<(), PdfError> {
         let mut gap = false;
         for part in parts {
             match part {
@@ -184,19 +208,17 @@ impl Text {
         }
         let encoding = self
             .encoding
+            .as_ref()
             .ok_or(PdfError::Malformed("text shown without a font"))?;
         if self.line_break && !self.output.is_empty() && !self.output.ends_with('\n') {
             self.output.push('\n');
         }
         self.line_break = false;
-        for &byte in text {
-            self.output.push(character(byte, encoding)?);
-        }
-        Ok(())
+        encoding.show(text, &mut self.output, self.limit)
     }
 }
 
-fn numeric(value: &Value<'_>) -> Result<f64, PdfError> {
+fn numeric(value: &Value) -> Result<f64, PdfError> {
     value
         .as_number()
         .ok_or(PdfError::Malformed("expected numeric content operand"))
@@ -266,84 +288,77 @@ fn non_text_operator(word: &[u8]) -> bool {
             | b"TL"
             | b"Tr"
             | b"Ts"
+            | b"d0"
+            | b"d1"
     )
 }
 
-fn character(byte: u8, encoding: Encoding) -> Result<char, PdfError> {
-    const WIN_ANSI_PUNCTUATION: [char; 32] = [
-        '€', '•', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', '•', 'Ž', '•', '•', '‘',
-        '’', '“', '”', '•', '–', '—', '˜', '™', 'š', '›', 'œ', '•', 'ž', 'Ÿ',
-    ];
-    match (encoding, byte) {
-        (Encoding::Standard, b'\'') => Ok('’'),
-        (Encoding::Standard, b'`') => Ok('‘'),
-        (Encoding::Standard, 161..=251) => standard_high_character(byte),
-        (Encoding::WinAnsi, 127) => Ok('•'),
-        (Encoding::WinAnsi, 128..=159) => Ok(WIN_ANSI_PUNCTUATION[usize::from(byte - 128)]),
-        (_, b'\t' | b'\n' | b'\r' | b' '..=b'~') | (Encoding::WinAnsi, 160..=255) => {
-            Ok(char::from(byte))
+// Image samples are binary. Never feed them to the content lexer. For
+// unfiltered images with known dimensions prefer the exact sample length
+// over searching for a delimiter that could also occur in the pixels.
+fn inline_image(lexer: &mut Lexer<'_>) -> Result<(), PdfError> {
+    let mut dict = BTreeMap::new();
+    loop {
+        match lexer.next()? {
+            Some(Token::Word(b"ID")) => break,
+            Some(Token::Name(name)) if dict.len() < MAX_OPERANDS => {
+                let value = lexer
+                    .next()?
+                    .ok_or(PdfError::Malformed("missing inline image parameter"))?;
+                dict.insert(name.into_owned(), lexer.content_value(value)?);
+            }
+            _ => return Err(PdfError::Malformed("invalid inline image parameters")),
         }
-        _ => Err(PdfError::Unsupported("character code in page text")),
     }
-}
-
-// PDF Reference 1.6 Appendix D.1, StandardEncoding assignments above ASCII.
-fn standard_high_character(byte: u8) -> Result<char, PdfError> {
-    Ok(match byte {
-        161 => '¡',
-        162 => '¢',
-        163 => '£',
-        164 => '⁄',
-        165 => '¥',
-        166 => 'ƒ',
-        167 => '§',
-        168 => '¤',
-        169 => '\'',
-        170 => '“',
-        171 => '«',
-        172 => '‹',
-        173 => '›',
-        174 => 'ﬁ',
-        175 => 'ﬂ',
-        177 => '–',
-        178 => '†',
-        179 => '‡',
-        180 => '·',
-        182 => '¶',
-        183 => '•',
-        184 => '‚',
-        185 => '„',
-        186 => '”',
-        187 => '»',
-        188 => '…',
-        189 => '‰',
-        191 => '¿',
-        193 => '`',
-        194 => '´',
-        195 => 'ˆ',
-        196 => '˜',
-        197 => '¯',
-        198 => '˘',
-        199 => '˙',
-        200 => '¨',
-        202 => '˚',
-        203 => '¸',
-        205 => '˝',
-        206 => '˛',
-        207 => 'ˇ',
-        208 => '—',
-        225 => 'Æ',
-        227 => 'ª',
-        232 => 'Ł',
-        233 => 'Ø',
-        234 => 'Œ',
-        235 => 'º',
-        241 => 'æ',
-        245 => 'ı',
-        248 => 'ł',
-        249 => 'ø',
-        250 => 'œ',
-        251 => 'ß',
-        _ => return Err(PdfError::Unsupported("character code in page text")),
-    })
+    let data = lexer
+        .rest
+        .strip_prefix(b"\r\n")
+        .or_else(|| {
+            lexer
+                .rest
+                .split_first()
+                .filter(|(c, _)| space(**c))
+                .map(|(_, tail)| tail)
+        })
+        .ok_or(PdfError::Malformed("missing inline image delimiter"))?;
+    let get = |short: &[u8], long: &[u8]| dict.get(short).or_else(|| dict.get(long));
+    let length = || -> Option<usize> {
+        if get(b"F", b"Filter").is_some() {
+            return None;
+        }
+        let width = get(b"W", b"Width")?.as_uint()?;
+        let height = get(b"H", b"Height")?.as_uint()?;
+        let (colors, bits) = if matches!(get(b"IM", b"ImageMask"), Some(Value::Bool(true))) {
+            (1, 1)
+        } else {
+            let colors = match get(b"CS", b"ColorSpace")?.name()? {
+                b"G" | b"DeviceGray" => 1,
+                b"RGB" | b"DeviceRGB" => 3,
+                b"CMYK" | b"DeviceCMYK" => 4,
+                _ => return None,
+            };
+            (colors, get(b"BPC", b"BitsPerComponent")?.as_uint()?)
+        };
+        width
+            .checked_mul(colors)?
+            .checked_mul(bits)?
+            .div_ceil(8)
+            .checked_mul(height)
+    };
+    let start = length().unwrap_or(0);
+    let data = data
+        .get(start..)
+        .ok_or(PdfError::Malformed("short inline image"))?;
+    for (i, chunk) in data.windows(3).enumerate() {
+        if space(chunk[0])
+            && &chunk[1..] == b"EI"
+            && data
+                .get(i + 3)
+                .is_none_or(|&b| space(b) || b"/[<(".contains(&b))
+        {
+            lexer.rest = &data[i + 3..];
+            return Ok(());
+        }
+    }
+    Err(PdfError::Malformed("unterminated inline image"))
 }

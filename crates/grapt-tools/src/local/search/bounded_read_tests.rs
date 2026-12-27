@@ -111,3 +111,40 @@ fn p7_ignore_file_count_bound_is_enforced() -> Result<(), String> {
     assert!(matches!(error, IgnoreError::FileBound { .. }), "{error}");
     Ok(())
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn glob_reports_special_files_and_rechecks_the_authorized_scope(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use std::os::fd::AsRawFd;
+    let scratch = Scratch::new("glob-special")?;
+    let root = &scratch.0;
+    let directory = std::fs::File::open(root)?;
+    let _socket = std::os::unix::net::UnixListener::bind(format!(
+        "/proc/self/fd/{}/service",
+        directory.as_raw_fd()
+    ))?;
+    let scope = Scope {
+        root,
+        path: root,
+        include_ignored: false,
+        withheld: &|_| false,
+    };
+    let result: serde_json::Value = serde_json::from_slice(&glob(&scope, "**", 10, &[])?)?;
+    assert_eq!(result["complete"], false);
+    assert_eq!(
+        result["skipped"],
+        serde_json::json!([{"path":"service","reason":"non-regular"}])
+    );
+    let link = root.join("linked");
+    std::os::unix::fs::symlink(".", &link)?;
+    let linked = Scope {
+        path: &link,
+        ..scope
+    };
+    assert!(matches!(
+        glob(&linked, "**", 10, &[]),
+        Err(SearchError::Links(_))
+    ));
+    Ok(())
+}

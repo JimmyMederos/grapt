@@ -258,10 +258,15 @@ pub(super) fn run_document(
         Readable::Pdf(expected) => {
             let args: ReadPdfArguments = decode_tool_input(input)?;
             let bytes = authorized_bytes(root, args.path.as_str(), expected, false, MAX_PDF_BYTES)?;
-            let pages =
-                grapt_tools::pdf::read_pages(&bytes, &PageRange::parse(args.pages.as_str())?)?;
+            let pages = grapt_tools::pdf::read_page_report(
+                &bytes,
+                &PageRange::parse(args.pages.as_str())?,
+            )?;
             let mut rendered = String::new();
-            for page in pages {
+            for (number, reason) in pages.unreadable {
+                rendered.push_str(&format!("Warning: page {number} unreadable ({reason})\n"));
+            }
+            for page in pages.pages {
                 rendered.push_str(&format!("--- page {} ---\n{}\n", page.number, page.text));
                 if rendered.len() > RENDERED_BYTES {
                     return Err(DocumentError::PagesTooLarge);

@@ -98,6 +98,18 @@ fn pdf_and_notebook_reads_return_their_text() -> Result<(), String> {
         pages,
         "--- page 1 ---\nFirst (literal) endstream\ncafé\n--- page 2 ---\nSecond page\n"
     );
+    // Replace one stream's filter without moving any cross-reference offsets.
+    let mut partial = PDF.to_vec();
+    let start = partial
+        .windows(11)
+        .position(|w| w == b"FlateDecode")
+        .ok_or("filter")?;
+    partial[start..start + 11].copy_from_slice(b"JBIG2Decode");
+    std::fs::write(scratch.0.join("partial.pdf"), partial).map_err(|error| error.to_string())?;
+    let partial = read(READ_PDF_TOOL, r#"{"path":"partial.pdf","pages":"1-2"}"#)?;
+    assert!(partial.contains("page 2 unreadable (unsupported PDF feature: stream filter)"));
+    assert!(partial.contains("--- page 1 ---\nFirst (literal)"));
+    assert!(read(READ_PDF_TOOL, r#"{"path":"partial.pdf","pages":"2"}"#).is_err());
     let cells: serde_json::Value = serde_json::from_str(&read(
         READ_NOTEBOOK_TOOL,
         r#"{"path":"cells.ipynb","start":1}"#,

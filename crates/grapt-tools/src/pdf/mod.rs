@@ -1,17 +1,22 @@
-//! Bounded extraction of text-showing operators from PDF pages with classic
-//! cross-reference tables. Text follows content-stream order. Image-only pages
-//! with external image resources can have empty text. Extraction supports
-//! simple fonts with Standard or WinAnsi encoding.
+//! Bounded text extraction in page content order. Image data is not OCRed.
+//! Each call shares one decoding budget across streams, fonts and forms.
 
+mod cipher;
+mod cmap;
 mod content;
 mod document;
+mod filters;
+mod font;
+mod objects;
+mod security;
 mod syntax;
+mod xref;
 
 use std::collections::BTreeSet;
 
 use thiserror::Error;
 
-use document::Document;
+use objects::Document;
 
 /// Maximum input size.
 pub const MAX_PDF_BYTES: usize = 32 * 1024 * 1024;
@@ -93,8 +98,24 @@ pub struct PdfPage {
     pub text: String,
 }
 
-/// Reads only the requested page-content streams, returning one result per page.
+/// The readable pages and failures for other requested pages, in document order.
+#[derive(Debug)]
+pub struct PageReport {
+    pub pages: Vec<PdfPage>,
+    pub unreadable: Vec<(usize, PdfError)>,
+}
+
+/// Strict compatibility API: a missing requested page is an error.
 pub fn read_pages(bytes: &[u8], selection: &PageRange) -> Result<Vec<PdfPage>, PdfError> {
+    let report = read_page_report(bytes, selection)?;
+    if let Some((_, error)) = report.unreadable.into_iter().next() {
+        return Err(error);
+    }
+    Ok(report.pages)
+}
+
+/// Recover independent pages, retaining the original error if none can be read.
+pub fn read_page_report(bytes: &[u8], selection: &PageRange) -> Result<PageReport, PdfError> {
     if bytes.len() > MAX_PDF_BYTES {
         return Err(PdfError::FileTooLarge);
     }

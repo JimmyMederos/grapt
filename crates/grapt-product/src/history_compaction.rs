@@ -69,7 +69,7 @@ pub(super) struct CommittedCompaction {
     /// The public row id, `msg_` and the event identity's suffix.
     pub(super) id: String,
     event: String,
-    created: i64,
+    pub(super) created: i64,
     data: Option<String>,
 }
 

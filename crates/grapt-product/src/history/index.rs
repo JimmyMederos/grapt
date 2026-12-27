@@ -20,6 +20,8 @@ pub(crate) enum HistoryIndexError {
     MessageId(#[from] grapt_types::IdError),
     #[error("{0}")]
     Inbox(#[from] grapt_session::inbox::InboxError),
+    #[error("history message lacks opening coordinates")]
+    MissingOpening,
     #[error("selected input has no admission coordinates")]
     MissingInputCoordinates,
     #[error("{0}")]
@@ -198,7 +200,90 @@ fn select_page_rows(
     Ok((ascending, rows, visited))
 }
 
+struct Selection {
+    anchor: Option<i64>,
+    ascending: bool,
+    rows: Vec<PublicRow>,
+    visited: Vec<i64>,
+}
+
+fn select_public(
+    connection: &Connection,
+    session: &SessionId,
+    page: &MessagePage,
+) -> Result<Selection, PageRefusal> {
+    let sql = sources(connection, session).map_err(|error| error.to_string())?;
+    let anchor = page
+        .cursor
+        .as_ref()
+        .map(|cursor| {
+            lookup(connection, &sql, session, cursor.id.as_inner().as_str())?
+                .ok_or(PageRefusal::StaleCursor)
+        })
+        .transpose()?;
+    let anchor = anchor
+        .map(|row| i64::try_from(row.seq))
+        .transpose()
+        .map_err(|error| error.to_string())?;
+    let (ascending, selected_rows, visited) =
+        select_page_rows(connection, &sql, session, page, anchor)?;
+    Ok(Selection {
+        anchor,
+        ascending,
+        rows: selected_rows,
+        visited,
+    })
+}
+
 impl History<'_, '_> {
+    /// Select the same visible identities and cursor positions as the public
+    /// routes. Avoid fetching input text and never project tool artifacts.
+    pub(super) fn listing(
+        &self,
+        session: &SessionId,
+        page: &MessagePage,
+    ) -> Result<serde_json::Value, PageRefusal> {
+        use serde_json::json;
+        let mut rows =
+            select_public(self.application.inbox().store().connection(), session, page)?.rows;
+        if page.previous() {
+            rows.reverse();
+        }
+        let next = page.next_cursor(rows.last().map(|row| row.id.as_str()))?;
+        let coordinates = self.input_coordinates(session, &rows)?;
+        let mut messages = Vec::with_capacity(rows.len());
+        for row in rows {
+            if matches!(row.source, IndexSource::Input) {
+                let id = row
+                    .id
+                    .parse::<MessageId>()
+                    .map_err(HistoryIndexError::from)?;
+                let created = coordinates
+                    .get(&id)
+                    .ok_or(HistoryIndexError::MissingInputCoordinates)?
+                    .created_ms;
+                let seq = i64::try_from(row.seq).map_err(|error| error.to_string())?;
+                let kind: String = self
+                    .application
+                    .inbox()
+                    .store()
+                    .connection()
+                    .query_row(
+                        "SELECT type FROM session_message WHERE session_id=?1 AND id=?2
+                         AND seq=?3 AND type IN ('user','synthetic')",
+                        (session.as_str(), &row.id, seq),
+                        |row| row.get(0),
+                    )
+                    .map_err(HistoryIndexError::from)?;
+                messages.push(json!({"id":row.id,"type":kind,"time":{"created":created}}));
+            } else {
+                // Fold at most one message at a time for its typed timestamps.
+                messages.push(summary(&self.public_row(session, row, &coordinates)?)?);
+            }
+        }
+        Ok(json!({"messages":messages,"next_cursor":next}))
+    }
+
     /// The rows one page carries, and the unreadable owned rows inside the
     /// same span. The span is the page's own cursor range, not the returned
     /// rows': an unreadable row usually has no rendered peer, so a span taken
@@ -211,21 +296,12 @@ impl History<'_, '_> {
         let selected = {
             let held = self.application.inbox();
             let connection = held.store().connection();
-            let sql = sources(connection, session).map_err(|error| error.to_string())?;
-            let anchor = page
-                .cursor
-                .as_ref()
-                .map(|cursor| {
-                    lookup(connection, &sql, session, cursor.id.as_inner().as_str())?
-                        .ok_or(PageRefusal::StaleCursor)
-                })
-                .transpose()?;
-            let anchor = anchor
-                .map(|row| i64::try_from(row.seq))
-                .transpose()
-                .map_err(|error| error.to_string())?;
-            let (ascending, selected_rows, visited) =
-                select_page_rows(connection, &sql, session, page, anchor)?;
+            let Selection {
+                anchor,
+                ascending,
+                rows: selected_rows,
+                visited,
+            } = select_public(connection, session, page)?;
             // A page's span is the durable range its own rows cover, extended
             // to the next public row this page did not return. Content rows
             // FOLLOW their message's opening row, so a span taken from the
@@ -473,4 +549,43 @@ impl History<'_, '_> {
         }
         rows.pop().ok_or(HistoryIndexError::MissingNotice)
     }
+}
+
+/// A listing is independent of the HTTP page budget. In particular, no
+/// screenshot, tool result or compaction summary is loaded to render it.
+fn summary(row: &IndexedRow) -> Result<serde_json::Value, PageRefusal> {
+    use serde_json::json;
+    #[derive(serde::Deserialize)]
+    struct Header {
+        #[serde(rename = "type")]
+        kind: String,
+        time: serde_json::Value,
+    }
+    let header = match &row.source {
+        RowSource::Rendered(raw) => {
+            serde_json::from_str::<Header>(raw).map_err(|error| error.to_string())?
+        }
+        RowSource::Compaction(commit) => Header {
+            kind: "compaction".into(),
+            time: json!({"created":commit.created}),
+        },
+        RowSource::Assistant(message) => {
+            let created = message
+                .opened
+                .as_ref()
+                .ok_or(HistoryIndexError::MissingOpening)?
+                .created_ms;
+            let mut time = json!({"created":created});
+            if let Some(position) = &message.terminal_committed {
+                time["completed"] = json!(message
+                    .completed_at
+                    .map_or(position.created_ms, |at| at.as_millis()));
+            }
+            Header {
+                kind: "assistant".into(),
+                time,
+            }
+        }
+    };
+    Ok(json!({"id":row.id,"type":header.kind,"time":header.time}))
 }
