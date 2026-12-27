@@ -5,17 +5,14 @@
 use std::path::Path;
 
 use grapt_runtime::BoundedToolInput;
-use grapt_types::{
-    CapabilityId, EffectClass, FilesystemAuthority, PathIdentity, ProgramIdentity,
-    ResolvedCapability, SessionId,
-};
+use grapt_types::{CapabilityId, PathIdentity, ProgramIdentity, SessionId};
 
 use super::shell_environment::{
     shell_program, Environment, ShellEnvironmentError, ShellProgramError,
 };
 use super::{
-    decode_tool_input, path_text, protected_paths, sandbox, sandbox_access, terminal, EffectTarget,
-    PreparationError, PreparedEffect, ShellArguments, ToolInputError, EXEC_COMMAND,
+    decode_tool_input, path_text, sandbox_access, sandbox_process_capability, terminal,
+    EffectTarget, PreparationError, PreparedEffect, ShellArguments, ToolInputError, EXEC_COMMAND,
     SANDBOX_ACCESS_TOOL, SHELL_TOOL,
 };
 
@@ -152,31 +149,12 @@ fn shell_capability(
     program: &Path,
     environment: &Environment,
 ) -> CapabilityId {
-    let root_text = path_text(root);
     let (program, arguments) = environment.msys_launch().unwrap_or((program, command));
-    let resolved = ResolvedCapability::new(
-        EffectClass::ProcessSpawn,
-        Some(ProgramIdentity::new(
-            PathIdentity::canonical(path_text(program)),
-            vec![arguments.to_owned()],
-            PathIdentity::canonical(root_text.clone()),
-            environment.names(),
-        )),
-        environment
-            .sandbox()
-            .map(sandbox::Plan::filesystem)
-            .unwrap_or_else(|| {
-                FilesystemAuthority::new(
-                    vec![PathIdentity::canonical(root_text.clone())],
-                    vec![PathIdentity::canonical(root_text)],
-                    protected_paths(root),
-                )
-            }),
-        environment
-            .sandbox()
-            .map(sandbox::Plan::egress)
-            .unwrap_or_default(),
-        environment.intended(),
+    let program = ProgramIdentity::new(
+        PathIdentity::canonical(path_text(program)),
+        vec![arguments.to_owned()],
+        PathIdentity::canonical(path_text(root)),
+        environment.names(),
     );
-    CapabilityId::derive(&resolved)
+    sandbox_process_capability(root, program, environment)
 }

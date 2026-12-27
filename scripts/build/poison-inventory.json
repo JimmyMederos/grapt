@@ -318,7 +318,7 @@
   },
   {
    "file": "crates/grapt-api/src/wire/capture_wire.rs",
-   "line": 425,
+   "line": 381,
    "function": "arm_terminal",
    "guard": "self.terminal",
    "kind": "std-lock",
@@ -335,7 +335,7 @@
   },
   {
    "file": "crates/grapt-api/src/wire/capture_wire.rs",
-   "line": 435,
+   "line": 391,
    "function": "terminal",
    "guard": "self.terminal",
    "kind": "std-lock",
@@ -352,7 +352,7 @@
   },
   {
    "file": "crates/grapt-api/src/wire/capture_wire.rs",
-   "line": 458,
+   "line": 414,
    "function": "lock_fence",
    "guard": "self.fence",
    "kind": "std-lock",
@@ -3458,7 +3458,7 @@
   },
   {
    "file": "crates/grapt-product/src/tools.rs",
-   "line": 145,
+   "line": 147,
    "function": "lock",
    "guard": "mutex",
    "kind": "std-lock",
@@ -3493,7 +3493,7 @@
   },
   {
    "file": "crates/grapt-product/src/tools/agent_followup.rs",
-   "line": 47,
+   "line": 40,
    "function": "prepare",
    "guard": null,
    "kind": "unresolved",
@@ -3547,7 +3547,7 @@
   },
   {
    "file": "crates/grapt-product/src/tools/agent_message.rs",
-   "line": 46,
+   "line": 39,
    "function": "prepare",
    "guard": null,
    "kind": "unresolved",
@@ -3565,7 +3565,7 @@
   },
   {
    "file": "crates/grapt-product/src/tools/agent_spawn.rs",
-   "line": 79,
+   "line": 72,
    "function": "prepare",
    "guard": null,
    "kind": "unresolved",
@@ -3583,7 +3583,7 @@
   },
   {
    "file": "crates/grapt-product/src/tools/agent_spawn.rs",
-   "line": 80,
+   "line": 73,
    "function": "prepare",
    "guard": null,
    "kind": "unresolved",
@@ -3601,7 +3601,7 @@
   },
   {
    "file": "crates/grapt-product/src/tools/agent_spawn.rs",
-   "line": 89,
+   "line": 82,
    "function": "prepare",
    "guard": null,
    "kind": "unresolved",
@@ -3654,7 +3654,7 @@
   },
   {
    "file": "crates/grapt-product/src/tools/contained.rs",
-   "line": 145,
+   "line": 142,
    "function": "prepare_shell_with_environment",
    "guard": null,
    "kind": "unresolved",
@@ -4926,7 +4926,7 @@
   },
   {
    "file": "crates/grapt-types/src/lib.rs",
-   "line": 235,
+   "line": 236,
    "function": "secret_redacts_in_debug_and_exposes_only_explicitly",
    "guard": null,
    "kind": "unresolved",

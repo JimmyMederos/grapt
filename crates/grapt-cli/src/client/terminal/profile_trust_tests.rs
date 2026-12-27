@@ -30,6 +30,15 @@ impl Fixture {
     fn repository(&self) -> PathBuf {
         self.0.join("repository")
     }
+    fn trust_and_record(&self) -> Result<(TerminalCommand, PathBuf, PathBuf), String> {
+        let remember = self.command(&["--profile", ".grapt", "--trust-profile"])?;
+        authorize(&remember, &self.repository())?;
+        let root = storage(&remember, &self.repository()).map_err(|e| e.to_string())?;
+        let record = ProfileSnapshot::capture(&remember.profile)
+            .and_then(|snapshot| snapshot.record(&root))
+            .map_err(|e| e.to_string())?;
+        Ok((remember, root, record))
+    }
 }
 
 #[test]
@@ -69,11 +78,7 @@ fn repository_profile_requires_a_persisted_path_and_content_decision() -> Result
 #[test]
 fn revocation_does_not_need_the_changed_configuration_to_be_readable() -> Result<(), String> {
     let fixture = Fixture::new("revoke-changed")?;
-    let remember = fixture.command(&["--profile", ".grapt", "--trust-profile"])?;
-    authorize(&remember, &fixture.repository())?;
-    let original = ProfileSnapshot::capture(&remember.profile)?;
-    let root = storage(&remember, &fixture.repository())?;
-    let record = original.record(&root)?;
+    let (remember, _, record) = fixture.trust_and_record()?;
     assert!(record.is_file());
 
     // Public CLI input shape: a formerly trusted configuration has become an
@@ -96,10 +101,7 @@ fn revocation_does_not_need_the_changed_configuration_to_be_readable() -> Result
 #[test]
 fn revocation_does_not_report_success_before_directory_publication() -> Result<(), String> {
     let fixture = Fixture::new("revoke-publication")?;
-    let remember = fixture.command(&["--profile", ".grapt", "--trust-profile"])?;
-    authorize(&remember, &fixture.repository())?;
-    let root = storage(&remember, &fixture.repository())?;
-    let record = ProfileSnapshot::capture(&remember.profile)?.record(&root)?;
+    let (_, root, record) = fixture.trust_and_record()?;
     let result = revoke_record(&root, &record, |directory| {
         assert_eq!(directory, root);
         assert!(!record.exists(), "cut immediately after namespace removal");
@@ -118,10 +120,7 @@ fn revocation_does_not_report_success_before_directory_publication() -> Result<(
 #[test]
 fn a_private_directory_does_not_legitimize_a_foreign_writable_record() -> Result<(), String> {
     let fixture = Fixture::new("record-authority")?;
-    let remember = fixture.command(&["--profile", ".grapt", "--trust-profile"])?;
-    authorize(&remember, &fixture.repository())?;
-    let root = storage(&remember, &fixture.repository())?;
-    let record = ProfileSnapshot::capture(&remember.profile)?.record(&root)?;
+    let (_, root, record) = fixture.trust_and_record()?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

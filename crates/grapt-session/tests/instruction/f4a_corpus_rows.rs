@@ -25,6 +25,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+#[path = "../../../../test-support/fixtures.rs"]
+pub(crate) mod fixtures;
 use grapt_types::{
     ArtifactDigest, ArtifactId, ArtifactRef, CompactionDescriptor, CompactionDescriptorParts,
     CompactionId, CompactionSummary, CompactionTrigger, ContextEpoch, ContextFailure,
@@ -32,8 +34,6 @@ use grapt_types::{
     ParentSeq, RetainedHistory, RetentionPolicyVersion, SessionId, StepNumber,
 };
 use serde_json::Value;
-#[path = "../../../../test-support/fixtures.rs"]
-mod fixtures;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 

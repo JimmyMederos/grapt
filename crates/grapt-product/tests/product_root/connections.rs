@@ -604,6 +604,78 @@ mod oauth;
 mod cli;
 
 #[cfg(feature = "loopback-provider-testkit")]
+fn credential_files(profile: &Path) -> TestResult<Vec<PathBuf>> {
+    let mut files = fs::read_dir(profile)?
+        .map(|entry| entry.map(|entry| entry.path()))
+        .collect::<Result<Vec<_>, _>>()?;
+    files.retain(|path| {
+        path.extension()
+            .is_some_and(|extension| extension == "credential")
+    });
+    files.sort();
+    Ok(files)
+}
+
+#[cfg(feature = "loopback-provider-testkit")]
+fn launch_with_env(profile: &Path, env: &[(&str, &str)]) -> TestResult<(RestartProcess, Client)> {
+    let approval = grapt_platform::profile_configuration::ProfileConfiguration::capture(profile)?
+        .approval()
+        .encoded()?;
+    let mut command = isolated_command(shipped_cli::product_binary())?;
+    command
+        .args([
+            "serve-terminal",
+            "--profile-approval",
+            &approval,
+            "--service",
+        ])
+        .arg(profile)
+        .args(["--port", "0"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for (name, value) in env {
+        command.env(name, value);
+    }
+    let mut process = RestartProcess(command.spawn()?);
+    let ready = process.ready_with_polls(profile, 3000);
+    let client = Client::from_ready(&ready, profile)?;
+    Ok((process, client))
+}
+
+#[cfg(feature = "loopback-provider-testkit")]
+fn complete_prompt(
+    client: &Client,
+    session: &str,
+    id: &str,
+    expected: &str,
+    label: &str,
+) -> TestResult {
+    client.request(
+        "POST",
+        &format!("/api/session/{session}/prompt"),
+        &json!({"id":id,"text":"Reply briefly.","delivery":"queue","resume":true}).to_string(),
+    )?;
+    for _ in 0..600 {
+        let messages = client.request("GET", &format!("/api/session/{session}/message"), "")?;
+        let rows = messages["data"].as_array().ok_or("messages absent")?;
+        // The API returns newest first; a prior assistant cannot satisfy this prompt.
+        let newer: Vec<_> = rows.iter().take_while(|row| row["id"] != id).collect();
+        if newer.len() < rows.len()
+            && newer.iter().any(|row| {
+                row["type"] == "assistant"
+                    && row["finish"] == "stop"
+                    && row.to_string().contains(expected)
+            })
+        {
+            return Ok(());
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    Err(format!("{label} prompt did not complete").into())
+}
+
+#[cfg(feature = "loopback-provider-testkit")]
 #[path = "connections/endpoint.rs"]
 mod endpoint;
 #[cfg(feature = "loopback-provider-testkit")]

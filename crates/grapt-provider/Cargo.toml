@@ -1,9 +1,31 @@
 [package]
 name = "grapt-provider"
+autotests = false
 version = "0.1.0"
 edition.workspace = true
 license = "MIT OR Apache-2.0"
 description = "Normalized provider-stream vocabulary, its ordering validator, and the ChatGPT/Codex route adapter. Owns the closed AttemptFragment alphabet that adapters emit and the serialized session owner consumes, plus the one governed transport for that route; owns no durable state."
+
+[[test]]
+name = "integration"
+path = "tests/integration/main.rs"
+
+[[test]]
+name = "allowed_external_dependencies"
+path = "tests/allowed_external_dependencies.rs"
+
+[[test]]
+name = "compile_fail"
+path = "tests/compile_fail.rs"
+
+# Opt-in live-provider smoke harness; every test is #[ignore]d and gated by env.
+[[test]]
+name = "real_credential_smoke"
+path = "tests/real_credential_smoke.rs"
+
+[[test]]
+name = "terminal_vocabulary"
+path = "tests/terminal_vocabulary.rs"
 
 [features]
 default = []

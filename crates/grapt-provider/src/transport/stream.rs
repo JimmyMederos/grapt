@@ -402,16 +402,7 @@ impl ProviderStream {
         }
     }
 
-    /// Hand one payload to the route, then observe whether it terminated.
-    ///
-    /// The terminal latch lives in the sink, so a route cannot emit two; this
-    /// is where the stream learns the latch closed and stops reading.
-    fn decode(&mut self, payload: &str) {
-        if self.finished {
-            return;
-        }
-        let warned = self.usage_warning.is_some();
-        let pending = self.pending.len();
+    fn run_sink(&mut self, f: impl FnOnce(&mut RouteDecoder, &mut DecodeSink<'_>)) -> bool {
         let mut terminated = false;
         let mut sink = DecodeSink::new(
             &mut self.blocks,
@@ -423,7 +414,40 @@ impl ProviderStream {
             &mut self.usage_warning,
             &mut self.usage_invalid,
         );
-        self.route.decode(payload, &mut sink);
+        f(&mut self.route, &mut sink);
+        terminated
+    }
+
+    fn close_stream(&mut self, outcome: CaptureOutcome, disarm_guard: bool) {
+        self.finished = true;
+        if disarm_guard {
+            if let Some(mut guard) = self.connection_guard.take() {
+                guard.disarm();
+            }
+        } else {
+            // Drop the armed guard now so a retry does not wait for the caller to
+            // drop this stream before opening a fresh connection.
+            self.connection_guard = None;
+        }
+        self.response = None;
+        // A terminal frees capacity here, not when the caller eventually drops the object.
+        self.slot = None;
+        self.timing = None;
+        self.redactor = super::terminal_detail::ErrorRedactor::new(None);
+        self.capture_finish(outcome);
+    }
+
+    /// Hand one payload to the route, then observe whether it terminated.
+    ///
+    /// The terminal latch lives in the sink, so a route cannot emit two; this
+    /// is where the stream learns the latch closed and stops reading.
+    fn decode(&mut self, payload: &str) {
+        if self.finished {
+            return;
+        }
+        let warned = self.usage_warning.is_some();
+        let pending = self.pending.len();
+        let terminated = self.run_sink(|route, sink| route.decode(payload, sink));
         if !warned {
             if let Some(warning) = self.usage_warning {
                 grapt_types::diagnostics::report(format!(
@@ -454,17 +478,7 @@ impl ProviderStream {
         }
         self.observe_usage(pending);
         if terminated {
-            self.finished = true;
-            if let Some(mut guard) = self.connection_guard.take() {
-                guard.disarm();
-            }
-            self.response = None;
-            // A terminal frees capacity here, not when the caller
-            // eventually drops the object.
-            self.slot = None;
-            self.timing = None;
-            self.redactor = super::terminal_detail::ErrorRedactor::new(None);
-            self.capture_finish(CaptureOutcome::Terminal);
+            self.close_stream(CaptureOutcome::Terminal, true);
         }
     }
 
@@ -499,33 +513,12 @@ impl ProviderStream {
             return;
         }
         let pending = self.pending.len();
-        let mut terminated = false;
-        {
-            let mut sink = DecodeSink::new(
-                &mut self.blocks,
-                &mut self.pending,
-                &mut self.tools,
-                &mut self.unmodeled_events,
-                &mut terminated,
-                &mut self.reported_usage,
-                &mut self.usage_warning,
-                &mut self.usage_invalid,
-            );
-            self.route.finish(&mut sink);
-        }
+        let terminated = self.run_sink(|route, sink| route.finish(sink));
         self.diagnose_terminal(pending, None);
         self.observe_capacity(pending);
         self.observe_usage(pending);
         if terminated {
-            self.finished = true;
-            if let Some(mut guard) = self.connection_guard.take() {
-                guard.disarm();
-            }
-            self.response = None;
-            self.slot = None;
-            self.timing = None;
-            self.redactor = super::terminal_detail::ErrorRedactor::new(None);
-            self.capture_finish(CaptureOutcome::Terminal);
+            self.close_stream(CaptureOutcome::Terminal, true);
         }
     }
 
@@ -545,37 +538,16 @@ impl ProviderStream {
             return;
         }
         let pending = self.pending.len();
-        let mut terminated = false;
-        {
-            let mut sink = DecodeSink::new(
-                &mut self.blocks,
-                &mut self.pending,
-                &mut self.tools,
-                &mut self.unmodeled_events,
-                &mut terminated,
-                &mut self.reported_usage,
-                &mut self.usage_warning,
-                &mut self.usage_invalid,
-            );
-            sink.close_before_failure(&fragment);
-        }
+        let _terminated = self.run_sink(|_, sink| sink.close_before_failure(&fragment));
         self.observe_usage(pending);
         if let Some(timing) = &mut self.timing {
             timing.observe(&fragment);
         }
         self.pending.push_back(fragment);
         self.diagnose_terminal(pending, None);
-        self.finished = true;
-        // Drop the armed guard now so a retry does not wait for the caller to
-        // drop this stream before opening a fresh connection.
-        self.connection_guard = None;
-        self.response = None;
-        self.slot = None;
-        self.timing = None;
-        self.redactor = super::terminal_detail::ErrorRedactor::new(None);
         // Incomplete: the bytes captured so far are not a whole response, and a
         // capture consumer must be able to tell that from a clean terminal.
-        self.capture_finish(CaptureOutcome::Incomplete);
+        self.close_stream(CaptureOutcome::Incomplete, false);
     }
 }
 

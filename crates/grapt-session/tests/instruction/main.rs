@@ -2,4 +2,4 @@
 
 mod compaction_version_grid;
 mod degraded_history;
-mod f4a_corpus_rows;
+pub(crate) mod f4a_corpus_rows;

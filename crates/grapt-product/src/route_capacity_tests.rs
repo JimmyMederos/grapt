@@ -5,6 +5,32 @@ use crate::application::test_readers::HeldReaders;
 use crate::read_refusal::ReadRefusal;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
+type RouteFixture = (
+    tempfile::TempDir,
+    std::path::PathBuf,
+    std::sync::Arc<ServerApplication>,
+    crate::prompt_driver::PromptDriver,
+    grapt_types::SessionId,
+);
+
+fn open_route_fixture(name: &str, title: &str) -> Result<RouteFixture, Box<dyn std::error::Error>> {
+    let root = tempfile::tempdir()?;
+    let database = root.path().join(format!("{name}.sqlite3"));
+    let store = grapt_store::EventStore::open(&database, name)?;
+    let (app, driver) = crate::application::test_provider::open(
+        root.path(),
+        store,
+        &crate::production::tests::projection_target()?,
+        crate::application::event_hub()?,
+        crate::plugin_runtime::PluginRuntime::empty(),
+    )?;
+    let session = app.create_session_record(&grapt_session::SessionSeed::new(
+        app.catalog_snapshot().project.clone(),
+        root.path().to_str().ok_or("workspace path")?.to_owned(),
+        title,
+    )?)?;
+    Ok((root, database, app, driver, session))
+}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn edit_fork_and_stop_routes_answer_while_every_reader_is_held() -> TestResult {
@@ -62,20 +88,7 @@ async fn edit_fork_and_stop_routes_answer_while_every_reader_is_held() -> TestRe
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn edit_and_stop_dispatch_yield_before_touching_the_writer() -> TestResult {
     use grapt_api::wire::SessionEditApplicationPort;
-    let root = tempfile::tempdir()?;
-    let store = grapt_store::EventStore::open(&root.path().join("dispatch.sqlite3"), "dispatch")?;
-    let (app, _driver) = crate::application::test_provider::open(
-        root.path(),
-        store,
-        &crate::production::tests::projection_target()?,
-        crate::application::event_hub()?,
-        crate::plugin_runtime::PluginRuntime::empty(),
-    )?;
-    let session = app.create_session_record(&grapt_session::SessionSeed::new(
-        app.catalog_snapshot().project.clone(),
-        root.path().to_str().ok_or("workspace path")?.to_owned(),
-        "dispatch fixture",
-    )?)?;
+    let (root, _, app, _driver, session) = open_route_fixture("dispatch", "dispatch fixture")?;
     let principal = host_principal(root.path(), &app)?;
     // Another owner holds the writer for the whole dispatch.
     let (release, released) = std::sync::mpsc::channel::<()>();
@@ -170,21 +183,8 @@ pub(crate) fn host_principal(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_fork_behind_another_writers_lock_answers_503_and_copies_nothing() -> TestResult {
-    let root = tempfile::tempdir()?;
-    let database = root.path().join("locked.sqlite3");
-    let store = grapt_store::EventStore::open(&database, "locked")?;
-    let (app, _driver) = crate::application::test_provider::open(
-        root.path(),
-        store,
-        &crate::production::tests::projection_target()?,
-        crate::application::event_hub()?,
-        crate::plugin_runtime::PluginRuntime::empty(),
-    )?;
-    let session = app.create_session_record(&grapt_session::SessionSeed::new(
-        app.catalog_snapshot().project.clone(),
-        root.path().to_str().ok_or("workspace path")?.to_owned(),
-        "locked fork fixture",
-    )?)?;
+    let (root, database, app, _driver, session) =
+        open_route_fixture("locked", "locked fork fixture")?;
     let host = grapt_api::PreparedApiHost::new(
         crate::compose_host::bind_loopback().await?,
         fork_service(root.path(), &app)?,
@@ -259,21 +259,8 @@ async fn post(address: std::net::SocketAddr, path: &str) -> Result<String, std::
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_forced_shutdown_keeps_the_stop_fence_until_its_hold_commits() -> TestResult {
     use std::time::Duration;
-    let root = tempfile::tempdir()?;
-    let database = root.path().join("stop.sqlite3");
-    let store = grapt_store::EventStore::open(&database, "stop")?;
-    let (app, mut driver) = crate::application::test_provider::open(
-        root.path(),
-        store,
-        &crate::production::tests::projection_target()?,
-        crate::application::event_hub()?,
-        crate::plugin_runtime::PluginRuntime::empty(),
-    )?;
-    let session = app.create_session_record(&grapt_session::SessionSeed::new(
-        app.catalog_snapshot().project.clone(),
-        root.path().to_str().ok_or("workspace path")?.to_owned(),
-        "stop hold fixture",
-    )?)?;
+    let (root, database, app, mut driver, session) =
+        open_route_fixture("stop", "stop hold fixture")?;
     let principal = host_principal(root.path(), &app)?;
     // The hold outwaits the drain allowance instead of failing busy.
     app.on_writer(|inbox| {

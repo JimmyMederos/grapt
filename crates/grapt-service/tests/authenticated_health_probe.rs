@@ -99,12 +99,8 @@ async fn join_server(mut server: tokio::task::JoinHandle<()>) {
     }
 }
 
-#[tokio::test]
-async fn matching_authenticated_health_is_attributed() {
-    let body: Arc<str> = Arc::from(
-        r#"{"schema":"secode.api.health.v1","pid":41,"build":"build-a","environment":"internal-alpha","service_instance":"instance-a"}"#,
-    );
-    let (endpoint, server) = serve_once(body).await;
+async fn probe_body(body: &str) -> (OwnerReceipt, Result<ProbeOutcome, HealthProbeRefusal>) {
+    let (endpoint, server) = serve_once(Arc::from(body)).await;
     let expected_owner = owner(endpoint);
     let expectation = match HealthExpectation::new(expected_owner.clone(), "build-a") {
         Ok(value) => value,
@@ -116,82 +112,51 @@ async fn matching_authenticated_health_is_attributed() {
     };
     let outcome = probe.probe().await;
     join_server(server).await;
+    (expected_owner, outcome)
+}
+
+#[tokio::test]
+async fn matching_authenticated_health_is_attributed() {
+    let (expected_owner, outcome) = probe_body(
+        r#"{"schema":"secode.api.health.v1","pid":41,"build":"build-a","environment":"internal-alpha","service_instance":"instance-a"}"#,
+    )
+    .await;
     assert_eq!(outcome, Ok(ProbeOutcome::Attributed(expected_owner)));
 }
 
 #[tokio::test]
 async fn mismatched_build_refuses_attribution() {
-    let body: Arc<str> = Arc::from(
+    let (_, outcome) = probe_body(
         r#"{"schema":"secode.api.health.v1","pid":41,"build":"other","environment":"internal-alpha","service_instance":"instance-a"}"#,
-    );
-    let (endpoint, server) = serve_once(body).await;
-    let expectation = match HealthExpectation::new(owner(endpoint), "build-a") {
-        Ok(value) => value,
-        Err(error) => panic!("expectation failed: {error}"),
-    };
-    let probe = match AuthenticatedHealthProbe::new("alpha", "zephyr", expectation) {
-        Ok(value) => value,
-        Err(error) => panic!("probe construction failed: {error}"),
-    };
-    let outcome = probe.probe().await;
-    join_server(server).await;
+    )
+    .await;
     assert_eq!(outcome, Err(HealthProbeRefusal::IdentityMismatch));
 }
 
 #[tokio::test]
 async fn mismatched_environment_refuses_attribution() {
-    let body: Arc<str> = Arc::from(
+    let (_, outcome) = probe_body(
         r#"{"schema":"secode.api.health.v1","pid":41,"build":"build-a","environment":"other","service_instance":"instance-a"}"#,
-    );
-    let (endpoint, server) = serve_once(body).await;
-    let expectation = match HealthExpectation::new(owner(endpoint), "build-a") {
-        Ok(value) => value,
-        Err(error) => panic!("expectation failed: {error}"),
-    };
-    let probe = match AuthenticatedHealthProbe::new("alpha", "zephyr", expectation) {
-        Ok(value) => value,
-        Err(error) => panic!("probe construction failed: {error}"),
-    };
-    let outcome = probe.probe().await;
-    join_server(server).await;
+    )
+    .await;
     assert_eq!(outcome, Err(HealthProbeRefusal::IdentityMismatch));
 }
 
 #[tokio::test]
 async fn mismatched_service_instance_refuses_attribution() {
-    let body: Arc<str> = Arc::from(
+    let (_, outcome) = probe_body(
         r#"{"schema":"secode.api.health.v1","pid":41,"build":"build-a","environment":"internal-alpha","service_instance":"other"}"#,
-    );
-    let (endpoint, server) = serve_once(body).await;
-    let expectation = match HealthExpectation::new(owner(endpoint), "build-a") {
-        Ok(value) => value,
-        Err(error) => panic!("expectation failed: {error}"),
-    };
-    let probe = match AuthenticatedHealthProbe::new("alpha", "zephyr", expectation) {
-        Ok(value) => value,
-        Err(error) => panic!("probe construction failed: {error}"),
-    };
-    let outcome = probe.probe().await;
-    join_server(server).await;
+    )
+    .await;
     assert_eq!(outcome, Err(HealthProbeRefusal::IdentityMismatch));
 }
 
 #[tokio::test]
 async fn mismatched_schema_refuses_attribution() {
-    let body: Arc<str> = Arc::from(
+    let (_, outcome) = probe_body(
         r#"{"schema":"grapt.api.health.v2","pid":41,"build":"build-a","environment":"internal-alpha","service_instance":"instance-a"}"#,
-    );
-    let (endpoint, server) = serve_once(body).await;
-    let expectation = match HealthExpectation::new(owner(endpoint), "build-a") {
-        Ok(value) => value,
-        Err(error) => panic!("expectation failed: {error}"),
-    };
-    let probe = match AuthenticatedHealthProbe::new("alpha", "zephyr", expectation) {
-        Ok(value) => value,
-        Err(error) => panic!("probe construction failed: {error}"),
-    };
-    let outcome = probe.probe().await;
-    join_server(server).await;
+    )
+    .await;
     assert_eq!(outcome, Err(HealthProbeRefusal::IdentityMismatch));
 }
 

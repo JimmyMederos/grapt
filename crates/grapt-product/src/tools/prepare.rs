@@ -3,19 +3,16 @@
 use std::path::Path;
 
 use grapt_runtime::BoundedToolInput;
-use grapt_types::{
-    CapabilityId, EffectClass, EgressAuthority, FilesystemAuthority, PathIdentity, ProgramIdentity,
-    RealizedEnforcement, ResolvedCapability,
-};
+use grapt_types::{EffectClass, PathIdentity, ProgramIdentity};
 
 use super::{
     agent_followup, agent_interrupt, agent_message, agent_spawn, agent_wait, agents, ask, coding,
     contained, decode_tool_input, delegation, diagnostics, documents, effects,
-    filesystem_capability, history, image, memory, path_text, plan, protected_paths, read_history,
-    sandbox_access, shell_environment, skill, terminal, web, EditArguments, EffectTarget,
-    PreparationError, PreparedEffect, APPLY_PATCH_TOOL, BUILTIN_TOOL_NAMES, EDIT_TOOL,
-    EXEC_COMMAND, GLOB_TOOL, GREP_TOOL, HISTORY_TOOL, INTEGRATION_COMMAND_TOOL, LIST_TOOL,
-    PATCH_TOOL, PLAN_TOOL, READ_LINES_TOOL, READ_TOOL, SANDBOX_ACCESS_TOOL, SHELL_TOOL,
+    filesystem_capability, history, image, invoke_program_capability, memory, path_text, plan,
+    read_history, sandbox_access, shell_environment, skill, terminal, web, EditArguments,
+    EffectTarget, PreparationError, PreparedEffect, APPLY_PATCH_TOOL, BUILTIN_TOOL_NAMES,
+    EDIT_TOOL, EXEC_COMMAND, GLOB_TOOL, GREP_TOOL, HISTORY_TOOL, INTEGRATION_COMMAND_TOOL,
+    LIST_TOOL, PATCH_TOOL, PLAN_TOOL, READ_LINES_TOOL, READ_TOOL, SANDBOX_ACCESS_TOOL, SHELL_TOOL,
     SUBAGENT_TOOL, WRITE_STDIN, WRITE_TOOL,
 };
 
@@ -212,15 +209,8 @@ fn prepare_plugin_effect(
         PathIdentity::canonical(path_text(root)),
         Vec::new(),
     );
-    let resolved = ResolvedCapability::new(
-        EffectClass::ToolInvoke,
-        Some(program),
-        FilesystemAuthority::new(Vec::new(), Vec::new(), protected_paths(root)),
-        EgressAuthority::default(),
-        RealizedEnforcement::HarnessOnly,
-    );
     Ok(PreparedEffect {
-        capability: CapabilityId::derive(&resolved),
+        capability: invoke_program_capability(root, Some(program)),
         target: EffectTarget::Plugin { route, arguments },
         action: tool.to_owned(),
         resource: tool.to_owned(),
@@ -280,15 +270,8 @@ fn prepare_mcp_effect(
         PathIdentity::canonical(route.launch.cwd.clone()),
         Vec::new(),
     );
-    let resolved = ResolvedCapability::new(
-        EffectClass::ToolInvoke,
-        Some(identity),
-        FilesystemAuthority::new(Vec::new(), Vec::new(), protected_paths(root)),
-        EgressAuthority::default(),
-        RealizedEnforcement::HarnessOnly,
-    );
     Ok(PreparedEffect {
-        capability: CapabilityId::derive(&resolved),
+        capability: invoke_program_capability(root, Some(identity)),
         target: EffectTarget::Mcp {
             route: route.clone(),
             arguments,

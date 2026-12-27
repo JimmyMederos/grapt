@@ -65,11 +65,14 @@ impl Utf16Text {
         for unit in &self.units {
             bytes.extend_from_slice(&unit.to_be_bytes());
         }
-        base64_encode(&bytes)
+        grapt_types::base64::encode_standard(&bytes)
     }
 
     fn from_b64(value: &str) -> Result<Self, &'static str> {
-        let bytes = base64_decode(value).ok_or("internal unit form is not canonical base64")?;
+        let bytes = (!value.is_empty() && value.len() <= MAX_DTO_STRING_BYTES * 2)
+            .then(|| grapt_types::base64::decode_standard_canonical(value))
+            .flatten()
+            .ok_or("internal unit form is not canonical base64")?;
         if !bytes.len().is_multiple_of(2) {
             return Err("internal unit form carries an odd unit byte count");
         }
@@ -236,66 +239,4 @@ impl<'de> Deserialize<'de> for Utf16TextPublic {
     {
         Utf16Text::deserialize(deserializer).map(Self)
     }
-}
-const BASE64_ALPHABET: &[u8; 64] =
-    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
-fn base64_encode(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let triple = (chunk[0] as u32) << 16
-            | (chunk.get(1).copied().unwrap_or(0) as u32) << 8
-            | chunk.get(2).copied().unwrap_or(0) as u32;
-        out.push(BASE64_ALPHABET[(triple >> 18) as usize] as char);
-        out.push(BASE64_ALPHABET[((triple >> 12) & 0x3F) as usize] as char);
-        match chunk.len() {
-            1 => out.push('='),
-            _ => out.push(BASE64_ALPHABET[((triple >> 6) & 0x3F) as usize] as char),
-        }
-        match chunk.len() {
-            1 | 2 => out.push('='),
-            _ => out.push(BASE64_ALPHABET[(triple & 0x3F) as usize] as char),
-        }
-    }
-    out
-}
-
-/// Canonical standard-alphabet decode: padding of at most two, only at the
-/// end, and the spare bits of a padded quantum must be zero.
-fn base64_decode(value: &str) -> Option<Vec<u8>> {
-    let bytes = value.as_bytes();
-    if bytes.is_empty() || !bytes.len().is_multiple_of(4) || bytes.len() > MAX_DTO_STRING_BYTES * 2
-    {
-        return None;
-    }
-    let mut out = Vec::with_capacity(bytes.len() / 4 * 3);
-    for chunk in bytes.chunks(4) {
-        let mut quantum = 0u32;
-        let mut pad = 0u32;
-        for (position, symbol) in chunk.iter().enumerate() {
-            if *symbol == b'=' {
-                if position < 2 {
-                    return None;
-                }
-                pad += 1;
-                quantum <<= 6;
-                continue;
-            }
-            if pad > 0 {
-                return None;
-            }
-            let decoded = BASE64_ALPHABET
-                .iter()
-                .position(|known| known == symbol)
-                .map(|index| index as u32)?;
-            quantum = (quantum << 6) | decoded;
-        }
-        if pad > 2 || quantum & ((1u32 << (pad * 8)) - 1) != 0 {
-            return None;
-        }
-        for shift in (pad * 8..=16).rev().step_by(8) {
-            out.push((quantum >> shift) as u8);
-        }
-    }
-    Some(out)
 }

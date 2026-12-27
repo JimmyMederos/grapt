@@ -78,15 +78,8 @@ pub(super) fn prepare(root: &Path, input: &BoundedToolInput) -> Result<PreparedE
     // Input and successful terminal are already committed by the tool owner.
     // Return a short acknowledgement, not another copy of the plan in
     // the model's context. The TUI reconstructs the checklist from that input.
-    let resolved = ResolvedCapability::new(
-        EffectClass::ToolInvoke,
-        None,
-        FilesystemAuthority::new(Vec::new(), Vec::new(), protected_paths(root)),
-        EgressAuthority::default(),
-        RealizedEnforcement::HarnessOnly,
-    );
     Ok(PreparedEffect {
-        capability: CapabilityId::derive(&resolved),
+        capability: invoke_capability(root),
         target: EffectTarget::Plan,
         action: PLAN_TOOL.to_owned(),
         resource: "task checklist".to_owned(),

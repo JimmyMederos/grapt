@@ -229,16 +229,7 @@ fn keys(request: &ProviderRequest) -> Vec<String> {
 
 #[test]
 fn the_codex_body_has_no_output_token_key_under_any_name() {
-    let request = ProviderRequest::ChatGptCodex(ChatGptCodexRequest {
-        model: model("openai", "gpt-5-codex"),
-        input: vec![user("Hello").into()],
-        prompt_cache_key: None,
-        tools: Vec::new(),
-        web_search: None,
-        tool_choice: None,
-        reasoning: Default::default(),
-        turn: Default::default(),
-    });
+    let request = codex_hi(Vec::new(), None);
     assert_eq!(
         keys(&request),
         vec!["include", "input", "model", "store", "stream"]
@@ -384,15 +375,7 @@ fn the_openai_responses_body_does_carry_its_bound() {
 fn an_absent_optional_bound_emits_no_key_rather_than_a_null() {
     // A `null` is not the same request as an absent key: several servers reject
     // an explicit null where they accept omission.
-    let request = ProviderRequest::OpenAiResponses(OpenAiResponsesRequest {
-        model: model("openai", "gpt-5"),
-        input: vec![user("Hello").into()],
-        max_output_tokens: None,
-        prompt_cache_key: None,
-        tools: Vec::new(),
-        web_search: None,
-        tool_choice: None,
-    });
+    let request = responses_hi(Vec::new(), None);
     assert_eq!(keys(&request), vec!["input", "model", "stream"]);
 }
 
@@ -445,23 +428,14 @@ fn the_anthropic_body_requires_its_bound_and_lifts_the_system_prompt() {
 #[test]
 fn multiple_system_messages_are_joined_rather_than_dropped() {
     // Keeping only the last would silently change the request the caller made.
-    let request = ProviderRequest::AnthropicMessages(AnthropicMessagesRequest {
-        web_search: None,
-        uncached_system_suffix: None,
-        effort: crate::EffortPolicy::default(),
-        model: model("anthropic", "claude-opus-5"),
-        messages: vec![
+    let mut request = anthropic_hi(Vec::new(), None);
+    if let ProviderRequest::AnthropicMessages(ref mut inner) = request {
+        inner.messages = vec![
             system("first").into(),
             system("second").into(),
             user("Hi").into(),
-        ],
-        max_tokens: bound(16),
-        instruction_mode: crate::AnthropicInstructionMode::CurrentPrefix,
-        thinking: None,
-        prompt_cache: crate::AnthropicPromptCache::Off,
-        tools: Vec::new(),
-        tool_choice: None,
-    });
+        ];
+    }
     assert_eq!(
         body(&request).get("system").and_then(|v| v.as_str()),
         Some("first\n\nsecond")
@@ -470,36 +444,15 @@ fn multiple_system_messages_are_joined_rather_than_dropped() {
 
 #[test]
 fn anthropic_thinking_is_emitted_only_when_asked_for() {
-    let without = ProviderRequest::AnthropicMessages(AnthropicMessagesRequest {
-        web_search: None,
-        uncached_system_suffix: None,
-        effort: crate::EffortPolicy::default(),
-        model: model("anthropic", "claude-opus-5"),
-        messages: vec![user("Hi").into()],
-        max_tokens: bound(16),
-        instruction_mode: crate::AnthropicInstructionMode::CurrentPrefix,
-        thinking: None,
-        prompt_cache: crate::AnthropicPromptCache::Off,
-        tools: Vec::new(),
-        tool_choice: None,
-    });
+    let without = anthropic_hi(Vec::new(), None);
     assert!(!keys(&without).contains(&"thinking".to_owned()));
 
-    let with = ProviderRequest::AnthropicMessages(AnthropicMessagesRequest {
-        web_search: None,
-        uncached_system_suffix: None,
-        effort: crate::EffortPolicy::default(),
-        model: model("anthropic", "claude-opus-5"),
-        messages: vec![user("Hi").into()],
-        max_tokens: bound(16),
-        instruction_mode: crate::AnthropicInstructionMode::CurrentPrefix,
-        thinking: Some(ThinkingConfig::Enabled {
+    let mut with = anthropic_hi(Vec::new(), None);
+    if let ProviderRequest::AnthropicMessages(ref mut request) = with {
+        request.thinking = Some(ThinkingConfig::Enabled {
             budget_tokens: 2048,
-        }),
-        prompt_cache: crate::AnthropicPromptCache::Off,
-        tools: Vec::new(),
-        tool_choice: None,
-    });
+        });
+    }
     let body = body(&with);
     let thinking = match body.get("thinking") {
         Some(thinking) => thinking,
@@ -637,16 +590,7 @@ fn compatible_history_preserves_call_identity_arguments_and_output() {
 
 #[test]
 fn the_compatible_body_uses_max_tokens_and_asks_for_usage() {
-    let request = ProviderRequest::OpenAiCompatible(OpenAiCompatibleRequest {
-        reasoning_replay: Default::default(),
-        prompt_cache: crate::CompatiblePromptCache::Off,
-        model: model("xai", "grok-4"),
-        messages: vec![user("Hello").into()],
-        max_tokens: Some(bound(1024)),
-        tools: Vec::new(),
-        tool_choice: None,
-        routing_session: None,
-    });
+    let request = compatible_hi(Some(bound(1024)), Vec::new(), None);
     assert_eq!(
         keys(&request),
         vec![
@@ -690,17 +634,67 @@ fn each_family_emits_its_own_tool_shape() {
     assert_optional_tool_description();
 }
 
-fn assert_responses_tool_shape() {
-    // Responses: flat, `parameters`.
-    let responses = ProviderRequest::OpenAiResponses(OpenAiResponsesRequest {
+fn responses_hi(tools: Vec<ToolDefinition>, tool_choice: Option<ToolChoice>) -> ProviderRequest {
+    ProviderRequest::OpenAiResponses(OpenAiResponsesRequest {
         model: model("openai", "gpt-5"),
         input: vec![user("Hi").into()],
         max_output_tokens: None,
         prompt_cache_key: None,
-        tools: vec![tool()],
+        tools,
         web_search: None,
-        tool_choice: Some(ToolChoice::Auto),
-    });
+        tool_choice,
+    })
+}
+
+fn anthropic_hi(tools: Vec<ToolDefinition>, tool_choice: Option<ToolChoice>) -> ProviderRequest {
+    ProviderRequest::AnthropicMessages(AnthropicMessagesRequest {
+        web_search: None,
+        uncached_system_suffix: None,
+        effort: crate::EffortPolicy::default(),
+        model: model("anthropic", "claude-opus-5"),
+        messages: vec![user("Hi").into()],
+        max_tokens: bound(16),
+        instruction_mode: crate::AnthropicInstructionMode::CurrentPrefix,
+        thinking: None,
+        prompt_cache: crate::AnthropicPromptCache::Off,
+        tools,
+        tool_choice,
+    })
+}
+
+fn codex_hi(tools: Vec<ToolDefinition>, tool_choice: Option<ToolChoice>) -> ProviderRequest {
+    ProviderRequest::ChatGptCodex(ChatGptCodexRequest {
+        model: model("openai", "gpt-5-codex"),
+        input: vec![user("Hi").into()],
+        prompt_cache_key: None,
+        tools,
+        web_search: None,
+        tool_choice,
+        reasoning: Default::default(),
+        turn: Default::default(),
+    })
+}
+
+fn compatible_hi(
+    max_tokens: Option<MaxOutputTokens>,
+    tools: Vec<ToolDefinition>,
+    tool_choice: Option<ToolChoice>,
+) -> ProviderRequest {
+    ProviderRequest::OpenAiCompatible(OpenAiCompatibleRequest {
+        reasoning_replay: Default::default(),
+        prompt_cache: crate::CompatiblePromptCache::Off,
+        model: model("xai", "grok-4"),
+        messages: vec![user("Hi").into()],
+        max_tokens,
+        tools,
+        tool_choice,
+        routing_session: None,
+    })
+}
+
+fn assert_responses_tool_shape() {
+    // Responses: flat, `parameters`.
+    let responses = responses_hi(vec![tool()], Some(ToolChoice::Auto));
     let emitted = body(&responses);
     let tools = match emitted.get("tools").and_then(|v| v.as_array()) {
         Some(tools) => tools,
@@ -720,19 +714,7 @@ fn assert_responses_tool_shape() {
 
 fn assert_anthropic_tool_shape() {
     // Anthropic: `input_schema`, no `type`.
-    let anthropic = ProviderRequest::AnthropicMessages(AnthropicMessagesRequest {
-        web_search: None,
-        uncached_system_suffix: None,
-        effort: crate::EffortPolicy::default(),
-        model: model("anthropic", "claude-opus-5"),
-        messages: vec![user("Hi").into()],
-        max_tokens: bound(16),
-        instruction_mode: crate::AnthropicInstructionMode::CurrentPrefix,
-        thinking: None,
-        prompt_cache: crate::AnthropicPromptCache::Off,
-        tools: vec![tool()],
-        tool_choice: Some(ToolChoice::Required),
-    });
+    let anthropic = anthropic_hi(vec![tool()], Some(ToolChoice::Required));
     let emitted = body(&anthropic);
     let tools = match emitted.get("tools").and_then(|v| v.as_array()) {
         Some(tools) => tools,
@@ -756,18 +738,13 @@ fn assert_anthropic_tool_shape() {
 
 fn assert_compatible_tool_shape() {
     // Chat completions: nested under `function`.
-    let compat = ProviderRequest::OpenAiCompatible(OpenAiCompatibleRequest {
-        reasoning_replay: Default::default(),
-        prompt_cache: crate::CompatiblePromptCache::Off,
-        model: model("xai", "grok-4"),
-        messages: vec![user("Hi").into()],
-        max_tokens: None,
-        tools: vec![tool()],
-        tool_choice: Some(ToolChoice::Named {
+    let compat = compatible_hi(
+        None,
+        vec![tool()],
+        Some(ToolChoice::Named {
             tool: "read_file".to_owned(),
         }),
-        routing_session: None,
-    });
+    );
     let emitted = body(&compat);
     let tools = match emitted.get("tools").and_then(|v| v.as_array()) {
         Some(tools) => tools,
@@ -793,29 +770,12 @@ fn assert_compatible_tool_shape() {
 }
 
 fn assert_optional_tool_description() {
-    let codex = ProviderRequest::ChatGptCodex(ChatGptCodexRequest {
-        model: model("openai", "gpt-5-codex"),
-        input: vec![user("Hi").into()],
-        prompt_cache_key: None,
-        tools: vec![tool()],
-        web_search: None,
-        tool_choice: Some(ToolChoice::Auto),
-        reasoning: Default::default(),
-        turn: Default::default(),
-    });
+    let codex = codex_hi(vec![tool()], Some(ToolChoice::Auto));
     assert_eq!(body(&codex)["tools"][0]["description"], "Read a file");
 
     let mut absent = tool();
     absent.description = None;
-    let without_description = ProviderRequest::OpenAiResponses(OpenAiResponsesRequest {
-        model: model("openai", "gpt-5"),
-        input: vec![user("Hi").into()],
-        max_output_tokens: None,
-        prompt_cache_key: None,
-        tools: vec![absent],
-        web_search: None,
-        tool_choice: None,
-    });
+    let without_description = responses_hi(vec![absent], None);
     assert!(body(&without_description)["tools"][0]
         .get("description")
         .is_none());
@@ -829,19 +789,7 @@ fn anthropic_preserves_an_explicit_tool_choice_none() {
     // instruction on exactly the case where it matters: tools offered, model
     // told not to call them, request sent permitting the calls the caller had
     // forbidden.
-    let request = ProviderRequest::AnthropicMessages(AnthropicMessagesRequest {
-        web_search: None,
-        uncached_system_suffix: None,
-        effort: crate::EffortPolicy::default(),
-        model: model("anthropic", "claude-opus-5"),
-        messages: vec![user("Hi").into()],
-        max_tokens: bound(16),
-        instruction_mode: crate::AnthropicInstructionMode::CurrentPrefix,
-        thinking: None,
-        prompt_cache: crate::AnthropicPromptCache::Off,
-        tools: vec![tool()],
-        tool_choice: Some(ToolChoice::None),
-    });
+    let request = anthropic_hi(vec![tool()], Some(ToolChoice::None));
     let emitted = body(&request);
     assert_eq!(
         emitted
@@ -858,16 +806,7 @@ fn an_empty_tool_list_emits_no_tools_key() {
     // An empty `tools: []` is not the same request as no tools: some servers
     // treat the empty array as "tools are configured but none are available"
     // and refuse a tool_choice alongside it.
-    let request = ProviderRequest::ChatGptCodex(ChatGptCodexRequest {
-        model: model("openai", "gpt-5-codex"),
-        input: vec![user("Hi").into()],
-        prompt_cache_key: None,
-        tools: Vec::new(),
-        web_search: None,
-        tool_choice: None,
-        reasoning: Default::default(),
-        turn: Default::default(),
-    });
+    let request = codex_hi(Vec::new(), None);
     assert!(!keys(&request).contains(&"tools".to_owned()));
 }
 
@@ -877,48 +816,10 @@ fn every_family_streams() {
     // the SSE decoder would report it as a stream that ended without a terminal
     // — a retryable transport failure for a request that actually succeeded.
     for request in [
-        ProviderRequest::ChatGptCodex(ChatGptCodexRequest {
-            model: model("openai", "gpt-5-codex"),
-            input: vec![user("Hi").into()],
-            prompt_cache_key: None,
-            tools: Vec::new(),
-            web_search: None,
-            tool_choice: None,
-            reasoning: Default::default(),
-            turn: Default::default(),
-        }),
-        ProviderRequest::OpenAiResponses(OpenAiResponsesRequest {
-            model: model("openai", "gpt-5"),
-            input: vec![user("Hi").into()],
-            max_output_tokens: None,
-            prompt_cache_key: None,
-            tools: Vec::new(),
-            web_search: None,
-            tool_choice: None,
-        }),
-        ProviderRequest::AnthropicMessages(AnthropicMessagesRequest {
-            web_search: None,
-            uncached_system_suffix: None,
-            effort: crate::EffortPolicy::default(),
-            model: model("anthropic", "claude-opus-5"),
-            messages: vec![user("Hi").into()],
-            max_tokens: bound(16),
-            instruction_mode: crate::AnthropicInstructionMode::CurrentPrefix,
-            thinking: None,
-            prompt_cache: crate::AnthropicPromptCache::Off,
-            tools: Vec::new(),
-            tool_choice: None,
-        }),
-        ProviderRequest::OpenAiCompatible(OpenAiCompatibleRequest {
-            reasoning_replay: Default::default(),
-            prompt_cache: crate::CompatiblePromptCache::Off,
-            model: model("xai", "grok-4"),
-            messages: vec![user("Hi").into()],
-            max_tokens: None,
-            tools: Vec::new(),
-            tool_choice: None,
-            routing_session: None,
-        }),
+        codex_hi(Vec::new(), None),
+        responses_hi(Vec::new(), None),
+        anthropic_hi(Vec::new(), None),
+        compatible_hi(None, Vec::new(), None),
     ] {
         let family = request.family();
         assert_eq!(
@@ -934,19 +835,7 @@ fn the_model_on_the_wire_is_the_catalogs_model_id() {
     // Not the base model, not the family, not a marketing name the caller
     // asserted: the catalog row's own model id, which is the coordinate the
     // provider resolves.
-    let request = ProviderRequest::AnthropicMessages(AnthropicMessagesRequest {
-        web_search: None,
-        uncached_system_suffix: None,
-        effort: crate::EffortPolicy::default(),
-        model: model("anthropic", "claude-opus-5"),
-        messages: vec![user("Hi").into()],
-        max_tokens: bound(16),
-        instruction_mode: crate::AnthropicInstructionMode::CurrentPrefix,
-        thinking: None,
-        prompt_cache: crate::AnthropicPromptCache::Off,
-        tools: Vec::new(),
-        tool_choice: None,
-    });
+    let request = anthropic_hi(Vec::new(), None);
     assert_eq!(
         body(&request).get("model").and_then(|v| v.as_str()),
         Some("claude-opus-5")

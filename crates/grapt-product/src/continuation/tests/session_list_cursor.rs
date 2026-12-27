@@ -34,6 +34,21 @@ fn body(response: &str) -> Result<serde_json::Value, String> {
     serde_json::from_str(body).map_err(|error| format!("{error}: {body:.400}"))
 }
 
+async fn start_list_host(
+    app: &Arc<crate::application::ServerApplication>,
+) -> Result<grapt_api::RunningApiHost, String> {
+    Ok(grapt_api::PreparedApiHost::new(
+        crate::compose_host::bind_loopback()
+            .await
+            .map_err(|error| error.to_string())?,
+        super::read_isolation::service(app)?,
+        crate::compose_host::host_limits().map_err(|error| error.to_string())?,
+        Arc::new(grapt_api::TokioDeadlineDriver),
+    )
+    .map_err(|error| error.to_string())?
+    .start())
+}
+
 /// Page `/api/session` two at a time until the fixture's Session is listed.
 async fn reaches_the_session(
     label: &str,
@@ -41,16 +56,7 @@ async fn reaches_the_session(
 ) -> Result<(), String> {
     let (fixture, app, _driver) = long_session(label).await?;
     unlistable_rows(&fixture, 130, key)?;
-    let host = grapt_api::PreparedApiHost::new(
-        crate::compose_host::bind_loopback()
-            .await
-            .map_err(|error| error.to_string())?,
-        super::read_isolation::service(&app)?,
-        crate::compose_host::host_limits().map_err(|error| error.to_string())?,
-        Arc::new(grapt_api::TokioDeadlineDriver),
-    )
-    .map_err(|error| error.to_string())?
-    .start();
+    let host = start_list_host(&app).await?;
     let address = host.ready().observed_address();
     let mut path = "/api/session?limit=2".to_owned();
     let mut found = Err("the list ended before the healthy Session".to_owned());
@@ -65,10 +71,7 @@ async fn reaches_the_session(
                 break;
             }
         };
-        if page["data"]
-            .as_array()
-            .is_some_and(|rows| rows.iter().any(|row| row["id"] == fixture.session.as_str()))
-        {
+        if lists(&page, fixture.session.as_str()) {
             found = Ok(());
             break;
         }
@@ -99,16 +102,7 @@ async fn a_stale_continuation_is_a_bad_cursor_that_says_to_restart() -> Result<(
     unlistable_rows(&fixture, 700, |index| {
         rusqlite::types::Value::Blob(index.to_be_bytes().to_vec())
     })?;
-    let host = grapt_api::PreparedApiHost::new(
-        crate::compose_host::bind_loopback()
-            .await
-            .map_err(|error| error.to_string())?,
-        super::read_isolation::service(&app)?,
-        crate::compose_host::host_limits().map_err(|error| error.to_string())?,
-        Arc::new(grapt_api::TokioDeadlineDriver),
-    )
-    .map_err(|error| error.to_string())?
-    .start();
+    let host = start_list_host(&app).await?;
     let address = host.ready().observed_address();
     let outcome = async {
         let first = body(&super::read_isolation::get(address, "/api/session?limit=2").await?)?;
@@ -179,27 +173,12 @@ async fn a_directory_scope_answers_past_rows_whose_directory_does_not_read() -> 
         .map_err(|error| error.to_string())?;
     }
     drop(raw);
-    let host = grapt_api::PreparedApiHost::new(
-        crate::compose_host::bind_loopback()
-            .await
-            .map_err(|error| error.to_string())?,
-        super::read_isolation::service(&app)?,
-        crate::compose_host::host_limits().map_err(|error| error.to_string())?,
-        Arc::new(grapt_api::TokioDeadlineDriver),
-    )
-    .map_err(|error| error.to_string())?
-    .start();
-    let address = host.ready().observed_address();
     let query: String = url::form_urlencoded::Serializer::new(String::new())
         .append_pair("directory", &directory)
         .finish();
-    let response = super::read_isolation::get(address, &format!("/api/session?{query}")).await;
-    host.stop().await;
-    let page = body(&response?)?;
+    let page = body(&served(&app, &format!("/api/session?{query}")).await?)?;
     assert!(
-        page["data"]
-            .as_array()
-            .is_some_and(|rows| rows.iter().any(|row| row["id"] == fixture.session.as_str())),
+        lists(&page, fixture.session.as_str()),
         "the scoped list lost the healthy Session: {page}"
     );
     Ok(())
@@ -213,24 +192,9 @@ async fn one_request_reads_past_a_page_of_skipped_rows() -> Result<(), String> {
     unlistable_rows(&fixture, 130, |index| {
         rusqlite::types::Value::Blob(index.to_be_bytes().to_vec())
     })?;
-    let host = grapt_api::PreparedApiHost::new(
-        crate::compose_host::bind_loopback()
-            .await
-            .map_err(|error| error.to_string())?,
-        super::read_isolation::service(&app)?,
-        crate::compose_host::host_limits().map_err(|error| error.to_string())?,
-        Arc::new(grapt_api::TokioDeadlineDriver),
-    )
-    .map_err(|error| error.to_string())?
-    .start();
-    let address = host.ready().observed_address();
-    let response = super::read_isolation::get(address, "/api/session?limit=2").await;
-    host.stop().await;
-    let page = body(&response?)?;
+    let page = body(&served(&app, "/api/session?limit=2").await?)?;
     assert!(
-        page["data"]
-            .as_array()
-            .is_some_and(|rows| rows.iter().any(|row| row["id"] == fixture.session.as_str())),
+        lists(&page, fixture.session.as_str()),
         "the first response stopped at the skipped rows: {page}"
     );
     Ok(())
@@ -240,16 +204,7 @@ async fn served(
     app: &Arc<crate::application::ServerApplication>,
     path: &str,
 ) -> Result<String, String> {
-    let host = grapt_api::PreparedApiHost::new(
-        crate::compose_host::bind_loopback()
-            .await
-            .map_err(|error| error.to_string())?,
-        super::read_isolation::service(app)?,
-        crate::compose_host::host_limits().map_err(|error| error.to_string())?,
-        Arc::new(grapt_api::TokioDeadlineDriver),
-    )
-    .map_err(|error| error.to_string())?
-    .start();
+    let host = start_list_host(app).await?;
     let response = super::read_isolation::get(host.ready().observed_address(), path).await;
     host.stop().await;
     response

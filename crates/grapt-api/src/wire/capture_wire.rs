@@ -15,7 +15,7 @@ use serde::ser::{SerializeMap, Serializer};
 use serde::Serialize;
 
 use super::events::DogfoodEvent;
-use super::query::{percent_decode, QueryError, MAX_QUERY_BYTES, MAX_QUERY_PAIRS};
+use super::query::{QueryError, QueryPairs, MAX_QUERY_BYTES};
 use super::{DtoString, WireId};
 use grapt_types::{
     CaptureCoordinate, CaptureCursor, CaptureInterest, EventFencing, EventSeq, SessionId,
@@ -196,50 +196,6 @@ pub(super) struct CaptureQuery {
     pub(super) cursor: Option<DtoString>,
 }
 
-struct CapturePairs {
-    values: BTreeMap<String, String>,
-}
-
-impl CapturePairs {
-    fn parse(raw: Option<&str>) -> Result<Self, QueryError> {
-        let raw = raw.unwrap_or_default();
-        if raw.len() > MAX_CAPTURE_QUERY_BYTES {
-            return Err(QueryError::TooLarge);
-        }
-        let mut values = BTreeMap::new();
-        if raw.is_empty() {
-            return Ok(Self { values });
-        }
-        for (index, pair) in raw.split('&').enumerate() {
-            if index >= MAX_QUERY_PAIRS {
-                return Err(QueryError::TooManyPairs);
-            }
-            let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
-            let key = percent_decode(key)?;
-            let value = percent_decode(value)?;
-            if key.len() > 64 || value.len() > max_value_bytes(&key) {
-                return Err(QueryError::TooLarge);
-            }
-            if values.insert(key, value).is_some() {
-                return Err(QueryError::DuplicateField);
-            }
-        }
-        Ok(Self { values })
-    }
-
-    fn take(&mut self, key: &str) -> Option<String> {
-        self.values.remove(key)
-    }
-
-    fn finish(self) -> Result<(), QueryError> {
-        if self.values.is_empty() {
-            Ok(())
-        } else {
-            Err(QueryError::UnknownField)
-        }
-    }
-}
-
 fn max_value_bytes(key: &str) -> usize {
     if key == "cursor" {
         MAX_CAPTURE_CURSOR_TOKEN_BYTES
@@ -249,7 +205,7 @@ fn max_value_bytes(key: &str) -> usize {
 }
 
 pub(super) fn capture_query(raw: Option<&str>) -> Result<CaptureQuery, QueryError> {
-    let mut pairs = CapturePairs::parse(raw)?;
+    let mut pairs = QueryPairs::parse_with_limits(raw, MAX_CAPTURE_QUERY_BYTES, max_value_bytes)?;
     let whole = pairs.take("location");
     let directory = pairs.take("location[directory]");
     let workspace = pairs.take("location[workspace]");

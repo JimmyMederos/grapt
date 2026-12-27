@@ -89,17 +89,21 @@ pub(crate) enum PluginEffectError {
 }
 
 impl LiveLocation {
-    pub(super) fn shell_description(
-        &self,
-        workspace: &Path,
-    ) -> Result<String, ShellDescriptionError> {
-        let credentials = self
+    pub(super) fn credential_environment_names(&self) -> Result<Vec<String>, NoProvider> {
+        Ok(self
             .provider_snapshot()?
             .targets
             .0
             .credential_environment_names()
             .map(str::to_owned)
-            .collect::<Vec<_>>();
+            .collect())
+    }
+
+    pub(super) fn shell_description(
+        &self,
+        workspace: &Path,
+    ) -> Result<String, ShellDescriptionError> {
+        let credentials = self.credential_environment_names()?;
         let environment = crate::tools::shell_environment::Environment::read(
             &self.service_root,
             workspace,
@@ -117,13 +121,7 @@ impl LiveLocation {
             return crate::hooks::HookRuntime::load_ephemeral(workspace, &self.service_root)
                 .map_err(|error| HookError::Load(error.to_string()));
         }
-        let credentials: Vec<String> = self
-            .provider_snapshot()?
-            .targets
-            .0
-            .credential_environment_names()
-            .map(str::to_owned)
-            .collect();
+        let credentials = self.credential_environment_names()?;
         crate::hooks::HookRuntime::load(workspace, &self.service_root, &credentials)
             .map(|hooks| {
                 hooks
@@ -133,6 +131,8 @@ impl LiveLocation {
             .map_err(|error| HookError::Load(error.to_string()))
     }
 }
+
+pub(super) type OutsideTurnScope = (SessionId, MessageId, AgentId, SealedPrincipal);
 
 impl LiveExecutor {
     pub(crate) async fn waiting_for_input(&self, session: &SessionId) -> Result<(), HookError> {
@@ -162,33 +162,18 @@ impl LiveExecutor {
             },
         )))
     }
-    /// Execute one command-template shell interpolation through the same
-    /// permission authority and bounded effect adapter used by provider tool
-    /// calls. The caller supplies the eventual prompt message as the durable
-    /// permission source; no plugin process receives child-process authority.
-    pub(crate) async fn plugin_shell_interpolation(
+
+    pub(super) fn outside_turn_runner(
         &self,
-        session: SessionId,
-        message: MessageId,
-        agent: AgentId,
-        principal: SealedPrincipal,
-        command: String,
-    ) -> Result<String, PluginEffectError> {
-        self.require_persistent_plugins()?;
-        let record = self.location.access.record(&session).await?;
-        let root = std::fs::canonicalize(record.placement.directory())
-            .map_err(PluginEffectError::Directory)?;
-        if !root.is_dir() {
-            return Err(PluginEffectError::NotDirectory);
-        }
+        root: std::path::PathBuf,
+        record: grapt_session::SessionRecord,
+        (session, message, agent, principal): OutsideTurnScope,
+        approval_input: Option<MessageId>,
+    ) -> Result<crate::tools::PermissionToolRunner, PluginEffectError> {
         let hooks = self.plugin_hooks(&root, &message)?;
-        let input =
-            BoundedToolInput::new(serde_json::to_vec(&serde_json::json!({"command":command}))?)?;
-        let call = ToolCallId::new(format!("call_{}", self.ids.mint().as_str()))
-            .ok_or(PluginEffectError::InterpolationId)?;
         let policy = self.plugin_policy(&record)?;
-        let approval_input = self.approval_owner(&session, &message).await?;
-        let runner = self
+        let credential_environment = self.location.credential_environment_names()?;
+        Ok(self
             .location
             .permission_runner(ToolRunnerContext {
                 root,
@@ -201,20 +186,58 @@ impl LiveExecutor {
                 location: registry_location(&record.placement),
                 approval_location: record.placement,
                 policy,
-                credential_environment: self
-                    .location
-                    .provider_snapshot()?
-                    .targets
-                    .0
-                    .credential_environment_names()
-                    .map(str::to_owned)
-                    .collect(),
+                credential_environment,
             })
             .with_hooks(hooks)
-            .with_shadow_ledger(Arc::clone(&self.location.tools.shadow));
-        match runner
-            .run_plugin_host_effect(call, crate::tools::SHELL_TOOL.to_owned(), input)
-            .await
+            .with_shadow_ledger(Arc::clone(&self.location.tools.shadow)))
+    }
+
+    async fn run_plugin_effect(
+        &self,
+        scope: OutsideTurnScope,
+        check_dir: bool,
+        tool: &str,
+        payload: serde_json::Value,
+        invalid_call_id: PluginEffectError,
+    ) -> Result<ToolTerminalOutcome, PluginEffectError> {
+        self.require_persistent_plugins()?;
+        let record = self.location.access.record(&scope.0).await?;
+        let root = std::fs::canonicalize(record.placement.directory())
+            .map_err(PluginEffectError::Directory)?;
+        if check_dir && !root.is_dir() {
+            return Err(PluginEffectError::NotDirectory);
+        }
+        let input = BoundedToolInput::new(serde_json::to_vec(&payload)?)?;
+        let call =
+            ToolCallId::new(format!("call_{}", self.ids.mint().as_str())).ok_or(invalid_call_id)?;
+        let approval_input = self.approval_owner(&scope.0, &scope.1).await?;
+        let runner = self.outside_turn_runner(root, record, scope, approval_input)?;
+        Ok(runner
+            .run_plugin_host_effect(call, tool.to_owned(), input)
+            .await)
+    }
+
+    /// Execute one command-template shell interpolation through the same
+    /// permission authority and bounded effect adapter used by provider tool
+    /// calls. The caller supplies the eventual prompt message as the durable
+    /// permission source; no plugin process receives child-process authority.
+    pub(crate) async fn plugin_shell_interpolation(
+        &self,
+        session: SessionId,
+        message: MessageId,
+        agent: AgentId,
+        principal: SealedPrincipal,
+        command: String,
+    ) -> Result<String, PluginEffectError> {
+        match self
+            .run_plugin_effect(
+                (session, message, agent, principal),
+                true,
+                crate::tools::SHELL_TOOL,
+                serde_json::json!({"command": command}),
+                PluginEffectError::InterpolationId,
+            )
+            .await?
         {
             ToolTerminalOutcome::Completed {
                 output: Some(output),
@@ -267,47 +290,15 @@ impl LiveExecutor {
         principal: SealedPrincipal,
         argv: Vec<String>,
     ) -> Result<String, PluginEffectError> {
-        self.require_persistent_plugins()?;
-        let record = self.location.access.record(&session).await?;
-        let root = std::fs::canonicalize(record.placement.directory())
-            .map_err(PluginEffectError::Directory)?;
-        let hooks = self.plugin_hooks(&root, &message)?;
-        let input = BoundedToolInput::new(serde_json::to_vec(&serde_json::json!({"argv": argv}))?)?;
-        let call = ToolCallId::new(format!("call_{}", self.ids.mint().as_str()))
-            .ok_or(PluginEffectError::IntegrationId)?;
-        let policy = self.plugin_policy(&record)?;
-        let approval_input = self.approval_owner(&session, &message).await?;
-        let runner = self
-            .location
-            .permission_runner(ToolRunnerContext {
-                root,
-                session,
-                approval_input,
-                message,
-                agent,
-                principal,
-                project: record.project,
-                location: registry_location(&record.placement),
-                approval_location: record.placement,
-                policy,
-                credential_environment: self
-                    .location
-                    .provider_snapshot()?
-                    .targets
-                    .0
-                    .credential_environment_names()
-                    .map(str::to_owned)
-                    .collect(),
-            })
-            .with_hooks(hooks)
-            .with_shadow_ledger(Arc::clone(&self.location.tools.shadow));
-        match runner
-            .run_plugin_host_effect(
-                call,
-                crate::tools::INTEGRATION_COMMAND_TOOL.to_owned(),
-                input,
+        match self
+            .run_plugin_effect(
+                (session, message, agent, principal),
+                false,
+                crate::tools::INTEGRATION_COMMAND_TOOL,
+                serde_json::json!({"argv": argv}),
+                PluginEffectError::IntegrationId,
             )
-            .await
+            .await?
         {
             ToolTerminalOutcome::Completed {
                 output: Some(output),

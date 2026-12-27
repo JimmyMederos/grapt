@@ -19,6 +19,10 @@ mod fork_visibility;
 mod future_failure_vocabulary;
 #[path = "../history_call_batches.rs"]
 mod history_call_batches;
+#[path = "../inbox/main.rs"]
+mod inbox;
+#[path = "../instruction/main.rs"]
+pub(crate) mod instruction;
 #[path = "../launch_fact_rollback.rs"]
 mod launch_fact_rollback;
 #[path = "../lifecycle_hook_notices.rs"]

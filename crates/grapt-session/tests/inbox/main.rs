@@ -1,8 +1,5 @@
 //! Integration witnesses for the session inbox domain.
 
-#[path = "../../../../test-support/tmp_guard.rs"]
-mod tmp_guard;
-
 mod admission_coordinates;
 mod compaction_admission;
 mod compile_fail;

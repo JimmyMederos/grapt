@@ -37,6 +37,7 @@ pub mod authority {
     #[cfg(test)]
     mod tests;
 }
+pub mod base64;
 pub mod blocker;
 pub mod capability;
 pub mod capture_cursor;

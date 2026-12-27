@@ -52,6 +52,8 @@ mod session_list_closure;
 mod session_list_migration;
 #[path = "../session_position_bounds.rs"]
 mod session_position_bounds;
+#[path = "../shell_schema.rs"]
+mod shell_schema;
 #[path = "../startup_sync.rs"]
 mod startup_sync;
 #[path = "../step_ended_fact.rs"]

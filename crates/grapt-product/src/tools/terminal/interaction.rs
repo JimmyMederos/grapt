@@ -8,10 +8,7 @@ use std::time::Duration;
 use crate::tools::sandbox::CommandEnd;
 use grapt_runtime::BoundedToolInput;
 use grapt_tools::local::terminal::state::{CleanupState, PipeState, ShellTerminal};
-use grapt_types::{
-    CapabilityId, EffectClass, EgressAuthority, FilesystemAuthority, OperationId,
-    RealizedEnforcement, ResolvedCapability, SessionId, ToolFailureReason,
-};
+use grapt_types::{OperationId, SessionId, ToolFailureReason};
 use tokio::sync::oneshot;
 
 #[cfg(windows)]
@@ -20,7 +17,9 @@ use super::{
     arguments, process, report, supervise, CleanupFailure, Entry, ExecSpec, Input, StdinSpec,
     Supervision, TerminalAccessError, TerminalRegistry, DRAIN_GRACE,
 };
-use crate::tools::{lock, mcp_call, path_text, sandbox, EffectTarget, PreparedEffect};
+use crate::tools::{
+    bare_invoke_capability, lock, mcp_call, path_text, sandbox, EffectTarget, PreparedEffect,
+};
 
 /// How long a console Ctrl-C may take to end a Windows terminal command
 /// before its job is terminated instead.
@@ -105,17 +104,10 @@ impl TerminalRegistry {
         let entry = self.lookup(session, &spec.operation).await?;
         spec.shell_containment = entry.spec.environment.shell_containment();
         let (action, resource, capability) = if spec.chars.is_empty() {
-            let capability = CapabilityId::derive(&ResolvedCapability::new(
-                EffectClass::ToolInvoke,
-                None,
-                FilesystemAuthority::default(),
-                EgressAuthority::default(),
-                RealizedEnforcement::HarnessOnly,
-            ));
             (
                 "shell.poll".to_owned(),
                 "session terminal output".to_owned(),
-                capability,
+                bare_invoke_capability(),
             )
         } else {
             let (section, line) = entry.input_line(&spec.chars);

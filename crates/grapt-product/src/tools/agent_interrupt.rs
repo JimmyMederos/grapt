@@ -26,15 +26,8 @@ pub(super) fn prepare(
         .into_inner()
         .parse()
         .map_err(AgentInterruptError::InvalidChild)?;
-    let resolved = ResolvedCapability::new(
-        EffectClass::ToolInvoke,
-        None,
-        FilesystemAuthority::new(Vec::new(), Vec::new(), protected_paths(root)),
-        EgressAuthority::default(),
-        RealizedEnforcement::HarnessOnly,
-    );
     Ok(PreparedEffect {
-        capability: CapabilityId::derive(&resolved),
+        capability: invoke_capability(root),
         target: EffectTarget::AgentInterrupt {
             child: child.clone(),
         },

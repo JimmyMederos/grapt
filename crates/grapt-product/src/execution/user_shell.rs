@@ -4,10 +4,9 @@
 use grapt_runtime::BoundedToolInput;
 use grapt_session::shell::{ShellOutput, ShellResult, ShellStatus, MAX_OUTPUT_BYTES};
 use grapt_types::{IdAuthority, ToolCallId, ToolFailureReason, ToolTerminalOutcome};
-use std::sync::Arc;
 
 use super::plugin::{HookError, PluginEffectError};
-use super::{registry_location, LiveExecutor, ToolRunnerContext};
+use super::LiveExecutor;
 use crate::execution_types::{UserShell, UserShellError};
 
 impl From<PluginEffectError> for UserShellError {
@@ -50,39 +49,18 @@ impl LiveExecutor {
         {
             return Err(PluginEffectError::NotDirectory.into());
         }
-        let hooks = self.plugin_hooks(&root, &message)?;
         let input = serde_json::to_vec(&serde_json::json!({ "command": command }))
             .map_err(PluginEffectError::from)?;
         let input = BoundedToolInput::new(input).map_err(PluginEffectError::from)?;
         let call = ToolCallId::new(format!("call_{}", self.ids.mint().as_str()))
             .ok_or(UserShellError::CallId)?;
-        let policy = self.plugin_policy(&record)?;
-        let credential_environment = self
-            .location
-            .provider_snapshot()
-            .map_err(PluginEffectError::from)?
-            .targets
-            .0
-            .credential_environment_names()
-            .map(str::to_owned)
-            .collect();
-        let runner = self
-            .location
-            .permission_runner(ToolRunnerContext {
-                root,
-                session,
-                approval_input: Some(message.clone()),
-                message,
-                agent,
-                principal,
-                project: record.project,
-                location: registry_location(&record.placement),
-                approval_location: record.placement,
-                policy,
-                credential_environment,
-            })
-            .with_hooks(hooks)
-            .with_shadow_ledger(Arc::clone(&self.location.tools.shadow));
+        let approval_input = Some(message.clone());
+        let runner = self.outside_turn_runner(
+            root,
+            record,
+            (session, message, agent, principal),
+            approval_input,
+        )?;
         match runner.run_user_shell(call, input, cancellation).await {
             ToolTerminalOutcome::Completed { output: None } => Ok(result(String::new())),
             ToolTerminalOutcome::Completed {

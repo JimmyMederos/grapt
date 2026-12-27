@@ -26,8 +26,7 @@ use rusqlite::Connection;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
-#[path = "../../../test-support/fixtures.rs"]
-mod fixtures;
+use crate::instruction::f4a_corpus_rows::fixtures;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 type Fallible<T> = Result<T, Box<dyn std::error::Error>>;

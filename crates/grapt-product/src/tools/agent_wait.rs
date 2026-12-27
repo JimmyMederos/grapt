@@ -21,15 +21,8 @@ pub(super) fn prepare(
     input: &BoundedToolInput,
 ) -> Result<PreparedEffect, ToolInputError> {
     let args: WaitAgentArguments = decode_tool_input(input)?;
-    let resolved = ResolvedCapability::new(
-        EffectClass::ToolInvoke,
-        None,
-        FilesystemAuthority::new(Vec::new(), Vec::new(), protected_paths(root)),
-        EgressAuthority::default(),
-        RealizedEnforcement::HarnessOnly,
-    );
     Ok(PreparedEffect {
-        capability: CapabilityId::derive(&resolved),
+        capability: invoke_capability(root),
         target: EffectTarget::AgentWait {
             timeout_ms: args.timeout_ms.map_or(30000, BoundedU64::get),
         },

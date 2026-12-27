@@ -5,6 +5,37 @@ use crate::{
 };
 use serde_json::json;
 
+fn responses_search(
+    tools: Vec<crate::ToolDefinition>,
+    web_search: Option<WebSearchSpec>,
+) -> OpenAiResponsesRequest {
+    OpenAiResponsesRequest {
+        model: model("openai", "fixture"),
+        input: vec![],
+        prompt_cache_key: None,
+        max_output_tokens: None,
+        tools,
+        web_search,
+        tool_choice: None,
+    }
+}
+
+fn codex_search(
+    tools: Vec<crate::ToolDefinition>,
+    web_search: Option<WebSearchSpec>,
+) -> ChatGptCodexRequest {
+    ChatGptCodexRequest {
+        model: model("openai", "fixture"),
+        input: vec![],
+        prompt_cache_key: None,
+        tools,
+        web_search,
+        tool_choice: None,
+        reasoning: Default::default(),
+        turn: Default::default(),
+    }
+}
+
 #[test]
 fn hosted_search_is_separate_from_functions_and_preserves_replay_includes(
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -14,25 +45,11 @@ fn hosted_search_is_separate_from_functions_and_preserves_replay_includes(
                 .with_context(WebSearchContext::High)
                 .with_domains(filter, vec!["docs.example.com".into()])?;
             let requests = [
-                ProviderRequest::OpenAiResponses(OpenAiResponsesRequest {
-                    model: model("openai", "fixture"),
-                    input: vec![],
-                    prompt_cache_key: None,
-                    max_output_tokens: None,
-                    tools: vec![tool()],
-                    web_search: Some(spec.clone()),
-                    tool_choice: None,
-                }),
-                ProviderRequest::ChatGptCodex(ChatGptCodexRequest {
-                    model: model("openai", "fixture"),
-                    input: vec![],
-                    prompt_cache_key: None,
-                    tools: vec![tool()],
-                    web_search: Some(spec),
-                    tool_choice: None,
-                    reasoning: Default::default(),
-                    turn: Default::default(),
-                }),
+                ProviderRequest::OpenAiResponses(responses_search(
+                    vec![tool()],
+                    Some(spec.clone()),
+                )),
+                ProviderRequest::ChatGptCodex(codex_search(vec![tool()], Some(spec))),
             ];
             for request in requests {
                 let wire = body(&request);
@@ -65,25 +82,8 @@ fn hosted_search_is_separate_from_functions_and_preserves_replay_includes(
 
 #[test]
 fn disabling_search_keeps_the_function_only_wire_contract() {
-    let response = ProviderRequest::OpenAiResponses(OpenAiResponsesRequest {
-        model: model("openai", "fixture"),
-        input: vec![],
-        prompt_cache_key: None,
-        max_output_tokens: None,
-        tools: vec![],
-        web_search: None,
-        tool_choice: None,
-    });
-    let codex = ProviderRequest::ChatGptCodex(ChatGptCodexRequest {
-        model: model("openai", "fixture"),
-        input: vec![],
-        prompt_cache_key: None,
-        tools: vec![],
-        web_search: None,
-        tool_choice: None,
-        reasoning: Default::default(),
-        turn: Default::default(),
-    });
+    let response = ProviderRequest::OpenAiResponses(responses_search(vec![], None));
+    let codex = ProviderRequest::ChatGptCodex(codex_search(vec![], None));
     assert!(body(&response).get("tools").is_none());
     assert!(body(&response).get("include").is_none());
     assert!(body(&codex).get("tools").is_none());
@@ -95,15 +95,10 @@ fn disabling_search_keeps_the_function_only_wire_contract() {
 
 #[test]
 fn search_access_changes_request_identity_without_disturbing_the_function_prefix() {
-    let request = OpenAiResponsesRequest {
-        model: model("openai", "fixture"),
-        input: vec![],
-        prompt_cache_key: None,
-        max_output_tokens: None,
-        tools: vec![tool()],
-        web_search: Some(WebSearchSpec::new(WebSearchAccess::Cached)),
-        tool_choice: None,
-    };
+    let request = responses_search(
+        vec![tool()],
+        Some(WebSearchSpec::new(WebSearchAccess::Cached)),
+    );
     let mut live = request.clone();
     live.web_search = Some(WebSearchSpec::new(WebSearchAccess::Live));
     let cached = ProviderRequest::OpenAiResponses(request.clone());

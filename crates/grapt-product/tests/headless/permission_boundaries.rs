@@ -1,5 +1,6 @@
 //! Controlled real-product/CLI counterexamples for the permission boundary.
 use super::*;
+use process_fixture::ManagedChild;
 use sha2::{Digest, Sha256};
 
 pub(super) fn input(
@@ -82,6 +83,58 @@ fn finish_prompt(prompt: thread::JoinHandle<()>) {
         .unwrap_or_else(|_| panic!("permission boundary prompt failed"));
 }
 
+fn finish(mut child: ManagedChild, root: &Path) {
+    child.stop_after_witness(root);
+    drop(child);
+    process_fixture::cleanup(root);
+}
+
+fn start_with_policy(
+    root: &Path,
+    provider: &ProviderFixture,
+    policy: &Path,
+) -> (ManagedChild, SocketAddr, approval::Attachment, String) {
+    let mut child = process_fixture::spawn_with(
+        root,
+        provider.address,
+        &[(
+            "GRAPT_CONFIG",
+            policy
+                .to_str()
+                .unwrap_or_else(|| panic!("policy path is not UTF-8")),
+        )],
+    );
+    let address = await_ready(root, &mut child);
+    let approver = approval::Attachment::open(address, "*");
+    let session = create(address);
+    (child, address, approver, session)
+}
+
+fn start_attached(
+    root: &Path,
+    provider: &ProviderFixture,
+) -> (ManagedChild, SocketAddr, approval::Attachment, String) {
+    let mut child = spawn(root, provider.address);
+    let address = await_ready(root, &mut child);
+    let approver = approval::Attachment::open(address, "*");
+    let session = create(address);
+    (child, address, approver, session)
+}
+
+fn prompt_and_reply(
+    address: SocketAddr,
+    session: &str,
+    call: &str,
+    decision: &str,
+) -> serde_json::Value {
+    let running = prompt(address, session);
+    let row = pending(address, session, call);
+    reply(address, session, &row, decision);
+    finish_prompt(running);
+    permission_residuals::wait_session_idle(address, session);
+    row
+}
+
 fn auto(root: &Path, session: &str, mode: &str) -> super::cli_continuity::CliRun {
     let service = root
         .to_str()
@@ -146,10 +199,7 @@ fn remembered_patch_approval_cannot_lift_one_authority_file_and_once_recovers() 
         input("call_patch_owner_once", "patch", patch),
         Script::Success,
     ]);
-    let mut child = spawn(&root, provider.address);
-    let address = await_ready(&root, &mut child);
-    let _approver = approval::Attachment::open(address, "*");
-    let session = create(address);
+    let (child, address, _approver, session) = start_attached(&root, &provider);
     let (status, body) = request(
         address,
         "POST",
@@ -208,17 +258,11 @@ fn remembered_patch_approval_cannot_lift_one_authority_file_and_once_recovers() 
         authority_before,
         "rejected patch changed its authority source"
     );
-    let running = prompt(address, &session);
-    let row = pending(address, &session, "call_patch_owner_once");
-    reply(address, &session, &row, "once");
-    finish_prompt(running);
-    permission_residuals::wait_session_idle(address, &session);
+    prompt_and_reply(address, &session, "call_patch_owner_once", "once");
     let ordinary_after = fs::read(&ordinary).unwrap_or_else(|error| panic!("{error}"));
     let authority_after = fs::read_to_string(&authority).unwrap_or_else(|error| panic!("{error}"));
     let calls = provider.calls.load(Ordering::SeqCst);
-    child.stop_after_witness(&root);
-    drop(child);
-    process_fixture::cleanup(&root);
+    finish(child, &root);
     assert_eq!(
         calls, 4,
         "the patch did not reject then recover through the provider"
@@ -247,10 +291,7 @@ fn auto_refuses_a_patch_with_delete_and_rename_without_partial_effects() {
         input("call_skip_patch_once", "patch", patch),
         Script::Success,
     ]);
-    let mut child = spawn(&root, provider.address);
-    let address = await_ready(&root, &mut child);
-    let _approver = approval::Attachment::open(address, "*");
-    let session = create(address);
+    let (child, _address, _approver, session) = start_attached(&root, &provider);
     let refused = auto(&root, &session, "--auto");
     assert_eq!(refused.code, Some(4), "{}", refused.stderr);
     assert!(
@@ -271,9 +312,7 @@ fn auto_refuses_a_patch_with_delete_and_rename_without_partial_effects() {
     let removed = !root.join("delete.txt").exists() && !root.join("rename.txt").exists();
     let renamed = fs::read(root.join("renamed.txt")).unwrap_or_else(|error| panic!("{error}"));
     let calls = provider.calls.load(Ordering::SeqCst);
-    child.stop_after_witness(&root);
-    drop(child);
-    process_fixture::cleanup(&root);
+    finish(child, &root);
     assert_eq!(allowed.code, Some(0), "{}", allowed.stderr);
     assert_eq!(calls, 4);
     assert_eq!(ordinary, b"after");
@@ -327,9 +366,7 @@ fn auto_refuses_a_shell_removal_but_approves_other_asks() {
     let grep = output(&provider, "call_auto_grep");
     let skipped = auto(&root, &session, "--dangerously-skip-permissions");
     let removed = !kept.exists();
-    child.stop_after_witness(&root);
-    drop(child);
-    process_fixture::cleanup(&root);
+    finish(child, &root);
     assert!(
         refused.stderr.contains("refused shell"),
         "{}",
@@ -387,10 +424,7 @@ fn auto_refusing_one_request_neither_ends_the_run_nor_rejects_its_siblings() {
     );
     let provider =
         ProviderFixture::start(vec![Script::Raw(body), Script::Success, Script::Success]);
-    let mut child = spawn(&root, provider.address);
-    let address = await_ready(&root, &mut child);
-    let _approver = approval::Attachment::open(address, "*");
-    let session = create(address);
+    let (mut child, address, _approver, session) = start_attached(&root, &provider);
     let first = prompt(address, &session);
     for (call, _) in edits {
         pending(address, &session, call);
@@ -433,19 +467,7 @@ fn automatic_replies_never_edit_a_launch_explicit_authority_path() {
         input("call_policy_once", "edit", edit),
         Script::Success,
     ]);
-    let mut child = process_fixture::spawn_with(
-        &root,
-        provider.address,
-        &[(
-            "GRAPT_CONFIG",
-            policy
-                .to_str()
-                .unwrap_or_else(|| panic!("policy path is not UTF-8")),
-        )],
-    );
-    let address = await_ready(&root, &mut child);
-    let _approver = approval::Attachment::open(address, "*");
-    let session = create(address);
+    let (child, address, _approver, session) = start_with_policy(&root, &provider, &policy);
     for mode in ["--auto", "--dangerously-skip-permissions"] {
         let result = auto(&root, &session, mode);
         assert_eq!(result.code, Some(4), "{}", result.stderr);
@@ -462,17 +484,11 @@ fn automatic_replies_never_edit_a_launch_explicit_authority_path() {
             "automatic reply rewrote a resolved authority source"
         );
     }
-    let running = prompt(address, &session);
-    let row = pending(address, &session, "call_policy_once");
+    let row = prompt_and_reply(address, &session, "call_policy_once", "once");
     assert_eq!(row["metadata"]["policy"]["ownerFloor"], true);
-    reply(address, &session, &row, "once");
-    finish_prompt(running);
-    permission_residuals::wait_session_idle(address, &session);
     let after = fs::read_to_string(&policy).unwrap_or_else(|error| panic!("{error}"));
     let calls = provider.calls.load(Ordering::SeqCst);
-    child.stop_after_witness(&root);
-    drop(child);
-    process_fixture::cleanup(&root);
+    finish(child, &root);
     assert_eq!(calls, 6);
     assert!(
         after.contains("maintainer"),
@@ -498,10 +514,7 @@ fn an_author_parent_cannot_delegate_a_maintainer_child() {
         Script::SuccessText("child ended"),
         Script::SuccessText("parent ended"),
     ]);
-    let mut child = spawn(&root, provider.address);
-    let address = await_ready(&root, &mut child);
-    let _approver = approval::Attachment::open(address, "*");
-    let session = create(address);
+    let (child, address, _approver, session) = start_attached(&root, &provider);
     let (status, body) = request(
         address,
         "POST",
@@ -524,9 +537,7 @@ fn an_author_parent_cannot_delegate_a_maintainer_child() {
         .unwrap_or_else(|| panic!("child id absent"));
     let child_record = json(address, "GET", &format!("/api/session/{child_id}"), "");
     let calls = provider.calls.load(Ordering::SeqCst);
-    child.stop_after_witness(&root);
-    drop(child);
-    process_fixture::cleanup(&root);
+    finish(child, &root);
     assert_eq!(result.code, Some(0), "{}", result.stderr);
     assert_eq!(calls, 4);
     assert_eq!(
@@ -558,19 +569,7 @@ fn creating_an_absent_launch_authority_source_requires_an_explicit_decision() {
         input("call_missing_once", "write", write),
         Script::Success,
     ]);
-    let mut child = process_fixture::spawn_with(
-        &root,
-        provider.address,
-        &[(
-            "GRAPT_CONFIG",
-            policy
-                .to_str()
-                .unwrap_or_else(|| panic!("policy path is not UTF-8")),
-        )],
-    );
-    let address = await_ready(&root, &mut child);
-    let _approver = approval::Attachment::open(address, "*");
-    let session = create(address);
+    let (child, address, _approver, session) = start_with_policy(&root, &provider, &policy);
     let refused = auto(&root, &session, "--auto");
     assert_eq!(refused.code, Some(4), "{}", refused.stderr);
     assert!(
@@ -584,17 +583,11 @@ fn creating_an_absent_launch_authority_source_requires_an_explicit_decision() {
         !policy.exists(),
         "automatic reply created an authority source"
     );
-    let running = prompt(address, &session);
-    let row = pending(address, &session, "call_missing_once");
+    let row = prompt_and_reply(address, &session, "call_missing_once", "once");
     assert_eq!(row["metadata"]["policy"]["ownerFloor"], true);
-    reply(address, &session, &row, "once");
-    finish_prompt(running);
-    permission_residuals::wait_session_idle(address, &session);
     let after = fs::read_to_string(&policy).unwrap_or_else(|error| panic!("{error}"));
     let calls = provider.calls.load(Ordering::SeqCst);
-    child.stop_after_witness(&root);
-    drop(child);
-    process_fixture::cleanup(&root);
+    finish(child, &root);
     assert_eq!(calls, 4);
     assert_eq!(
         after, content,
@@ -662,10 +655,7 @@ fn a_child_override_cannot_widen_descendants_and_child_config_can_narrow() {
         ),
         Script::Success,
     ]);
-    let mut child = spawn(&root, provider.address);
-    let address = await_ready(&root, &mut child);
-    let _approver = approval::Attachment::open(address, "*");
-    let parent = create(address);
+    let (child, address, _approver, parent) = start_attached(&root, &provider);
     select(address, &parent, "author");
     let first = auto(&root, &parent, "--auto");
     assert_eq!(first.code, Some(0), "{}", first.stderr);
@@ -688,9 +678,7 @@ fn a_child_override_cannot_widen_descendants_and_child_config_can_narrow() {
     );
     let bytes = fs::read(root.join("ordinary.txt")).unwrap_or_else(|error| panic!("{error}"));
     let calls = provider.calls.load(Ordering::SeqCst);
-    child.stop_after_witness(&root);
-    drop(child);
-    process_fixture::cleanup(&root);
+    finish(child, &root);
     assert_eq!(
         grandchild_record["data"]["preset"], "author",
         "child override widened a descendant"
@@ -761,11 +749,7 @@ fn run_delegated_grandchild(
         .unwrap_or_else(|| panic!("descendant fork id is absent"))
         .to_owned();
     select(address, &delegated, "maintainer");
-    let running = prompt(address, &delegated);
-    let row = pending(address, &delegated, "call_grandchild");
-    reply(address, &delegated, &row, "once");
-    finish_prompt(running);
-    permission_residuals::wait_session_idle(address, &delegated);
+    prompt_and_reply(address, &delegated, "call_grandchild", "once");
     let grandchild = only_child(address, &delegated);
     let grandchild_record = json(address, "GET", &format!("/api/session/{grandchild}"), "");
     let grandchild_output = output(provider, "call_grandchild_shell");
@@ -797,19 +781,7 @@ fn editing_a_hard_link_alias_cannot_rewrite_an_authority_source() {
         ),
         Script::Success,
     ]);
-    let mut child = process_fixture::spawn_with(
-        &root,
-        provider.address,
-        &[(
-            "GRAPT_CONFIG",
-            policy
-                .to_str()
-                .unwrap_or_else(|| panic!("policy path is not UTF-8")),
-        )],
-    );
-    let address = await_ready(&root, &mut child);
-    let _approver = approval::Attachment::open(address, "*");
-    let session = create(address);
+    let (child, _address, _approver, session) = start_with_policy(&root, &provider, &policy);
     let edit = auto(&root, &session, "--auto");
     assert_eq!(edit.code, Some(0), "{}", edit.stderr);
     assert_eq!(
@@ -826,9 +798,7 @@ fn editing_a_hard_link_alias_cannot_rewrite_an_authority_source() {
     let command = auto(&root, &session, "--auto");
     let shell_output = output(&provider, "call_policy_alias_shell");
     let calls = provider.calls.load(Ordering::SeqCst);
-    child.stop_after_witness(&root);
-    drop(child);
-    process_fixture::cleanup(&root);
+    finish(child, &root);
     assert_eq!(command.code, Some(0), "{}", command.stderr);
     assert!(
         shell_output.contains("denied by this Session's author permission preset"),
@@ -870,19 +840,7 @@ fn file_and_parent_symlink_aliases_cannot_rewrite_authority_sources() {
     let mut scripts = Vec::new();
     prepare_symlink_authority_scripts(&root, &policy, cases, &mut scripts);
     let provider = ProviderFixture::start(scripts);
-    let mut child = process_fixture::spawn_with(
-        &root,
-        provider.address,
-        &[(
-            "GRAPT_CONFIG",
-            policy
-                .to_str()
-                .unwrap_or_else(|| panic!("policy path is not UTF-8")),
-        )],
-    );
-    let address = await_ready(&root, &mut child);
-    let _approver = approval::Attachment::open(address, "*");
-    let session = create(address);
+    let (child, _address, _approver, session) = start_with_policy(&root, &provider, &policy);
     for (_, _, calls) in cases {
         for (index, call) in calls.into_iter().enumerate() {
             let result = auto(&root, &session, "--auto");
@@ -914,9 +872,7 @@ fn file_and_parent_symlink_aliases_cannot_rewrite_authority_sources() {
         }
     }
     let calls = provider.calls.load(Ordering::SeqCst);
-    child.stop_after_witness(&root);
-    drop(child);
-    process_fixture::cleanup(&root);
+    finish(child, &root);
     assert_eq!(calls, 12);
 }
 
@@ -996,19 +952,14 @@ fn a_tool_denied_outright_is_not_offered_and_still_refused_if_called() {
         Script::SuccessText("inspect ended"),
         Script::SuccessText("maintainer ended"),
     ]);
-    let mut child = spawn(&root, provider.address);
-    let address = await_ready(&root, &mut child);
-    let _approver = approval::Attachment::open(address, "*");
-    let inspect = create(address);
+    let (child, address, _approver, inspect) = start_attached(&root, &provider);
     select(address, &inspect, "inspect");
     let narrowed = auto(&root, &inspect, "--auto");
     let maintainer = create(address);
     let control = auto(&root, &maintainer, "--auto");
     let refused = output(&provider, "call_withheld_shell");
     let bodies = locked(&provider.bodies).clone();
-    child.stop_after_witness(&root);
-    drop(child);
-    process_fixture::cleanup(&root);
+    finish(child, &root);
     assert_eq!(narrowed.code, Some(0), "{}", narrowed.stderr);
     assert_eq!(control.code, Some(0), "{}", control.stderr);
     assert_eq!(bodies.len(), 3, "provider requests");
@@ -1069,10 +1020,7 @@ fn rejected_destructive_delete_escalates_edit_and_rmdir_in_same_turn_and_resets_
         input("c_edit2", "edit", edit("updated")),
         Script::Success,
     ]);
-    let mut child = spawn(&root, provider.address);
-    let addr = await_ready(&root, &mut child);
-    let _approver = approval::Attachment::open(addr, "*");
-    let ses = create(addr);
+    let (child, addr, _approver, ses) = start_attached(&root, &provider);
     let turn1 = prompt(addr, &ses);
     for call in ["c_rm", "c_edit", "c_rmdir"] {
         let ask = pending(addr, &ses, call);
@@ -1089,9 +1037,7 @@ fn rejected_destructive_delete_escalates_edit_and_rmdir_in_same_turn_and_resets_
     finish_prompt(prompt(addr, &ses));
     permission_residuals::wait_session_idle(addr, &ses);
     assert_eq!(fs::read_to_string(&tar).unwrap_or_default(), "updated\n");
-    child.stop_after_witness(&root);
-    drop(child);
-    process_fixture::cleanup(&root);
+    finish(child, &root);
 }
 
 #[test]
@@ -1116,9 +1062,7 @@ fn auto_refuses_mutating_workaround_after_rejection_in_same_turn() {
     select(addr, &ses, "author");
     let run = auto(&root, &ses, "--auto");
     let after = fs::read_to_string(&target).unwrap_or_default();
-    child.stop_after_witness(&root);
-    drop(child);
-    process_fixture::cleanup(&root);
+    finish(child, &root);
     assert_eq!(run.code, Some(4), "{}", run.stderr);
     assert_eq!(after, "original\n", "{}", run.stderr);
     assert!(

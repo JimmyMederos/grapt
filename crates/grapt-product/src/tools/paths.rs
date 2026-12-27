@@ -1,7 +1,7 @@
 use std::path::{Component, Path, PathBuf};
 
 use grapt_types::{
-    CapabilityId, EffectClass, EgressAuthority, FilesystemAuthority, PathIdentity,
+    CapabilityId, EffectClass, EgressAuthority, FilesystemAuthority, PathIdentity, ProgramIdentity,
     RealizedEnforcement, ResolvedCapability,
 };
 
@@ -24,6 +24,60 @@ pub(super) fn filesystem_capability(
         filesystem,
         EgressAuthority::default(),
         RealizedEnforcement::HarnessOnly,
+    ))
+}
+
+pub(super) fn invoke_capability(root: &Path) -> CapabilityId {
+    invoke_program_capability(root, None)
+}
+
+pub(super) fn invoke_program_capability(
+    root: &Path,
+    program: Option<ProgramIdentity>,
+) -> CapabilityId {
+    CapabilityId::derive(&ResolvedCapability::new(
+        EffectClass::ToolInvoke,
+        program,
+        FilesystemAuthority::new(Vec::new(), Vec::new(), protected_paths(root)),
+        EgressAuthority::default(),
+        RealizedEnforcement::HarnessOnly,
+    ))
+}
+
+pub(crate) fn bare_invoke_capability() -> CapabilityId {
+    CapabilityId::derive(&ResolvedCapability::new(
+        EffectClass::ToolInvoke,
+        None,
+        FilesystemAuthority::default(),
+        EgressAuthority::default(),
+        RealizedEnforcement::HarnessOnly,
+    ))
+}
+
+pub(super) fn sandbox_process_capability(
+    root: &Path,
+    program: ProgramIdentity,
+    environment: &super::shell_environment::Environment,
+) -> CapabilityId {
+    let root_text = path_text(root);
+    CapabilityId::derive(&ResolvedCapability::new(
+        EffectClass::ProcessSpawn,
+        Some(program),
+        environment
+            .sandbox()
+            .map(super::sandbox::Plan::filesystem)
+            .unwrap_or_else(|| {
+                FilesystemAuthority::new(
+                    vec![PathIdentity::canonical(root_text.clone())],
+                    vec![PathIdentity::canonical(root_text)],
+                    protected_paths(root),
+                )
+            }),
+        environment
+            .sandbox()
+            .map(super::sandbox::Plan::egress)
+            .unwrap_or_default(),
+        environment.intended(),
     ))
 }
 

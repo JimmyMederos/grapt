@@ -68,13 +68,6 @@ pub(super) fn prepare(
         let turns = fork.parse().map_err(|_| AgentSpawnError::ForkTurns)?;
         Some(ForkTurns::Last(turns))
     };
-    let resolved = ResolvedCapability::new(
-        EffectClass::ToolInvoke,
-        None,
-        FilesystemAuthority::new(Vec::new(), Vec::new(), protected_paths(root)),
-        EgressAuthority::default(),
-        RealizedEnforcement::HarnessOnly,
-    );
     let task = SpawnTask {
         task_name: args.task_name.into_inner(),
         message: args.message.into_inner(),
@@ -96,7 +89,7 @@ pub(super) fn prepare(
         ""
     };
     Ok(PreparedEffect {
-        capability: CapabilityId::derive(&resolved),
+        capability: invoke_capability(root),
         resource: format!("{}{placement}: {}", task.task_name, task.message),
         target: EffectTarget::AgentSpawn(task),
         action: SPAWN_AGENT_TOOL.into(),

@@ -327,40 +327,12 @@ pub fn exceeds_item_bound(
         > MAX_CONTEXT_ITEMS
 }
 
-const BASE64_STANDARD: &[u8; 64] =
-    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-const BASE64_URL_SAFE: &[u8; 64] =
-    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-
-fn base64_encode(bytes: &[u8], alphabet: &[u8; 64], pad: bool) -> String {
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let b0 = u32::from(chunk[0]);
-        let b1 = u32::from(chunk.get(1).copied().unwrap_or(0));
-        let b2 = u32::from(chunk.get(2).copied().unwrap_or(0));
-        let triple = (b0 << 16) | (b1 << 8) | b2;
-        out.push(alphabet[((triple >> 18) & 0x3f) as usize] as char);
-        out.push(alphabet[((triple >> 12) & 0x3f) as usize] as char);
-        if chunk.len() > 1 {
-            out.push(alphabet[((triple >> 6) & 0x3f) as usize] as char);
-        } else if pad {
-            out.push('=');
-        }
-        if chunk.len() > 2 {
-            out.push(alphabet[(triple & 0x3f) as usize] as char);
-        } else if pad {
-            out.push('=');
-        }
-    }
-    out
-}
-
 pub(super) fn base64_standard(bytes: &[u8]) -> String {
-    base64_encode(bytes, BASE64_STANDARD, true)
+    grapt_types::base64::encode_standard(bytes)
 }
 
 pub(super) fn base64_url_safe_no_pad(bytes: &[u8]) -> String {
-    base64_encode(bytes, BASE64_URL_SAFE, false)
+    grapt_types::base64::encode_url_safe_no_pad(bytes)
 }
 
 #[cfg(test)]

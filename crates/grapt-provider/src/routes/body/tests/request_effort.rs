@@ -37,8 +37,8 @@ fn request(family: crate::ProtocolFamily, effort: Option<&str>) -> TestResult<Pr
             reasoning: Default::default(),
             turn: Default::default(),
         }),
-        crate::ProtocolFamily::AnthropicMessages => {
-            ProviderRequest::AnthropicMessages(AnthropicMessagesRequest {
+        crate::ProtocolFamily::AnthropicMessages | crate::ProtocolFamily::VertexAnthropic => {
+            let inner = AnthropicMessagesRequest {
                 web_search: None,
                 uncached_system_suffix: None,
                 effort: crate::EffortPolicy {
@@ -53,28 +53,15 @@ fn request(family: crate::ProtocolFamily, effort: Option<&str>) -> TestResult<Pr
                 prompt_cache: crate::AnthropicPromptCache::Off,
                 tools: Vec::new(),
                 tool_choice: None,
-            })
+            };
+            if matches!(family, crate::ProtocolFamily::VertexAnthropic) {
+                ProviderRequest::VertexAnthropic(inner)
+            } else {
+                ProviderRequest::AnthropicMessages(inner)
+            }
         }
-        crate::ProtocolFamily::VertexAnthropic => {
-            ProviderRequest::VertexAnthropic(AnthropicMessagesRequest {
-                web_search: None,
-                uncached_system_suffix: None,
-                effort: crate::EffortPolicy {
-                    mode: crate::EffortMode::Request,
-                    default: None,
-                },
-                instruction_mode: crate::AnthropicInstructionMode::CurrentPrefix,
-                model,
-                messages: Vec::new(),
-                max_tokens: MaxOutputTokens::new(8192).ok_or("bound")?,
-                thinking: Some(ThinkingConfig::Adaptive),
-                prompt_cache: crate::AnthropicPromptCache::Off,
-                tools: Vec::new(),
-                tool_choice: None,
-            })
-        }
-        crate::ProtocolFamily::OpenAiCompatible => {
-            ProviderRequest::OpenAiCompatible(OpenAiCompatibleRequest {
+        crate::ProtocolFamily::OpenAiCompatible | crate::ProtocolFamily::WatsonxChat => {
+            let inner = OpenAiCompatibleRequest {
                 reasoning_replay: Default::default(),
                 model,
                 messages: Vec::new(),
@@ -83,19 +70,12 @@ fn request(family: crate::ProtocolFamily, effort: Option<&str>) -> TestResult<Pr
                 tools: Vec::new(),
                 tool_choice: None,
                 routing_session: None,
-            })
-        }
-        crate::ProtocolFamily::WatsonxChat => {
-            ProviderRequest::WatsonxChat(OpenAiCompatibleRequest {
-                reasoning_replay: Default::default(),
-                model,
-                messages: Vec::new(),
-                max_tokens: None,
-                prompt_cache: crate::CompatiblePromptCache::Off,
-                tools: Vec::new(),
-                tool_choice: None,
-                routing_session: None,
-            })
+            };
+            if matches!(family, crate::ProtocolFamily::WatsonxChat) {
+                ProviderRequest::WatsonxChat(inner)
+            } else {
+                ProviderRequest::OpenAiCompatible(inner)
+            }
         }
     })
 }
@@ -124,25 +104,7 @@ fn effort_uses_the_selected_familys_field_and_unsupported_values_refuse() -> Tes
     ] {
         let request = request(family, Some("high"))?;
         crate::routes::request_validation::validate(&request)?;
-        let body = match &request {
-            ProviderRequest::GoogleGemini(r) | ProviderRequest::VertexGemini(r) => {
-                crate::gemini::body(r)?
-            }
-            ProviderRequest::OpenAiResponses(r) => super::super::openai_responses_body(r)?,
-            ProviderRequest::ChatGptCodex(r) => super::super::codex_body(r)?,
-            ProviderRequest::AnthropicMessages(r) | ProviderRequest::VertexAnthropic(r) => {
-                super::super::anthropic_body(r)?
-            }
-            ProviderRequest::OpenAiCompatible(r) => {
-                super::super::compatible_body(r, crate::CompatibleProtocol::OpenAi)?
-            }
-            ProviderRequest::BedrockConverse(r) => crate::routes::bedrock::body(r)?,
-            ProviderRequest::CohereChat(r) => crate::cohere::body(r)?,
-            ProviderRequest::WatsonxChat(r) => crate::watsonx::body(
-                r,
-                &grapt_types::WatsonxProjectId::new("fixture-project").ok_or("fixture project")?,
-            )?,
-        };
+        let body = body(&request);
         match family {
             BedrockConverse => return Err("native Bedrock effort is not supported".into()),
             GoogleGemini | VertexGemini => {

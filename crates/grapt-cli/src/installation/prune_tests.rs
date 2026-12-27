@@ -8,7 +8,8 @@ const BINARY: &str = "bin/grapt";
 #[cfg(windows)]
 const BINARY: &str = "bin/grapt.exe";
 
-fn installed(root: &Dir, count: usize) -> Result<(std::path::PathBuf, Vec<String>)> {
+fn installed(count: usize) -> Result<(Dir, std::path::PathBuf, Vec<String>)> {
+    let root = Dir::new("install")?;
     let prefix = root.0.join("installation");
     std::fs::create_dir(&prefix)?;
     #[cfg(unix)]
@@ -24,7 +25,20 @@ fn installed(root: &Dir, count: usize) -> Result<(std::path::PathBuf, Vec<String
         let _exclusive = PrefixGuard::exclusive(&prefix)?;
         transition::activate_verified(&prefix, &verified)?;
     }
-    Ok((prefix, identities))
+    Ok((root, prefix, identities))
+}
+
+fn quarantine_version(prefix: &std::path::Path, identity: &str) -> Result<std::path::PathBuf> {
+    let source = prefix.join("versions").join(identity);
+    let quarantine = prefix.join("versions").join(format!(".prune-{identity}"));
+    std::fs::rename(&source, &quarantine)?;
+    Ok(quarantine)
+}
+
+fn all_exist(prefix: &std::path::Path, identities: &[String]) -> bool {
+    identities
+        .iter()
+        .all(|identity| prefix.join("versions").join(identity).exists())
 }
 
 fn activate_existing(prefix: &std::path::Path, identity: &str) -> Result {
@@ -35,43 +49,36 @@ fn activate_existing(prefix: &std::path::Path, identity: &str) -> Result {
     Ok(())
 }
 
-#[test]
-fn prune_preserves_a_low_sorting_current_package_without_history() -> Result {
-    let root = Dir::new("install")?;
-    let (prefix, identities) = installed(&root, 6)?;
+fn assert_low_sorting_preserved(reactivate_latest: bool) -> Result {
+    let (_root, prefix, identities) = installed(6)?;
     activate_existing(&prefix, &identities[0])?;
+    if reactivate_latest {
+        activate_existing(&prefix, &identities[5])?;
+    }
     std::fs::remove_file(prefix.join("history.jsonl"))?;
-    let current = prefix.join("versions").join(&identities[0]).join(BINARY);
-    let before = std::fs::read(&current)?;
+    let kept = prefix.join("versions").join(&identities[0]).join(BINARY);
+    let before = std::fs::read(&kept)?;
     let state = std::fs::read(prefix.join("state.json"))?;
     prune::run(&prefix)?;
-    assert_eq!(std::fs::read(&current)?, before);
+    assert_eq!(std::fs::read(&kept)?, before);
     assert_eq!(std::fs::read(prefix.join("state.json"))?, state);
     assert!(!prefix.join("versions").join(&identities[1]).exists());
     Ok(())
+}
+
+#[test]
+fn prune_preserves_a_low_sorting_current_package_without_history() -> Result {
+    assert_low_sorting_preserved(false)
 }
 
 #[test]
 fn prune_preserves_a_low_sorting_previous_package_without_history() -> Result {
-    let root = Dir::new("install")?;
-    let (prefix, identities) = installed(&root, 6)?;
-    activate_existing(&prefix, &identities[0])?;
-    activate_existing(&prefix, &identities[5])?;
-    std::fs::remove_file(prefix.join("history.jsonl"))?;
-    let previous = prefix.join("versions").join(&identities[0]).join(BINARY);
-    let before = std::fs::read(&previous)?;
-    let state = std::fs::read(prefix.join("state.json"))?;
-    prune::run(&prefix)?;
-    assert_eq!(std::fs::read(&previous)?, before);
-    assert_eq!(std::fs::read(prefix.join("state.json"))?, state);
-    assert!(!prefix.join("versions").join(&identities[1]).exists());
-    Ok(())
+    assert_low_sorting_preserved(true)
 }
 
 #[test]
 fn prune_keeps_current_and_three_recent_builds_then_is_idempotent() -> Result {
-    let root = Dir::new("install")?;
-    let (prefix, identities) = installed(&root, 6)?;
+    let (_root, prefix, identities) = installed(6)?;
     let untouched = prefix.join("profile-store");
     std::fs::write(&untouched, b"user history must survive")?;
     let state = std::fs::read(prefix.join("state.json"))?;
@@ -92,14 +99,8 @@ fn prune_keeps_current_and_three_recent_builds_then_is_idempotent() -> Result {
 
 #[test]
 fn a_reactivated_old_build_ranks_as_recent_and_previous_survives() -> Result {
-    let root = Dir::new("install")?;
-    let (prefix, identities) = installed(&root, 6)?;
-    {
-        let _writer = stage::writer(&prefix)?;
-        let target = verify_unsigned(&prefix.join("versions").join(&identities[0]).join("bin"))?;
-        let _exclusive = PrefixGuard::exclusive(&prefix)?;
-        transition::activate_verified(&prefix, &target)?;
-    }
+    let (_root, prefix, identities) = installed(6)?;
+    activate_existing(&prefix, &identities[0])?;
     prune::run(&prefix)?;
     for (index, identity) in identities.iter().enumerate() {
         assert_eq!(
@@ -115,13 +116,8 @@ fn a_reactivated_old_build_ranks_as_recent_and_previous_survives() -> Result {
 
 #[test]
 fn interrupted_quarantine_with_partial_payload_resumes() -> Result {
-    let root = Dir::new("install")?;
-    let (prefix, identities) = installed(&root, 6)?;
-    let source = prefix.join("versions").join(&identities[0]);
-    let quarantine = prefix
-        .join("versions")
-        .join(format!(".prune-{}", identities[0]));
-    std::fs::rename(&source, &quarantine)?;
+    let (_root, prefix, identities) = installed(6)?;
+    let quarantine = quarantine_version(&prefix, &identities[0])?;
     std::fs::remove_file(quarantine.join(BINARY))?;
     prune::run(&prefix)?;
     assert!(!quarantine.exists());
@@ -131,13 +127,10 @@ fn interrupted_quarantine_with_partial_payload_resumes() -> Result {
 
 #[test]
 fn missing_history_uses_a_named_fallback_but_corrupt_history_stops_all_deletion() -> Result {
-    let root = Dir::new("install")?;
-    let (prefix, identities) = installed(&root, 6)?;
+    let (_root, prefix, identities) = installed(6)?;
     std::fs::write(prefix.join("history.jsonl"), b"corrupt history")?;
     assert!(prune::run(&prefix).is_err());
-    assert!(identities
-        .iter()
-        .all(|identity| prefix.join("versions").join(identity).exists()));
+    assert!(all_exist(&prefix, &identities));
     std::fs::remove_file(prefix.join("history.jsonl"))?;
     assert!(prune::run(&prefix)?.contains("commit identity as the fallback"));
     Ok(())
@@ -145,8 +138,7 @@ fn missing_history_uses_a_named_fallback_but_corrupt_history_stops_all_deletion(
 
 #[test]
 fn an_aliased_inactive_file_refuses_before_other_versions_are_removed() -> Result {
-    let root = Dir::new("install")?;
-    let (prefix, identities) = installed(&root, 6)?;
+    let (root, prefix, identities) = installed(6)?;
     let outside = root.0.join("outside-user-file");
     std::fs::write(&outside, b"outside data")?;
     let aliased = prefix.join("versions").join(&identities[0]).join(BINARY);
@@ -157,32 +149,23 @@ fn an_aliased_inactive_file_refuses_before_other_versions_are_removed() -> Resul
         .ok_or("hard-link alias accepted")?;
     assert!(error.to_string().contains("hard-link alias"));
     assert_eq!(std::fs::read(&outside)?, b"outside data");
-    assert!(identities
-        .iter()
-        .all(|identity| prefix.join("versions").join(identity).exists()));
+    assert!(all_exist(&prefix, &identities));
     Ok(())
 }
 
 #[test]
 fn a_product_shared_guard_excludes_prune_without_partial_deletion() -> Result {
-    let root = Dir::new("install")?;
-    let (prefix, identities) = installed(&root, 6)?;
+    let (_root, prefix, identities) = installed(6)?;
     let _product = PrefixGuard::shared(&prefix)?;
     assert!(prune::run(&prefix).is_err());
-    assert!(identities
-        .iter()
-        .all(|identity| prefix.join("versions").join(identity).exists()));
+    assert!(all_exist(&prefix, &identities));
     Ok(())
 }
 
 #[test]
 fn prune_refuses_a_quarantine_naming_the_revert_target() -> Result {
-    let root = Dir::new("install")?;
-    let (prefix, identities) = installed(&root, 4)?;
-    let protected = &identities[2];
-    let source = prefix.join("versions").join(protected);
-    let quarantine = prefix.join("versions").join(format!(".prune-{protected}"));
-    std::fs::rename(source, &quarantine)?;
+    let (_root, prefix, identities) = installed(4)?;
+    let quarantine = quarantine_version(&prefix, &identities[2])?;
     assert!(prune::run(&prefix).is_err());
     assert!(quarantine.join(BINARY).exists());
     Ok(())
@@ -203,8 +186,7 @@ async fn prune_source_and_duplicate_options_refuse_before_directory_effects() ->
 
 #[test]
 fn a_manifest_removed_quarantine_accepts_only_the_empty_bin_skeleton() -> Result {
-    let root = Dir::new("install")?;
-    let (prefix, _) = installed(&root, 4)?;
+    let (_root, prefix, _) = installed(4)?;
     let identity = format!("{:040x}", 100);
     let quarantine = prefix.join("versions").join(format!(".prune-{identity}"));
     std::fs::create_dir_all(quarantine.join("bin"))?;
@@ -222,13 +204,8 @@ fn a_manifest_removed_quarantine_accepts_only_the_empty_bin_skeleton() -> Result
 
 #[test]
 fn corrupt_remaining_quarantine_bytes_refuse_before_new_retirements() -> Result {
-    let root = Dir::new("install")?;
-    let (prefix, identities) = installed(&root, 6)?;
-    let source = prefix.join("versions").join(&identities[0]);
-    let quarantine = prefix
-        .join("versions")
-        .join(format!(".prune-{}", identities[0]));
-    std::fs::rename(source, &quarantine)?;
+    let (_root, prefix, identities) = installed(6)?;
+    let quarantine = quarantine_version(&prefix, &identities[0])?;
     std::fs::write(quarantine.join(BINARY), b"corrupted payload")?;
     assert!(prune::run(&prefix).is_err());
     assert!(quarantine.join("bin/release-manifest.json").exists());
@@ -239,8 +216,7 @@ fn corrupt_remaining_quarantine_bytes_refuse_before_new_retirements() -> Result 
 #[cfg(windows)]
 #[test]
 fn a_junction_in_an_inactive_build_refuses_without_touching_its_target() -> Result {
-    let root = Dir::new("install")?;
-    let (prefix, identities) = installed(&root, 6)?;
+    let (root, prefix, identities) = installed(6)?;
     let original = prefix.join("versions").join(&identities[0]).join("bin");
     let outside = root.0.join("outside-package");
     std::fs::rename(&original, &outside)?;
@@ -269,9 +245,7 @@ fn a_junction_in_an_inactive_build_refuses_without_touching_its_target() -> Resu
     );
     assert_eq!(std::fs::read(prefix.join("state.json"))?, state);
     assert_eq!(std::fs::read(prefix.join("history.jsonl"))?, history);
-    assert!(identities
-        .iter()
-        .all(|identity| prefix.join("versions").join(identity).exists()));
+    assert!(all_exist(&prefix, &identities));
     // Remove only the fixture's junction, then restore its original location.
     std::fs::remove_dir(&original)?;
     std::fs::rename(&outside, &original)?;
@@ -284,8 +258,7 @@ fn a_junction_in_an_inactive_build_refuses_without_touching_its_target() -> Resu
 #[test]
 fn a_user_held_inactive_reader_refuses_then_release_allows_prune() -> Result {
     use std::os::windows::fs::OpenOptionsExt;
-    let root = Dir::new("install")?;
-    let (prefix, identities) = installed(&root, 6)?;
+    let (_root, prefix, identities) = installed(6)?;
     let path = prefix.join("versions").join(&identities[0]).join(BINARY);
     let reader = std::fs::OpenOptions::new()
         .read(true)

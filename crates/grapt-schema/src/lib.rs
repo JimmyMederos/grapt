@@ -50,11 +50,11 @@ mod json_schema {
 
     impl JsonSchema {
         pub fn compile(bytes: &[u8], maximum_bytes: usize) -> Result<Self, SchemaError> {
-            let (schema, _) = decode(bytes, maximum_bytes).map_err(SchemaError)?;
+            let (schema, _) = decode_bounded(bytes, maximum_bytes).map_err(SchemaError)?;
             let draft = Draft::of(&schema).map_err(SchemaError)?;
             let mut expansion = Expansion {
                 root: &schema,
-                draft,
+                draft: Some(draft),
                 nodes: 0,
                 patterns: 0,
                 refs: Vec::new(),
@@ -81,22 +81,55 @@ mod json_schema {
             if self.schema_bytes.saturating_mul(bytes.len()) > 16 * 1024 * 1024 {
                 return Err(SchemaError("schema/input byte-work bound exceeded"));
             }
-            let (input, input_nodes) = decode(bytes, maximum_bytes).map_err(SchemaError)?;
-            // Covers pairwise comparisons (uniqueItems) as well as schema branches.
-            if self
-                .expanded_nodes
-                .saturating_mul(input_nodes)
-                .saturating_mul(input_nodes)
-                > WORK
-            {
-                return Err(SchemaError("schema validation work bound exceeded"));
-            }
+            let (input, input_nodes) = decode_bounded(bytes, maximum_bytes).map_err(SchemaError)?;
+            check_validation_work(self.expanded_nodes, input_nodes).map_err(SchemaError)?;
             if self.validator.is_valid(&input) {
                 Ok(input)
             } else {
                 Err(SchemaError("JSON does not match the schema"))
             }
         }
+    }
+
+    /// Expanded-node and regex-pattern counts observed by a static schema walk.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct SchemaMetrics {
+        pub expanded_nodes: usize,
+        pub patterns: usize,
+    }
+
+    /// Enforce the pairwise validation work bound between expanded schema nodes
+    /// and decoded input nodes.
+    pub fn check_validation_work(
+        expanded_nodes: usize,
+        input_nodes: usize,
+    ) -> Result<(), &'static str> {
+        // Covers pairwise comparisons (uniqueItems) as well as schema branches.
+        if expanded_nodes
+            .saturating_mul(input_nodes)
+            .saturating_mul(input_nodes)
+            > WORK
+        {
+            return Err("schema validation work bound exceeded");
+        }
+        Ok(())
+    }
+
+    /// Walk a parsed JSON Schema under the shared node, depth, `$ref`, keyword,
+    /// and regex-pattern bounds without restricting keywords to a root dialect.
+    pub fn inspect_schema_permissive(schema: &Value) -> Result<SchemaMetrics, &'static str> {
+        let mut expansion = Expansion {
+            root: schema,
+            draft: None,
+            nodes: 0,
+            patterns: 0,
+            refs: Vec::new(),
+        };
+        expansion.schema(schema, 0)?;
+        Ok(SchemaMetrics {
+            expanded_nodes: expansion.nodes,
+            patterns: expansion.patterns,
+        })
     }
 
     /// Compile a schema whose caller already enforces its own structure and work
@@ -115,7 +148,12 @@ mod json_schema {
         )
     }
 
-    fn decode(bytes: &[u8], maximum_bytes: usize) -> Result<(Value, usize), &'static str> {
+    /// Decode a JSON document and count its AST nodes under the shared byte,
+    /// nesting-depth, and node-count bounds.
+    pub fn decode_bounded(
+        bytes: &[u8],
+        maximum_bytes: usize,
+    ) -> Result<(Value, usize), &'static str> {
         if bytes.len() > maximum_bytes {
             return Err("schema/input byte bound exceeded");
         }
@@ -157,17 +195,24 @@ mod json_schema {
     }
 
     impl Draft {
+        fn parse_uri(uri: &str) -> Option<Self> {
+            match uri {
+                "http://json-schema.org/draft-04/schema#" => Some(Self::Four),
+                "http://json-schema.org/draft-06/schema#" => Some(Self::Six),
+                "http://json-schema.org/draft-07/schema#" => Some(Self::Seven),
+                "https://json-schema.org/draft/2019-09/schema" => Some(Self::Nineteen),
+                "https://json-schema.org/draft/2020-12/schema" => Some(Self::Twenty),
+                _ => None,
+            }
+        }
+
         fn of(schema: &Value) -> Result<Self, &'static str> {
             match schema.get("$schema") {
                 None => Ok(Self::Twenty),
-                Some(uri) => match uri.as_str() {
-                    Some("http://json-schema.org/draft-04/schema#") => Ok(Self::Four),
-                    Some("http://json-schema.org/draft-06/schema#") => Ok(Self::Six),
-                    Some("http://json-schema.org/draft-07/schema#") => Ok(Self::Seven),
-                    Some("https://json-schema.org/draft/2019-09/schema") => Ok(Self::Nineteen),
-                    Some("https://json-schema.org/draft/2020-12/schema") => Ok(Self::Twenty),
-                    _ => Err("schema dialect unsupported"),
-                },
+                Some(uri) => uri
+                    .as_str()
+                    .and_then(Self::parse_uri)
+                    .ok_or("schema dialect unsupported"),
             }
         }
 
@@ -205,7 +250,7 @@ mod json_schema {
 
     struct Expansion<'a> {
         root: &'a Value,
-        draft: Draft,
+        draft: Option<Draft>,
         nodes: usize,
         patterns: usize,
         refs: Vec<&'a str>,
@@ -224,18 +269,29 @@ mod json_schema {
                 .as_object()
                 .ok_or("schema must be object or boolean")?;
             for (key, child) in object {
-                if !self.draft.permits(key, child) {
-                    return Err("schema keyword is incompatible with its dialect");
-                }
-                if self.draft < Draft::Nineteen
-                    && object.contains_key("$ref")
-                    && !matches!(key.as_str(), "$schema" | "$ref" | "definitions")
-                {
-                    return Err("this schema dialect ignores assertion siblings of $ref");
+                if let Some(draft) = self.draft {
+                    if !draft.permits(key, child) {
+                        return Err("schema keyword is incompatible with its dialect");
+                    }
+                    if draft < Draft::Nineteen
+                        && object.contains_key("$ref")
+                        && !matches!(key.as_str(), "$schema" | "$ref" | "definitions")
+                    {
+                        return Err("this schema dialect ignores assertion siblings of $ref");
+                    }
                 }
                 match key.as_str() {
-                    "$schema" if depth == 0 => {}
-                    "$schema" => return Err("schema dialect may be declared only at the root"),
+                    "$schema" if self.draft.is_some() => {
+                        if depth != 0 {
+                            return Err("schema dialect may be declared only at the root");
+                        }
+                    }
+                    "$schema" => {
+                        let dialect = child.as_str().ok_or("schema dialect invalid")?;
+                        if Draft::parse_uri(dialect).is_none() {
+                            return Err("schema dialect unsupported");
+                        }
+                    }
                     "$ref" => {
                         let reference = child.as_str().ok_or("schema reference invalid")?;
                         let pointer = reference
@@ -358,7 +414,10 @@ mod json_schema {
 }
 mod presence;
 
-pub use json_schema::{compile_offline, JsonSchema, SchemaError};
+pub use json_schema::{
+    check_validation_work, compile_offline, decode_bounded, inspect_schema_permissive, JsonSchema,
+    SchemaError, SchemaMetrics,
+};
 
 pub use decode::{
     decode_json, DecodeError, DecodeErrorKind, DecodeLimits, LimitError, NamedSegmentPolicy,

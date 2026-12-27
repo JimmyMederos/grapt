@@ -82,7 +82,9 @@ use failure_detail::{captured_failure, failed_with_detail};
 pub(crate) use history::HistoryArguments;
 use mcp_call::run_mcp;
 use paths::{
-    filesystem_capability, path_text, protected_paths, resolve_existing_typed as resolve_existing,
+    bare_invoke_capability, filesystem_capability, invoke_capability, invoke_program_capability,
+    path_text, protected_paths, resolve_existing_typed as resolve_existing,
+    sandbox_process_capability,
 };
 pub(crate) use redaction::redact_report;
 pub(crate) use runner::{

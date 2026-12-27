@@ -12,19 +12,7 @@ fn anthropic_maps_each_tool_choice_to_its_own_wire_value() {
         (ToolChoice::Required, "any"),
     ];
     for (choice, expected) in cases {
-        let request = ProviderRequest::AnthropicMessages(AnthropicMessagesRequest {
-            web_search: None,
-            uncached_system_suffix: None,
-            effort: crate::EffortPolicy::default(),
-            model: model("anthropic", "claude-opus-5"),
-            messages: vec![user("Hi").into()],
-            max_tokens: bound(16),
-            instruction_mode: crate::AnthropicInstructionMode::CurrentPrefix,
-            thinking: None,
-            prompt_cache: crate::AnthropicPromptCache::Off,
-            tools: vec![tool()],
-            tool_choice: Some(choice.clone()),
-        });
+        let request = anthropic_hi(vec![tool()], Some(choice.clone()));
         assert_eq!(
             body(&request)
                 .get("tool_choice")
@@ -35,21 +23,12 @@ fn anthropic_maps_each_tool_choice_to_its_own_wire_value() {
         );
     }
     // And the named form carries the name, not just a type.
-    let named = ProviderRequest::AnthropicMessages(AnthropicMessagesRequest {
-        web_search: None,
-        uncached_system_suffix: None,
-        effort: crate::EffortPolicy::default(),
-        model: model("anthropic", "claude-opus-5"),
-        messages: vec![user("Hi").into()],
-        max_tokens: bound(16),
-        instruction_mode: crate::AnthropicInstructionMode::CurrentPrefix,
-        thinking: None,
-        prompt_cache: crate::AnthropicPromptCache::Off,
-        tools: vec![tool()],
-        tool_choice: Some(ToolChoice::Named {
+    let named = anthropic_hi(
+        vec![tool()],
+        Some(ToolChoice::Named {
             tool: "read_file".to_owned(),
         }),
-    });
+    );
     let emitted = body(&named);
     let choice = match emitted.get("tool_choice") {
         Some(choice) => choice,
@@ -76,19 +55,7 @@ fn anthropic_omits_tool_choice_entirely_when_no_tools_are_offered() {
             tool: "x".to_owned(),
         },
     ] {
-        let request = ProviderRequest::AnthropicMessages(AnthropicMessagesRequest {
-            web_search: None,
-            uncached_system_suffix: None,
-            effort: crate::EffortPolicy::default(),
-            model: model("anthropic", "claude-opus-5"),
-            messages: vec![user("Hi").into()],
-            max_tokens: bound(16),
-            instruction_mode: crate::AnthropicInstructionMode::CurrentPrefix,
-            thinking: None,
-            prompt_cache: crate::AnthropicPromptCache::Off,
-            tools: Vec::new(),
-            tool_choice: Some(choice.clone()),
-        });
+        let request = anthropic_hi(Vec::new(), Some(choice.clone()));
         let emitted = keys(&request);
         assert!(
             !emitted.contains(&"tool_choice".to_owned()),
