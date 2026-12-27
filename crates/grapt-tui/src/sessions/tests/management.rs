@@ -1,28 +1,10 @@
 use super::*;
-
-struct Profile(std::path::PathBuf);
-impl Profile {
-    fn new() -> Result<Self, Box<dyn std::error::Error>> {
-        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let root = std::env::temp_dir().join(format!(
-            "grapt-session-pins-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-        ));
-        std::fs::create_dir(&root)?;
-        Ok(Self(root))
-    }
-}
-impl Drop for Profile {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
+use crate::tmp_guard::Dir;
 
 #[test]
 fn saved_pins_quick_slots_and_delayed_server_search_preserve_the_composer(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let profile = Profile::new()?;
+    let profile = Dir::new("session-pins")?;
     let rows = agents()?;
     let pins = assert_pin_persistence(&profile, &rows)?;
     let (backend, commands, _) = backend();
@@ -90,7 +72,7 @@ fn saved_pins_quick_slots_and_delayed_server_search_preserve_the_composer(
 }
 
 fn assert_pin_persistence(
-    profile: &Profile,
+    profile: &Dir,
     rows: &[Agent],
 ) -> Result<Pins, Box<dyn std::error::Error>> {
     let mut pins = Pins::load(&profile.0)?;
@@ -168,7 +150,7 @@ fn assert_delayed_session_search(
 #[test]
 fn kss_picker_management_requires_confirmation_and_keeps_the_draft_on_refusal(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let profile = Profile::new()?;
+    let profile = Dir::new("session-pins")?;
     let (backend, commands, _) = backend();
     let mut ui = Ui::new(false);
     ui.session.edit().session_pins = Pins::load(&profile.0)?;

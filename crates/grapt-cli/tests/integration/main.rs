@@ -1,6 +1,9 @@
 //! Share one link for this crate's integration tests.
 //! Source files stay in place so their relative fixtures and paths survive.
 
+#[path = "../../../../test-support/tmp_guard.rs"]
+mod tmp_guard;
+
 #[path = "../bypass_preset.rs"]
 mod bypass_preset;
 #[path = "../contracts.rs"]

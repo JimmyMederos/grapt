@@ -1,5 +1,5 @@
 //! Retained package inventories are literal inputs, independent of new names.
-use super::{digest, prefix, Result, Scratch};
+use super::{digest, prefix, Dir, Result};
 use crate::installation::{commands, package, prune, prune_manifest, stage, transition};
 use serde_json::{json, Value};
 use std::os::unix::fs::PermissionsExt;
@@ -44,7 +44,7 @@ pub(super) fn fixture(root: &Path, identity: &str, legacy: bool) -> Result<PathB
 #[test]
 fn complete_legacy_and_current_inventories_verify_and_inspect() -> Result {
     for legacy in [true, false] {
-        let root = Scratch::new()?;
+        let root = Dir::new("install")?;
         let source = fixture(&root.0, TEMPLATE_ID, legacy)?;
         let verified = package::Package::verify(&source)?;
         let prefix = prefix(&root.0)?;
@@ -72,7 +72,7 @@ fn complete_legacy_and_current_inventories_verify_and_inspect() -> Result {
 #[test]
 fn mixed_inventory_refuses_without_staging_or_activation() -> Result {
     for section in ["binaries", "signing", "entry_points"] {
-        let root = Scratch::new()?;
+        let root = Dir::new("install")?;
         let source = fixture(&root.0, TEMPLATE_ID, true)?;
         let path = source.join("release-manifest.json");
         let mut manifest: Value = serde_json::from_slice(&std::fs::read(&path)?)?;
@@ -110,7 +110,7 @@ fn mixed_inventory_refuses_without_staging_or_activation() -> Result {
 
 #[tokio::test]
 async fn reverting_to_legacy_uses_its_server_and_keeps_the_public_launcher_working() -> Result {
-    let root = Scratch::new()?;
+    let root = Dir::new("install")?;
     let prefix = prefix(&root.0)?;
     let newer = "2222222222222222222222222222222222222222";
     for (identity, legacy) in [(TEMPLATE_ID, true), (newer, false)] {
@@ -150,7 +150,7 @@ async fn reverting_to_legacy_uses_its_server_and_keeps_the_public_launcher_worki
 
 #[test]
 fn prune_retires_old_versions_from_both_inventories_and_preserves_current() -> Result {
-    let root = Scratch::new()?;
+    let root = Dir::new("install")?;
     let prefix = prefix(&root.0)?;
     for index in 1..=6 {
         let identity = format!("{index:040x}");
@@ -175,7 +175,7 @@ fn prune_retires_old_versions_from_both_inventories_and_preserves_current() -> R
 #[tokio::test]
 async fn current_package_aliases_preserve_arguments_stdio_and_exit_status() -> Result {
     use std::io::Write;
-    let root = Scratch::new()?;
+    let root = Dir::new("install")?;
     let source = fixture(&root.0, TEMPLATE_ID, false)?;
     let path = source.join("release-manifest.json");
     let mut manifest: Value = serde_json::from_slice(&std::fs::read(&path)?)?;
@@ -220,7 +220,7 @@ fn unrecognized_aliases_and_wrong_targets_refuse() -> Result {
         json!({"secode":"grapt", "secode-server":"grapt-server", "extra":"grapt"}),
         json!({"secode":"grapt-migrate", "secode-server":"grapt-server"}),
     ] {
-        let root = Scratch::new()?;
+        let root = Dir::new("install")?;
         let source = fixture(&root.0, TEMPLATE_ID, false)?;
         let path = source.join("release-manifest.json");
         let mut manifest: Value = serde_json::from_slice(&std::fs::read(&path)?)?;

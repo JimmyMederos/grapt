@@ -12,6 +12,7 @@
 //! never touches a row — asserting only "the row did not change" would score an
 //! `Authorization::Ignore` (a silent skip) as a pass.
 
+use crate::tmp_guard::Dir;
 use grapt_store::{
     AggregateId, AppendInput, DecodedEvent, EventStore, ProjectionId, Projector, WriteError,
 };
@@ -486,9 +487,7 @@ fn the_governed_transaction_takes_the_write_lock_at_begin() -> TestResult {
     // zero, a second writer is refused the moment the first has BEGUN. A
     // DEFERRED transaction takes no write lock at BEGIN and the second BEGIN
     // would succeed.
-    let dir = std::env::temp_dir().join(format!("grapt-store-immediate-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir)?;
+    let dir = Dir::new("store-immediate")?;
     let db = dir.join("immediate.db");
 
     let mut first = EventStore::open(&db, "test")?;
@@ -507,7 +506,6 @@ fn the_governed_transaction_takes_the_write_lock_at_begin() -> TestResult {
     drop(held);
     drop(first);
     drop(second);
-    let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
 

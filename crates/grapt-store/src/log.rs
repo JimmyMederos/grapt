@@ -106,17 +106,9 @@ impl EventLog {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
+    use crate::tmp_guard::Dir;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
-
-    struct Scratch(PathBuf);
-
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            let _cleanup = std::fs::remove_dir_all(&self.0);
-        }
-    }
 
     /// A file link, or `None` when this Windows account may not make one:
     /// Windows grants symlink creation only with a privilege or Developer Mode.
@@ -140,9 +132,7 @@ mod tests {
     /// held in the real file's WAL, and a link that leads nowhere refuses.
     #[test]
     fn reads_through_a_link_see_the_real_wal_and_a_dangling_link_refuses() -> TestResult {
-        let root =
-            Scratch(std::env::temp_dir().join(format!("grapt-log-link-{}", std::process::id())));
-        let _stale = std::fs::remove_dir_all(&root.0);
+        let root = Dir::new("log-link")?;
         std::fs::create_dir_all(root.0.join("real"))?;
         let real = root.0.join("real").join("store.db");
         let writer = Connection::open(&real)?;

@@ -97,19 +97,13 @@ impl Drop for DiagnosticOutput {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_clock::FixedClock;
     use tokio::io::AsyncReadExt;
-    #[derive(Debug)]
-    struct Clock;
-    impl grapt_types::ClockAuthority for Clock {
-        fn now(&self) -> grapt_types::Timestamp {
-            grapt_types::Timestamp::from_millis(0)
-        }
-    }
     #[tokio::test]
     async fn diagnostic_bound_preserves_utf8_and_includes_the_newline(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let (writer, mut reader) = tokio::io::duplex(MAXIMUM + 16);
-        let output = DiagnosticOutput::start(writer, AcpTiming::bounded(Arc::new(Clock)));
+        let output = DiagnosticOutput::start(writer, AcpTiming::bounded(Arc::new(FixedClock(0))));
         output.send("a".repeat(MAXIMUM - 2) + "é");
         let mut bytes = vec![0; MAXIMUM - 1];
         tokio::time::timeout(Duration::from_millis(250), reader.read_exact(&mut bytes)).await??;

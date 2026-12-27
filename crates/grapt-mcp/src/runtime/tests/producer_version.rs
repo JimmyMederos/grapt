@@ -1,23 +1,16 @@
 //! Real child replacement with a controlled peer; the real producer journey is separate.
 use super::super::*;
 use super::fixtures::{bounds, live_launch, session_bounds_for_tests};
-use grapt_types::{ClockAuthority, Timestamp};
+use crate::test_clock::FixedClock;
+use crate::tmp_guard::Dir;
 use serde_json::json;
 use std::future::Future;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
-#[derive(Debug)]
-struct Clock;
-impl ClockAuthority for Clock {
-    fn now(&self) -> Timestamp {
-        Timestamp::from_millis(1000)
-    }
-}
-
 struct Fixture {
-    root: PathBuf,
+    root: Dir,
     registry: McpRegistry,
 }
 impl Fixture {
@@ -28,13 +21,7 @@ impl Fixture {
         always_refuse: bool,
         support: Option<&str>,
     ) -> Result<Self, Box<dyn std::error::Error>> {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let root = std::env::temp_dir().join(format!(
-            "grapt-producer-version-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::SeqCst)
-        ));
-        std::fs::create_dir(&root)?;
+        let root = Dir::new("producer-version")?;
         std::fs::write(root.join("generation"), "old")?;
         if let Some(support) = support {
             std::fs::write(root.join("key-support"), support)?;
@@ -62,7 +49,7 @@ impl Fixture {
             bounds(),
             session_bounds_for_tests(),
             "0.1.0",
-            Arc::new(Clock),
+            Arc::new(FixedClock(1000)),
         );
         let declared = BTreeMap::from([("stateengine".into(), declaration)]);
         registry
@@ -162,11 +149,6 @@ impl Fixture {
         Ok(std::fs::read_to_string(self.root.join(file))?
             .lines()
             .count())
-    }
-}
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.root);
     }
 }
 

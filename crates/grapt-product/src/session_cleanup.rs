@@ -110,20 +110,13 @@ impl CleanupCommand {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_clock::FixedClock;
     use grapt_session::{create_session, execution, SessionListProjector, SessionSeed};
     use grapt_store::{AggregateId, AppendInput, EventStore, OwnedOpenAuthority};
     use grapt_types::{DeterministicAuthorities, EventVersion, ExecutionId, IdToken, ProjectId};
     use std::cell::Cell;
 
     type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
-
-    #[derive(Debug)]
-    struct Clock(i64);
-    impl ClockAuthority for Clock {
-        fn now(&self) -> Timestamp {
-            Timestamp::from_millis(self.0)
-        }
-    }
 
     #[derive(Debug, Default)]
     struct Ids(Cell<u32>);
@@ -153,7 +146,7 @@ mod tests {
         .with_requested_id(id.parse()?)?;
         Ok(create_session(
             store,
-            &DeterministicAuthorities::new(&Clock(time), ids),
+            &DeterministicAuthorities::new(&FixedClock(time), ids),
             &seed,
             &mut [&mut SessionListProjector],
         )?
@@ -169,7 +162,7 @@ mod tests {
             &database,
             "cleanup-lock-test",
             OwnedOpenAuthority::Initialize,
-            &Clock(1),
+            &FixedClock(1),
             &ids,
         )?;
         init_tables(owned.store_mut())?;
@@ -190,11 +183,11 @@ mod tests {
             LockAttemptPolicy::new(1).ok_or("policy")?,
         )?;
         assert!(matches!(
-            cmd.run("cleanup-lock-test", &Clock(200), &ids),
+            cmd.run("cleanup-lock-test", &FixedClock(200), &ids),
             Err(CleanupError::RefusedSource(_))
         ));
         drop(guard);
-        let applied = cmd.run("cleanup-lock-test", &Clock(200), &ids)?;
+        let applied = cmd.run("cleanup-lock-test", &FixedClock(200), &ids)?;
         assert!(applied.applied);
         assert!(applied
             .sessions
@@ -210,7 +203,7 @@ mod tests {
         let ids = Ids::default();
         let pending = seed(&mut store, &ids, "ses_perm_pending", 10)?;
         let settled = seed(&mut store, &ids, "ses_perm_settled", 10)?;
-        let auth = DeterministicAuthorities::new(&Clock(20), &ids);
+        let auth = DeterministicAuthorities::new(&FixedClock(20), &ids);
         let v1 = EventVersion::new(1).ok_or("version")?;
         for (session, exec_name, reply) in [(&pending, "exe_p", false), (&settled, "exe_s", true)] {
             let exec = ExecutionId::new(exec_name).ok_or("execution")?;
@@ -293,7 +286,7 @@ mod tests {
     ) -> Result<SessionId> {
         let v1 = EventVersion::new(1).ok_or("version")?;
         let session = seed(store, ids, sid, 10)?;
-        let auth = DeterministicAuthorities::new(&Clock(20), ids);
+        let auth = DeterministicAuthorities::new(&FixedClock(20), ids);
         let exec = ExecutionId::new(eid).ok_or("execution")?;
         execution::begin(store, &auth, &session, &exec)?;
         let aggregate = AggregateId::Session(session.clone());

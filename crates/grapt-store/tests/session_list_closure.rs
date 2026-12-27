@@ -7,24 +7,17 @@
 //! import that silently dropped a valid row, and a normal `EventStore::open`
 //! that manufactured an empty projection beside populated legacy state.
 
+use crate::tmp_guard::Dir;
 use grapt_store::session_list::SqliteVmBudget;
 use grapt_store::{EventStore, MigrationOutcome};
 use rusqlite::Connection;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-fn scratch(
-    name: &str,
-) -> Result<(std::path::PathBuf, std::path::PathBuf), Box<dyn std::error::Error>> {
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let sequence = NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    let root = std::env::temp_dir().join(format!(
-        "grapt-session-list-closure-{name}-{}-{sequence}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&root);
-    std::fs::create_dir_all(&root)?;
-    Ok((root.clone(), root.join("source.db")))
+fn scratch(name: &str) -> Result<(Dir, std::path::PathBuf), Box<dyn std::error::Error>> {
+    let root = Dir::new(&format!("session-list-closure-{name}"))?;
+    let source = root.join("source.db");
+    Ok((root, source))
 }
 
 /// Creates the fact-log tables every production open expects, plus a legacy
@@ -160,7 +153,6 @@ fn a_bounded_import_preserves_every_row_when_source_collation_is_nocase() -> Tes
             row.get(0)
         })?;
     assert_eq!(after_restart, source_rows, "restart lost projected rows");
-    let _ = std::fs::remove_dir_all(&root);
     Ok(())
 }
 
@@ -243,7 +235,6 @@ fn a_bounded_import_preserves_every_row_across_the_batch_bound_under_binary() ->
             row.get(0)
         })?;
     assert_eq!(projected, 513, "binary source lost a row across the bound");
-    let _ = std::fs::remove_dir_all(&root);
     Ok(())
 }
 
@@ -252,7 +243,7 @@ fn a_bounded_import_preserves_every_row_across_the_batch_bound_under_binary() ->
 /// An absent projection is not an empty page.
 #[test]
 fn a_production_open_refuses_to_manufacture_an_empty_projection_beside_legacy_rows() -> TestResult {
-    let (root, db) = scratch("bypass")?;
+    let (_root, db) = scratch("bypass")?;
     let store = EventStore::open(&db, "closure")?;
     drop(store);
 
@@ -306,7 +297,6 @@ fn a_production_open_refuses_to_manufacture_an_empty_projection_beside_legacy_ro
         manufactured, 0,
         "the refusal must not leave an empty-rust-store provenance row behind"
     );
-    let _ = std::fs::remove_dir_all(&root);
     Ok(())
 }
 
@@ -315,7 +305,7 @@ fn a_production_open_refuses_to_manufacture_an_empty_projection_beside_legacy_ro
 /// guard cannot be satisfied by refusing every absent projection.
 #[test]
 fn a_fresh_database_without_legacy_state_still_opens_and_records_empty_provenance() -> TestResult {
-    let (root, db) = scratch("fresh")?;
+    let (_root, db) = scratch("fresh")?;
     let store = EventStore::open(&db, "closure")?;
     drop(store);
     let conn = Connection::open(&db)?;
@@ -332,7 +322,6 @@ fn a_fresh_database_without_legacy_state_still_opens_and_records_empty_provenanc
     // And it reopens green.
     let reopened = EventStore::open(&db, "closure")?;
     drop(reopened);
-    let _ = std::fs::remove_dir_all(&root);
     Ok(())
 }
 
@@ -357,7 +346,7 @@ fn a_fresh_database_without_legacy_state_still_opens_and_records_empty_provenanc
 #[test]
 fn the_fact_log_column_check_refuses_before_the_session_list_guard_on_a_paired_source() -> TestResult
 {
-    let (root, db) = scratch("paired")?;
+    let (_root, db) = scratch("paired")?;
     // `legacy_source` builds the pre-fencing fact log: `event_sequence` has no
     // `aggregate_family` column, which is exactly what the column check names.
     legacy_source(&db, "COLLATE BINARY")?;
@@ -390,7 +379,6 @@ fn the_fact_log_column_check_refuses_before_the_session_list_guard_on_a_paired_s
         !refusal.contains("session-list projection is absent"),
         "the session-list guard must not answer before the fact log proves its own shape: {refusal}"
     );
-    let _ = std::fs::remove_dir_all(&root);
     Ok(())
 }
 
@@ -400,7 +388,7 @@ fn the_fact_log_column_check_refuses_before_the_session_list_guard_on_a_paired_s
 /// then repair. It opens, even holding rows.
 #[test]
 fn a_session_named_table_without_the_legacy_shape_is_not_a_legacy_source() -> TestResult {
-    let (root, db) = scratch("stub")?;
+    let (_root, db) = scratch("stub")?;
     let conn = Connection::open(&db)?;
     conn.execute_batch(
         "CREATE TABLE session (id TEXT PRIMARY KEY);
@@ -409,7 +397,6 @@ fn a_session_named_table_without_the_legacy_shape_is_not_a_legacy_source() -> Te
     drop(conn);
     let store = EventStore::open(&db, "closure")?;
     drop(store);
-    let _ = std::fs::remove_dir_all(&root);
     Ok(())
 }
 
@@ -419,7 +406,7 @@ fn a_session_named_table_without_the_legacy_shape_is_not_a_legacy_source() -> Te
 /// `empty-rust-store` projection would conceal shipped sessions.
 #[test]
 fn an_empty_legacy_shaped_source_has_nothing_to_hide_and_opens() -> TestResult {
-    let (root, db) = scratch("emptylegacy")?;
+    let (_root, db) = scratch("emptylegacy")?;
     // Only the legacy `session` table: adding the oracle-era event tables
     // would make the fact-log column check refuse first and this witness would
     // never reach the session-list guard it exists to pin.
@@ -444,7 +431,6 @@ fn an_empty_legacy_shaped_source_has_nothing_to_hide_and_opens() -> TestResult {
             row.get(0)
         })?;
     assert_eq!(projected, 0, "an empty source projects nothing");
-    let _ = std::fs::remove_dir_all(&root);
     Ok(())
 }
 
@@ -475,7 +461,6 @@ fn a_migrated_database_reopens_green_even_though_legacy_rows_remain() -> TestRes
             row.get(0)
         })?;
     assert_eq!(projected, 1, "the migrated projection must survive reopen");
-    let _ = std::fs::remove_dir_all(&root);
     Ok(())
 }
 

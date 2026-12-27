@@ -1,28 +1,9 @@
 use super::*;
+use crate::test_clock::FixedClock;
+use crate::tmp_guard::Dir;
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::sync_channel;
 use std::time::Duration;
-
-static NEXT: AtomicUsize = AtomicUsize::new(0);
-
-struct Scratch(PathBuf);
-impl Scratch {
-    fn new() -> io::Result<Self> {
-        let path = std::env::temp_dir().join(format!(
-            "grapt-artifact-init-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir(&path)?;
-        Ok(Self(path))
-    }
-}
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
 
 fn barrier(root: &Path) -> Vec<PathBuf> {
     let mut paths: Vec<PathBuf> = ["objects", "meta", "tmp"]
@@ -41,7 +22,7 @@ fn barrier(root: &Path) -> Vec<PathBuf> {
 
 #[test]
 fn ready_is_published_only_after_complete_namespace_barrier() -> io::Result<()> {
-    let scratch = Scratch::new()?;
+    let scratch = Dir::new("artifact-init")?;
     let root = scratch.0.join("new/nested/store");
     let expected = barrier(&root);
     let calls = RefCell::new(Vec::new());
@@ -75,7 +56,7 @@ fn ready_is_published_only_after_complete_namespace_barrier() -> io::Result<()> 
 
 #[test]
 fn a_ready_open_performs_no_file_or_directory_sync() -> io::Result<()> {
-    let scratch = Scratch::new()?;
+    let scratch = Dir::new("artifact-init")?;
     open(&scratch.0)?;
     initialize(
         &scratch.0,
@@ -87,7 +68,7 @@ fn a_ready_open_performs_no_file_or_directory_sync() -> io::Result<()> {
 
 #[test]
 fn legacy_and_older_version_roots_complete_the_barrier_once() -> io::Result<()> {
-    let scratch = Scratch::new()?;
+    let scratch = Dir::new("artifact-init")?;
     for area in ["objects", "meta", "tmp"] {
         std::fs::create_dir(scratch.0.join(area))?;
     }
@@ -115,10 +96,10 @@ fn legacy_and_older_version_roots_complete_the_barrier_once() -> io::Result<()> 
 
 #[test]
 fn every_directory_sync_failure_leaves_no_ready_marker_and_retry_repairs() -> io::Result<()> {
-    let layout = Scratch::new()?;
+    let layout = Dir::new("artifact-init")?;
     let count = barrier(&layout.0).len() + 1;
     for fail_at in 0..count {
-        let scratch = Scratch::new()?;
+        let scratch = Dir::new("artifact-init")?;
         let mut calls = 0;
         let result = initialize(
             &scratch.0,
@@ -156,7 +137,7 @@ fn every_directory_sync_failure_leaves_no_ready_marker_and_retry_repairs() -> io
 
 #[test]
 fn marker_file_sync_failure_never_publishes_readiness() -> io::Result<()> {
-    let scratch = Scratch::new()?;
+    let scratch = Dir::new("artifact-init")?;
     let result = initialize(
         &scratch.0,
         |_| Ok(()),
@@ -172,7 +153,7 @@ fn marker_file_sync_failure_never_publishes_readiness() -> io::Result<()> {
 
 #[test]
 fn another_initializer_can_finish_while_the_creator_is_paused_before_sync() -> io::Result<()> {
-    let scratch = Scratch::new()?;
+    let scratch = Dir::new("artifact-init")?;
     let root = scratch.0.join("new/nested/store");
     let first_root = root.clone();
     let (created, reached) = sync_channel(1);
@@ -212,14 +193,8 @@ fn another_initializer_can_finish_while_the_creator_is_paused_before_sync() -> i
         use crate::artifact::{
             ArtifactKind, ArtifactStore, CaptureBound, FilesystemArtifactStore, Sensitivity,
         };
-        #[derive(Debug)]
-        struct Clock;
-        impl grapt_types::ClockAuthority for Clock {
-            fn now(&self) -> grapt_types::Timestamp {
-                grapt_types::Timestamp::from_millis(1)
-            }
-        }
-        let store = FilesystemArtifactStore::open(&root, b"test-key".to_vec(), Box::new(Clock))?;
+        let store =
+            FilesystemArtifactStore::open(&root, b"test-key".to_vec(), Box::new(FixedClock(1)))?;
         let bound = CaptureBound::new(32, 16).ok_or_else(|| io::Error::other("invalid bound"))?;
         store
             .capture(

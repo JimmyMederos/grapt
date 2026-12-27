@@ -6,24 +6,15 @@ use grapt_store::EventStore;
 use grapt_types::memory::strip_windows_verbatim_prefix;
 use grapt_types::path::windows_comparison_key;
 use grapt_types::{
-    ClockAuthority, DeterministicAuthorities, IdAuthority, IdToken, LocationRef, Platform,
-    ProjectId, Timestamp,
+    DeterministicAuthorities, IdAuthority, IdToken, LocationRef, Platform, ProjectId,
 };
 
 use crate::{create_session, SessionListProjector, SessionSeed};
 
 use super::*;
+use crate::test_clock::FixedClock;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
-
-#[derive(Debug)]
-struct FixedClock(i64);
-
-impl ClockAuthority for FixedClock {
-    fn now(&self) -> Timestamp {
-        Timestamp::from_millis(self.0)
-    }
-}
 
 #[derive(Debug, Default)]
 struct SeqIds(AtomicU64);

@@ -578,18 +578,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn unreadable_paths_refuse_and_absent_paths_stay_as_given() -> Result<(), std::io::Error> {
-        /// A directory this test created itself, removed on drop.
-        struct Created(std::path::PathBuf);
-        impl Drop for Created {
-            fn drop(&mut self) {
-                let _cleanup = std::fs::remove_dir_all(&self.0);
-            }
-        }
-        let path = std::env::temp_dir().join(format!("grapt-real-path-{}", std::process::id()));
-        // Created exclusively: an existing directory fails the test and is
-        // never deleted, because only a directory made here gets the guard.
-        std::fs::create_dir(&path)?;
-        let root = Created(path);
+        let root = crate::tmp_guard::Dir::new("real-path")?;
         let file = root.0.join("file");
         std::fs::write(&file, b"")?;
         assert_eq!(

@@ -64,7 +64,7 @@ fn prepare_with(
             }),
             response: Response::initial(),
         },
-        Arc::new(Fixed),
+        Arc::new(CLOCK),
     ));
     let capacity = std::num::NonZeroUsize::new(1).ok_or("provider capacity")?;
     let opener = AttemptOpener::codex(
@@ -189,9 +189,8 @@ async fn poll(
 }
 
 /// A protected profile with the bundled model catalog and an isolated keystore.
-fn oauth_profile(directory: String, build: &str) -> TestResult<Profile> {
-    let profile = Profile(std::env::temp_dir().join(directory));
-    std::fs::create_dir(&profile.0)?;
+fn oauth_profile(label: &str, build: &str) -> TestResult<Profile> {
+    let profile = Profile(Dir::new(label)?);
     grapt_login::profile_security::protect_directory(&profile.0)?;
     grapt_login::profile_security::isolate_test_keystore()?;
     std::fs::write(
@@ -314,10 +313,7 @@ async fn assert_removal_retires_refresh(
 #[tokio::test]
 async fn three_oauth_installs_retire_the_old_opener_and_refuse_an_interleaved_refresh_overwrite(
 ) -> TestResult {
-    let profile = oauth_profile(
-        format!("grapt-oauth-generations-{}", std::process::id()),
-        "oauth-generation-test",
-    )?;
+    let profile = oauth_profile("oauth-generations", "oauth-generation-test")?;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let api = format!("http://{}", listener.local_addr()?);
     let wire = spawn_wire(listener);

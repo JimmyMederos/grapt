@@ -1,5 +1,6 @@
 //! NMAIL durable cuts through public store APIs. No real provider is simulated
 //! into a pass: these witnesses own only local commit, recovery and refusal.
+use crate::tmp_guard::Dir;
 use grapt_store::{EventStore, RemoteMailboxInput, RemoteMailboxScope, WriteError};
 use grapt_types::remote_mail::ack::{DeliveryAdmissionAck, DeliveryAdmissionAckParts};
 use grapt_types::remote_mail::*;
@@ -49,16 +50,10 @@ fn ack_parts(ack: &DeliveryAdmissionAck) -> DeliveryAdmissionAckParts {
         protocol: ack.protocol().clone(),
     }
 }
-struct OwnedDb(PathBuf);
+struct OwnedDb(Dir);
 impl OwnedDb {
     fn new(name: &str) -> Result<Self, Box<dyn std::error::Error>> {
-        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-        let root = std::env::temp_dir().join(format!(
-            "grapt-nmail-{name}-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-        ));
-        std::fs::create_dir(&root)?;
+        let root = Dir::new(&format!("nmail-{name}"))?;
         Ok(Self(root))
     }
     fn path(&self) -> PathBuf {
@@ -66,11 +61,6 @@ impl OwnedDb {
     }
     fn open(&self) -> Result<EventStore, WriteError> {
         EventStore::open(&self.path(), "nmail-durable-test")
-    }
-}
-impl Drop for OwnedDb {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 fn count(store: &EventStore) -> Result<i64, rusqlite::Error> {

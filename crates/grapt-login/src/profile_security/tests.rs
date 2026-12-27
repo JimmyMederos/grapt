@@ -1,4 +1,5 @@
 use super::*;
+use crate::tmp_guard::Dir;
 
 #[test]
 fn plaintext_input_remains_bounded_and_an_envelope_never_falls_back() -> io::Result<()> {
@@ -82,7 +83,7 @@ fn without_a_keystore_a_new_credential_is_stored_owner_only_with_a_warning() -> 
 #[cfg(not(windows))]
 #[test]
 fn without_a_keystore_a_sealed_file_is_never_replaced_unsealed() -> io::Result<()> {
-    let scratch = ScratchDir::new("login-fallback-target")?;
+    let scratch = Dir::new("login-fallback-target")?;
     let sealed = scratch.0.join("sealed.credential");
     std::fs::write(&sealed, seal(b"fixture-sealed")?)?;
     let plain = scratch.0.join("plain.credential");
@@ -111,59 +112,36 @@ fn a_sealed_credential_waits_for_its_keystore() -> io::Result<()> {
     Ok(())
 }
 
-static NEXT_SCRATCH: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
-struct ScratchDir(std::path::PathBuf);
-
-impl ScratchDir {
-    fn new(name: &str) -> io::Result<Self> {
-        Self::new_in(&std::env::temp_dir(), name)
-    }
-
-    fn new_in(base: &std::path::Path, name: &str) -> io::Result<Self> {
-        let pid = std::process::id();
-        loop {
-            let index = NEXT_SCRATCH.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let path = base.join(format!("grapt-{name}-{pid}-{index}"));
-            match std::fs::create_dir(&path) {
-                Ok(()) => return Ok(Self(path)),
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
-                Err(error) => return Err(error),
-            }
-        }
-    }
-}
-
-impl Drop for ScratchDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 #[test]
 fn scratch_dir_never_deletes_preexisting_directory() -> io::Result<()> {
-    let parent = ScratchDir::new("login-scratch-parent")?;
-    let next = NEXT_SCRATCH.load(std::sync::atomic::Ordering::Relaxed);
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let parent = Dir::new("login-scratch-parent")?;
+    let next = AtomicUsize::new(0);
     let preexisting = parent
         .0
-        .join(format!("grapt-sentinel-{}-{next}", std::process::id()));
+        .join(format!("grapt-sentinel-{}-0", std::process::id()));
     std::fs::create_dir(&preexisting)?;
     let sentinel = preexisting.join("keep.txt");
     std::fs::write(&sentinel, b"untouched")?;
 
-    let claimed = ScratchDir::new_in(&parent.0, "sentinel")?;
+    let claimed = Dir::new_from(&parent.0, "sentinel", &next)?;
+    assert_eq!(
+        next.load(Ordering::Relaxed),
+        2,
+        "the taken name was tried first"
+    );
     assert_ne!(claimed.0, preexisting);
     assert_eq!(std::fs::read(&sentinel)?, b"untouched");
     let claimed_path = claimed.0.clone();
     drop(claimed);
-    assert!(!claimed_path.exists());
+    assert_eq!(claimed_path.exists(), crate::tmp_guard::kept());
     assert_eq!(std::fs::read(&sentinel)?, b"untouched");
     Ok(())
 }
 
 #[test]
 fn only_real_directories_can_be_protected() -> io::Result<()> {
-    let root = ScratchDir::new("protection-fixture")?;
+    let root = Dir::new("login-protection-fixture")?;
     protect_directory(&root.0)?;
     let lock = std::fs::OpenOptions::new()
         .read(true)
@@ -182,7 +160,7 @@ fn only_real_directories_can_be_protected() -> io::Result<()> {
 
 #[test]
 fn newly_created_private_record_gets_strict_user_authority() -> io::Result<()> {
-    let root = ScratchDir::new("new-record")?;
+    let root = Dir::new("login-new-record")?;
     protect_directory(&root.0)?;
     let path = root.0.join("record.new");
     let mut options = std::fs::OpenOptions::new();
@@ -221,7 +199,7 @@ fn refusals_report_only_known_non_secret_codes() {
 
 #[test]
 fn a_private_lock_is_made_exclusively_and_reopened_only_empty_and_unlinked() -> io::Result<()> {
-    let root = ScratchDir::new("private-lock")?;
+    let root = Dir::new("login-private-lock")?;
     protect_directory(&root.0)?;
     let path = root.0.join("fixture.lock");
     let created = open_private_lock(&path).map_err(io::Error::from)?;
@@ -258,7 +236,7 @@ fn a_private_lock_is_made_exclusively_and_reopened_only_empty_and_unlinked() -> 
 #[cfg(windows)]
 #[test]
 fn protect_new_private_file_strips_inherited_foreign_read_aces() -> io::Result<()> {
-    let root = ScratchDir::new("inherited-read-ace")?;
+    let root = Dir::new("login-inherited-read-ace")?;
     let system =
         std::env::var_os("SystemRoot").ok_or_else(|| io::Error::other("SystemRoot is absent"))?;
     let grant =

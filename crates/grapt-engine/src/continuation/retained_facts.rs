@@ -699,7 +699,9 @@ impl From<RetainedFactsError> for String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
+    use crate::test_clock::FixedClock;
+
     mod batch;
     use super::*;
 
@@ -834,7 +836,7 @@ mod tests {
         Ok(())
     }
 
-    struct StubHost;
+    pub(crate) struct StubHost;
     impl ToolOutputFormatHost for StubHost {
         fn builtin_tools(&self) -> &'static [&'static str] {
             &[]
@@ -867,21 +869,13 @@ mod tests {
         fn report_diagnostic(&self, _: String) {}
     }
 
-    #[derive(Debug)]
-    struct TestClock;
-    impl grapt_types::ClockAuthority for TestClock {
-        fn now(&self) -> grapt_types::Timestamp {
-            grapt_types::Timestamp::from_millis(1_700_000_000_000)
-        }
-    }
-
     fn open_test_artifacts(
         dir: &std::path::Path,
     ) -> Result<FilesystemArtifactStore, Box<dyn std::error::Error>> {
         Ok(FilesystemArtifactStore::open(
             dir,
             b"test-key".to_vec(),
-            Box::new(TestClock),
+            Box::new(FixedClock(1_700_000_000_000)),
         )?)
     }
 

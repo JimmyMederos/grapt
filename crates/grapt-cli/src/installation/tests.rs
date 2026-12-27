@@ -9,37 +9,18 @@ mod unified_tests;
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use super::{package::Package, stage, transition};
+use crate::tmp_guard::Dir;
 
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
-static NEXT: AtomicU64 = AtomicU64::new(0);
 const A: &str = "1111111111111111111111111111111111111111";
 const B: &str = "2222222222222222222222222222222222222222";
 const C: &str = "3333333333333333333333333333333333333333";
 const NAMES: [&str; 4] = ["grapt-server", "grapt", "grapt-migrate", "grapt-tui"];
-
-struct Scratch(PathBuf);
-impl Scratch {
-    fn new() -> Result<Self> {
-        let root = std::env::temp_dir().join(format!(
-            "grapt-install-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir(&root)?;
-        Ok(Self(root))
-    }
-}
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _cleanup = std::fs::remove_dir_all(&self.0);
-    }
-}
 
 fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
@@ -118,7 +99,7 @@ fn prefix(root: &Path) -> Result<PathBuf> {
 
 #[test]
 fn package_and_staged_inputs_reverify_with_plugin_and_guide_paths() -> Result {
-    let root = Scratch::new()?;
+    let root = Dir::new("install")?;
     let package = Package::verify(&fixture(&root.0, A)?)?;
     let prefix = prefix(&root.0)?;
     stage::install(&prefix, &package)?;
@@ -141,7 +122,7 @@ fn package_and_staged_inputs_reverify_with_plugin_and_guide_paths() -> Result {
 
 #[test]
 fn both_package_and_state_spellings_preserve_identity_checks() -> Result {
-    let scratch = Scratch::new()?;
+    let scratch = Dir::new("install")?;
     let prefix = prefix(&scratch.0)?;
     let package = fixture(&scratch.0, A)?;
     for schema in [
@@ -188,7 +169,7 @@ fn digest_identity_signature_and_unsafe_path_refuse_before_activation() -> Resul
         "manifest-profile",
         "runtime-incomplete",
     ] {
-        let root = Scratch::new()?;
+        let root = Dir::new("install")?;
         let package = fixture(&root.0, A)?;
         change_manifest(&package, |value| match mutation {
             "digest" => value["binaries"]["grapt"]["sha256"] = json!("0".repeat(64)),
@@ -220,7 +201,7 @@ fn digest_identity_signature_and_unsafe_path_refuse_before_activation() -> Resul
 
 #[test]
 fn a_rehashed_receipt_still_must_match_the_declared_profile() -> Result {
-    let root = Scratch::new()?;
+    let root = Dir::new("install")?;
     let package = fixture(&root.0, A)?;
     let path = package.join("build.json");
     let mut receipt: Value = serde_json::from_slice(&std::fs::read(&path)?)?;
@@ -247,7 +228,7 @@ fn a_rehashed_receipt_still_must_match_the_declared_profile() -> Result {
 #[test]
 fn package_symlink_and_fifo_are_refused_without_opening_them() -> Result {
     for fifo in [false, true] {
-        let root = Scratch::new()?;
+        let root = Dir::new("install")?;
         let package = fixture(&root.0, A)?;
         std::fs::remove_file(package.join("grapt"))?;
         if fifo {
@@ -268,7 +249,7 @@ fn package_symlink_and_fifo_are_refused_without_opening_them() -> Result {
 
 #[test]
 fn changed_input_leaves_current_unchanged_and_partial_can_be_retried() -> Result {
-    let root = Scratch::new()?;
+    let root = Dir::new("install")?;
     let package = Package::verify(&fixture(&root.0, A)?)?;
     let next = Package::verify(&fixture(&root.0, B)?)?;
     let prefix = prefix(&root.0)?;
@@ -306,7 +287,7 @@ fn each_crash_boundary_recovers_once_and_preserves_the_actual_predecessor() -> R
         transition::Boundary::Pointer,
         transition::Boundary::State,
     ] {
-        let root = Scratch::new()?;
+        let root = Dir::new("install")?;
         let prefix = prefix(&root.0)?;
         for identity in [A, B, C] {
             stage::install(&prefix, &Package::verify(&fixture(&root.0, identity)?)?)?;
@@ -344,7 +325,7 @@ fn each_crash_boundary_recovers_once_and_preserves_the_actual_predecessor() -> R
 
 #[test]
 fn a_hard_linked_history_is_refused_before_switching() -> Result {
-    let root = Scratch::new()?;
+    let root = Dir::new("install")?;
     let prefix = prefix(&root.0)?;
     for identity in [A, B] {
         stage::install(&prefix, &Package::verify(&fixture(&root.0, identity)?)?)?;
@@ -365,7 +346,7 @@ fn a_hard_linked_history_is_refused_before_switching() -> Result {
 #[test]
 fn corrupted_intent_cannot_replace_the_recorded_predecessor() -> Result {
     for stop in [transition::Boundary::Pointer, transition::Boundary::State] {
-        let root = Scratch::new()?;
+        let root = Dir::new("install")?;
         let prefix = prefix(&root.0)?;
         for identity in [A, B, C] {
             stage::install(&prefix, &Package::verify(&fixture(&root.0, identity)?)?)?;
@@ -415,7 +396,7 @@ fn first_install_interruption_has_no_invented_predecessor() -> Result {
         transition::Boundary::Pointer,
         transition::Boundary::State,
     ] {
-        let root = Scratch::new()?;
+        let root = Dir::new("install")?;
         let prefix = prefix(&root.0)?;
         stage::install(&prefix, &Package::verify(&fixture(&root.0, A)?)?)?;
         assert!(transition::activate_with(&prefix, A, |boundary| {
@@ -449,7 +430,7 @@ fn first_install_interruption_has_no_invented_predecessor() -> Result {
 
 #[test]
 fn a_lost_state_is_not_reconstructed_from_the_intent() -> Result {
-    let root = Scratch::new()?;
+    let root = Dir::new("install")?;
     let prefix = prefix(&root.0)?;
     for identity in [A, B] {
         stage::install(&prefix, &Package::verify(&fixture(&root.0, identity)?)?)?;
@@ -488,7 +469,7 @@ fn a_lost_state_is_not_reconstructed_from_the_intent() -> Result {
 
 #[tokio::test]
 async fn an_unavailable_older_checker_refuses_without_switching() -> Result {
-    let root = Scratch::new()?;
+    let root = Dir::new("install")?;
     let prefix = prefix(&root.0)?;
     for identity in [A, B] {
         stage::install(&prefix, &Package::verify(&fixture(&root.0, identity)?)?)?;
@@ -529,7 +510,7 @@ mod directory_tests;
 mod snapshot_tests;
 #[test]
 fn windows_pointer_adapter_distinguishes_absence_and_corruption() -> Result {
-    let root = Scratch::new()?;
+    let root = Dir::new("install")?;
     assert_eq!(super::windows_pointer::read(&root.0)?, None);
     std::fs::write(root.0.join("current"), b"partial\n")?;
     assert!(super::windows_pointer::read(&root.0).is_err());
@@ -541,7 +522,7 @@ fn windows_pointer_adapter_distinguishes_absence_and_corruption() -> Result {
 
 #[test]
 fn windows_pointer_adapter_replaces_the_name_without_writing_an_alias() -> Result {
-    let root = Scratch::new()?;
+    let root = Dir::new("install")?;
     super::windows_pointer::publish(&root.0, A)?;
     let outside = root.0.join("outside-alias");
     std::fs::hard_link(root.0.join("current"), &outside)?;
@@ -555,7 +536,7 @@ fn windows_pointer_adapter_replaces_the_name_without_writing_an_alias() -> Resul
 
 #[test]
 fn windows_pointer_adapter_refuses_a_link_and_an_invalid_publication() -> Result {
-    let root = Scratch::new()?;
+    let root = Dir::new("install")?;
     let outside = root.0.join("outside");
     std::fs::write(&outside, format!("{A}\n"))?;
     std::os::unix::fs::symlink(&outside, root.0.join("current"))?;
@@ -573,7 +554,7 @@ mod prune_tree_tests;
 
 #[test]
 fn prune_history_preserves_activation_order_including_reverts() -> Result {
-    let root = Scratch::new()?;
+    let root = Dir::new("install")?;
     let row = |from: Option<&str>, to: &str| {
         serde_json::to_string(&json!({
             "schema":"secode.install.transition.v1", "from":from, "to":to
@@ -594,7 +575,7 @@ fn prune_history_preserves_activation_order_including_reverts() -> Result {
 
 #[test]
 fn prune_history_distinguishes_missing_from_invalid_or_unreadable() -> Result {
-    let root = Scratch::new()?;
+    let root = Dir::new("install")?;
     assert!(transition::activations(&root.0)?.is_empty());
     let path = root.0.join("history.jsonl");
     std::fs::write(&path, b"partial activation record")?;
@@ -655,7 +636,7 @@ fn publisher_policy_refuses_self_declared_mismatched_and_silent_downgrade() -> R
     ));
 
     // Verify package enforcement directly against an unsigned fixture and self-declared claims.
-    let root = Scratch::new()?;
+    let root = Dir::new("install")?;
     let unsigned = fixture(&root.0, A)?;
     assert!(matches!(
         Package::verify_with_policy(&unsigned, None, &PublisherPolicy::pinned("CN=Trusted")),

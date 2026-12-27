@@ -1,15 +1,9 @@
 use super::*;
+use crate::test_clock::FixedClock;
 
 async fn refusal(body: serde_json::Value) -> (AttemptFragment, crate::DispatchRefusal) {
-    #[derive(Debug)]
-    struct Clock;
-    impl grapt_types::ClockAuthority for Clock {
-        fn now(&self) -> grapt_types::Timestamp {
-            grapt_types::Timestamp::from_millis(0)
-        }
-    }
     let fixture = serve(429, &[], vec![body.to_string().into_bytes()]).await;
-    let (observer, samples) = crate::DispatchObserver::bounded(Arc::new(Clock));
+    let (observer, samples) = crate::DispatchObserver::bounded(Arc::new(FixedClock(0)));
     let adapter = adapter(1).with_dispatch(observer);
     let opened = adapter
         .open(input(

@@ -372,30 +372,14 @@ pub(in crate::tools) enum NavigationError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tmp_guard::Dir;
     use crate::tools::tests::private;
     use serde_json::json;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-    struct Scratch(PathBuf);
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
-    fn fixture() -> Result<(Scratch, PathBuf, String, String), Box<dyn std::error::Error>> {
-        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let base = loop {
-            let seq = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let dir =
-                std::env::temp_dir().join(format!("grapt-nav-sec-{}-{seq}", std::process::id()));
-            match std::fs::create_dir(&dir) {
-                Ok(()) => break dir,
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(error) => return Err(error.into()),
-            }
-        };
+    fn fixture() -> Result<(Dir, PathBuf, String, String), Box<dyn std::error::Error>> {
+        let base = Dir::new("nav-sec")?;
         let canonical = base.canonicalize()?;
         let root = canonical.join("workspace");
         std::fs::create_dir(&root)?;
@@ -411,7 +395,7 @@ mod tests {
         let outside = url::Url::from_file_path(&outside_file)
             .map_err(|()| "outside uri")?
             .to_string();
-        Ok((Scratch(base), root, inside, outside))
+        Ok((base, root, inside, outside))
     }
 
     #[test]

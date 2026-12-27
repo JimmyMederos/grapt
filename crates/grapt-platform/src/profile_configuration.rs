@@ -736,7 +736,7 @@ mod command_trust_tests {
 #[cfg(test)]
 mod approval_error_tests {
     use super::*;
-    use crate::scratch_root::ScratchRoot;
+    use crate::tmp_guard::Dir;
 
     #[test]
     fn oversized_approvals_refuse_before_decoding() {
@@ -763,9 +763,9 @@ mod approval_error_tests {
     #[test]
     fn approvals_round_trip_through_their_exact_encoding() -> Result<(), Box<dyn std::error::Error>>
     {
-        let scratch = ScratchRoot::new("approval-round-trip")?;
-        std::fs::write(scratch.path().join("grapt.jsonc"), b"{}")?;
-        let approval = ProfileConfiguration::capture(scratch.path())?
+        let scratch = Dir::new("approval-round-trip")?;
+        std::fs::write(scratch.join("grapt.jsonc"), b"{}")?;
+        let approval = ProfileConfiguration::capture(scratch.as_path())?
             .approval()
             .clone();
         let encoded = approval.encoded()?;
@@ -775,17 +775,17 @@ mod approval_error_tests {
 
     #[test]
     fn install_refusals_keep_their_exact_diagnostics() -> Result<(), Box<dyn std::error::Error>> {
-        let approved = ScratchRoot::new("approval-source")?;
-        std::fs::write(approved.path().join("grapt.jsonc"), b"{}")?;
-        let approval = ProfileConfiguration::capture(approved.path())?
+        let approved = Dir::new("approval-source")?;
+        std::fs::write(approved.join("grapt.jsonc"), b"{}")?;
+        let approval = ProfileConfiguration::capture(approved.as_path())?
             .approval()
             .clone();
 
         // The absent profile is a child this test never created inside its
         // own owned root: the NotFound refusal needs no deletion of a path
         // this test does not own.
-        let owned = ScratchRoot::new("approval-missing")?;
-        let error = match install(&owned.path().join("absent-profile"), &approval) {
+        let owned = Dir::new("approval-missing")?;
+        let error = match install(&owned.join("absent-profile"), &approval) {
             Err(error) => error,
             Ok(_) => panic!("a missing profile was installed"),
         };
@@ -797,8 +797,8 @@ mod approval_error_tests {
         assert!(std::error::Error::source(&error)
             .is_some_and(|cause| cause.downcast_ref::<std::io::Error>().is_some()));
 
-        let other = ScratchRoot::new("approval-changed")?;
-        let error = match install(other.path(), &approval) {
+        let other = Dir::new("approval-changed")?;
+        let error = match install(other.as_path(), &approval) {
             Err(error) => error,
             Ok(_) => panic!("changed profile bytes were installed"),
         };

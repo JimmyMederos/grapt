@@ -8,6 +8,7 @@ use serde::Serialize;
 
 use crate::auth::{AuthenticationPolicyVersion, SeatTrustBoundary, SubjectId};
 use crate::directory::{MaxPrincipalMappings, SeatDirectoryEntry, SeatPrincipalDirectory};
+use crate::test_clock::FixedClock;
 use crate::wire::dto::NonNegativeU64;
 use crate::wire::{
     AggregateIdDto, ApplicationFuture, DurableEvent, DurableEventRef, FiniteF64, PublishReceipt,
@@ -15,8 +16,8 @@ use crate::wire::{
     MAX_SSE_FRAME_BYTES,
 };
 use grapt_types::{
-    ClockAuthority, DeterministicAuthorities, EventFencing, EventSeq, IdAuthority, IdToken,
-    LocationRef, SeatRecipientId, SessionId, Timestamp,
+    DeterministicAuthorities, EventFencing, EventSeq, IdAuthority, IdToken, LocationRef,
+    SeatRecipientId, SessionId,
 };
 
 // -----------------------------------------------------------------------
@@ -24,15 +25,6 @@ use grapt_types::{
 // crate-level witnesses. No ambient clock, no ambient randomness, so a
 // replay of the fixture is byte-identical.
 // -----------------------------------------------------------------------
-
-#[derive(Debug)]
-struct FixedClock(i64);
-
-impl ClockAuthority for FixedClock {
-    fn now(&self) -> Timestamp {
-        Timestamp::from_millis(self.0)
-    }
-}
 
 #[derive(Debug)]
 struct CountingIds {

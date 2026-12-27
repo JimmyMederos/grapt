@@ -253,16 +253,13 @@ fn parse_head(head: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tmp_guard::Dir;
     use std::time::Duration;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-    fn unique_temp_dir(label: &str) -> Result<PathBuf, std::io::Error> {
-        let dir =
-            std::env::temp_dir().join(format!("grapt-git-branch-{label}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir)?;
-        Ok(dir)
+    fn unique_temp_dir(label: &str) -> Result<Dir, std::io::Error> {
+        Dir::new(&format!("git-branch-{label}"))
     }
 
     #[test]
@@ -303,7 +300,6 @@ mod tests {
         std::fs::write(git.join("HEAD"), format!("ref: refs/heads/{long_name}\n"))?;
         let resolved = resolve_git_branch(dir_str).ok_or("expected bounded branch")?;
         assert_eq!(resolved.chars().count(), MAX_BRANCH_CHARS);
-        let _ = std::fs::remove_dir_all(&dir);
         Ok(())
     }
 
@@ -322,8 +318,6 @@ mod tests {
             None,
             "external gitdir must be refused"
         );
-        let _ = std::fs::remove_dir_all(&workspace);
-        let _ = std::fs::remove_dir_all(&external);
         Ok(())
     }
 
@@ -358,7 +352,6 @@ mod tests {
         std::fs::remove_file(&fifo)?;
         symlink("/dev/zero", &fifo)?;
         assert_eq!(resolve_git_branch(&dir_str), None);
-        let _ = std::fs::remove_dir_all(&dir);
         Ok(())
     }
 
@@ -379,7 +372,6 @@ mod tests {
 
         assert!(resolver.observe(None));
         assert_eq!(resolver.current(), None);
-        let _ = std::fs::remove_dir_all(&dir);
         Ok(())
     }
 }

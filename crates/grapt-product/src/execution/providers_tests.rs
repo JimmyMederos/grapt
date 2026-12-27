@@ -1,5 +1,6 @@
 //! An accepted opener retains its version's API key across bounded slot reuse.
 use super::*;
+use crate::tmp_guard::Dir;
 use grapt_connections::store::{self as cs, Connections, Store};
 use grapt_login::vault::{ApiDestination, DestinationBinding, VaultSecret};
 use grapt_provider::{self as gp, AttemptFragment, HttpsProxy};
@@ -51,23 +52,16 @@ fn spawn_key_observer(
 }
 
 struct KeySlot {
-    profile: PathBuf,
+    profile: Dir,
     provider: ProviderId,
     base: String,
     binding: DestinationBinding,
     records: Connections,
 }
 
-impl Drop for KeySlot {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.profile);
-    }
-}
-
 impl KeySlot {
     fn new(tag: &str, base: String) -> TestResult<Self> {
-        let profile = std::env::temp_dir().join(format!("grapt-{tag}-{}", std::process::id()));
-        std::fs::create_dir(&profile)?;
+        let profile = Dir::new(tag)?;
         grapt_login::profile_security::protect_directory(&profile)?;
         grapt_login::profile_security::isolate_test_keystore()?;
         let cfg = br#"{"store":{"authority":"open-ready"},"product":{"build":"retained-key"}}"#;

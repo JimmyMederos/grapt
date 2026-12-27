@@ -6,10 +6,11 @@
 //! The main-header counter is used only by the explicit rollback-journal tear
 //! witness below, where the one subsequent WAL-mode transition is named.
 
+use crate::fixed_authorities::FixedAuthorities;
+use crate::tmp_guard::Dir;
 use grapt_store::{
     preflight_read_only, EventStore, OwnedOpenAuthority, OwnedOpenReceipt, StoreReadiness,
 };
-use grapt_types::{ClockAuthority, IdAuthority, IdToken, Timestamp};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -19,32 +20,10 @@ const ENGINE_VERSION: &str = "0.1.0";
 const SLEEP_SECONDS: u64 = 120;
 const TORN_ROWS: usize = 400;
 
-#[derive(Debug)]
-struct FixedAuthorities;
+const AUTHORITIES: FixedAuthorities = FixedAuthorities("startup-sync");
 
-impl ClockAuthority for FixedAuthorities {
-    fn now(&self) -> Timestamp {
-        Timestamp::from_millis(1_786_060_800_123)
-    }
-}
-
-impl IdAuthority for FixedAuthorities {
-    fn mint(&self) -> IdToken {
-        let Some(token) = IdToken::new("startup-sync") else {
-            panic!("the fixed startup-sync identity must be non-empty");
-        };
-        token
-    }
-}
-
-fn scratch(label: &str) -> TestResult<PathBuf> {
-    let root =
-        std::env::temp_dir().join(format!("grapt-startup-sync-{label}-{}", std::process::id()));
-    if root.exists() {
-        std::fs::remove_dir_all(&root)?;
-    }
-    std::fs::create_dir_all(&root)?;
-    Ok(root)
+fn scratch(label: &str) -> TestResult<Dir> {
+    Ok(Dir::new(&format!("startup-sync-{label}"))?)
 }
 
 fn ready_store(root: &Path) -> TestResult<PathBuf> {
@@ -53,8 +32,8 @@ fn ready_store(root: &Path) -> TestResult<PathBuf> {
         &database,
         ENGINE_VERSION,
         OwnedOpenAuthority::Initialize,
-        &FixedAuthorities,
-        &FixedAuthorities,
+        &AUTHORITIES,
+        &AUTHORITIES,
     )?);
     assert!(matches!(
         preflight_read_only(&database),
@@ -193,8 +172,8 @@ fn a_crash_inside_a_no_op_preparation_recovers_to_the_committed_state() -> TestR
         &database,
         ENGINE_VERSION,
         OwnedOpenAuthority::OpenReady,
-        &FixedAuthorities,
-        &FixedAuthorities,
+        &AUTHORITIES,
+        &AUTHORITIES,
     )?;
     assert!(
         matches!(

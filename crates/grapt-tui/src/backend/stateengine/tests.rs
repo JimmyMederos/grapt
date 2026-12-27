@@ -1,6 +1,7 @@
 //! StateEngine reports as `se` prints them, and the bridge against a fake
 //! `se` script. No test starts or changes a real host.
 use super::*;
+use crate::tmp_guard::Dir;
 use serde_json::json;
 use std::os::unix::fs::PermissionsExt;
 
@@ -95,19 +96,12 @@ fn the_workspace_belongs_to_the_deepest_root_holding_it_by_whole_components() {
 }
 
 struct Fake {
-    root: PathBuf,
-}
-
-impl Drop for Fake {
-    fn drop(&mut self) {
-        let _cleanup = std::fs::remove_dir_all(&self.root);
-    }
+    root: Dir,
 }
 
 /// A fake `se` answering status reads from files beside it and logging argv.
 fn fake(label: &str, healthy: bool) -> Result<(Fake, PathBuf, PathBuf)> {
-    let root = std::env::temp_dir().join(format!("grapt-se-bridge-{label}-{}", std::process::id()));
-    let _stale = std::fs::remove_dir_all(&root);
+    let root = Dir::new(&format!("se-bridge-{label}"))?;
     let workspace = root.join("workspace");
     std::fs::create_dir_all(workspace.join("src"))?;
     let workspace = std::fs::canonicalize(&workspace)?;

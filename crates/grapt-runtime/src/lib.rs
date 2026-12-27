@@ -34,6 +34,9 @@ use grapt_store::EventStore;
 #[cfg(test)]
 #[path = "../../../test-support/commit_fault.rs"]
 mod commit_fault;
+#[cfg(test)]
+#[path = "../../../test-support/test_clock.rs"]
+mod test_clock;
 
 pub mod application;
 pub mod attempt_admission;

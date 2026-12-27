@@ -1,22 +1,10 @@
 //! Stop/admission races and target generations use the same durable input owner.
 use super::*;
 use crate::inbox::{AdmitRequest, PendingInput, UserInputOrigin};
+use crate::tmp_guard::Dir;
 
-struct Scratch(std::path::PathBuf);
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _removed = std::fs::remove_dir_all(&self.0);
-    }
-}
-fn scratch() -> Result<Scratch, Box<dyn std::error::Error>> {
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-    let path = std::env::temp_dir().join(format!(
-        "grapt-native-state-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-    ));
-    std::fs::create_dir(&path)?;
-    Ok(Scratch(path))
+fn scratch() -> Result<Dir, Box<dyn std::error::Error>> {
+    Ok(Dir::new("native-state")?)
 }
 
 fn fingerprint() -> Result<String, Box<dyn std::error::Error>> {

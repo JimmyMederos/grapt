@@ -1,26 +1,9 @@
 //! Consumed supersession history must not prevent reading new mail.
+use crate::mailbox_text_integrity::message;
 use grapt_store::EventStore;
-use grapt_types::{
-    MailboxBody, MailboxCursor, MailboxMessageId, MailboxSourceCursor, ProtocolVersion,
-    SeatMailboxMessage, SeatMessageKind, SeatRecipientId,
-};
+use grapt_types::{MailboxCursor, SeatRecipientId};
 
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
-
-fn message(id: &str, target: Option<&str>) -> Result<SeatMailboxMessage> {
-    Ok(SeatMailboxMessage::new(
-        ProtocolVersion::new("mailbox-1").ok_or("protocol")?,
-        MailboxMessageId::new(id).ok_or("message")?,
-        SeatRecipientId::new("seat-sender").ok_or("sender")?,
-        SeatRecipientId::new("seat-reader").ok_or("recipient")?,
-        SeatMessageKind::TaskPointer,
-        MailboxBody::new("mail")?,
-        target
-            .map(|raw| MailboxMessageId::new(raw).ok_or("target"))
-            .transpose()?,
-        MailboxSourceCursor::new(id).ok_or("source")?,
-    )?)
-}
 
 #[test]
 fn consumed_supersession_history_keeps_new_mail_readable() -> Result {

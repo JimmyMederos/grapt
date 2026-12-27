@@ -7,6 +7,7 @@
 //! `src/projection.rs`, because one of them (the aggregate family) is reachable
 //! only through an aggregate the released append path refuses by design.
 
+use crate::tmp_guard::Dir;
 use grapt_store::{
     AggregateId, AppendInput, Appended, DecodedEvent, DurableNotice, EventStore, Notifier,
     ProjectionId, Projector, WriteError,
@@ -127,12 +128,8 @@ fn elected(id: &str) -> Result<(EventStore, AggregateId), Box<dyn std::error::Er
 
 /// A file-backed store, for the witnesses that need a SECOND connection to
 /// decide whether something is really durable yet.
-fn on_disk(
-    name: &str,
-) -> Result<(std::path::PathBuf, std::path::PathBuf), Box<dyn std::error::Error>> {
-    let dir = std::env::temp_dir().join(format!("grapt-f3b2-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir)?;
+fn on_disk(name: &str) -> Result<(Dir, std::path::PathBuf), Box<dyn std::error::Error>> {
+    let dir = Dir::new(&format!("f3b2-{name}"))?;
     let db = dir.join("scratch.db");
     Connection::open(&db)?.execute_batch("CREATE TABLE session (id TEXT PRIMARY KEY)")?;
     Ok((dir, db))
@@ -304,7 +301,7 @@ fn a_published_notice_names_a_fact_a_foreign_connection_can_already_read() -> Te
     // connection. A separate `Connection` sees only COMMITTED state, so if a
     // notice were released before the commit, the lookup below would find
     // nothing.
-    let (dir, db) = on_disk("ordering")?;
+    let (_dir, db) = on_disk("ordering")?;
     let mut store = EventStore::open(&db, "test")?;
     let aggregate = session("ses_wm")?;
     store.elect_writer(&aggregate)?;
@@ -344,7 +341,6 @@ fn a_published_notice_names_a_fact_a_foreign_connection_can_already_read() -> Te
         "a notice must never name a fact another connection cannot yet see"
     );
     drop(store);
-    let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
 
@@ -355,7 +351,7 @@ fn a_failed_commit_publishes_nothing_and_leaves_nothing_durable() -> TestResult 
     // commit itself fails. That is the only ordering in which "publishes
     // nothing on persistence failure" is distinguishable from "publishes
     // nothing because nothing was appended".
-    let (dir, db) = on_disk("commitfail")?;
+    let (_dir, db) = on_disk("commitfail")?;
     let mut store = EventStore::open(&db, "test")?;
     store.connection().execute_batch(
         "PRAGMA foreign_keys = ON;
@@ -418,7 +414,6 @@ fn a_failed_commit_publishes_nothing_and_leaves_nothing_durable() -> TestResult 
         "a failed commit must leave no projection progress"
     );
     drop(store);
-    let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
 

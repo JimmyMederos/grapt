@@ -24,6 +24,7 @@ use crate::owner::DurableFact::{AttemptFailed, Fragment, ToolTerminal};
 use crate::owner::{DurableFact, RecordingOwner};
 use crate::residency::DrainResidency;
 use crate::supervisor::{AttemptReport, BoxFuture, ProviderReader, StepOutcome, ToolRunner};
+use crate::test_clock::FixedClock;
 
 /// A Step watch with no sender and no published value: these fixtures drive
 /// provider behaviour, not interruption, so for them losing the Step sender
@@ -208,13 +209,6 @@ async fn local_tool_receives_the_exact_bounded_provider_input() {
     assert_eq!(held.as_deref(), Some(expected.as_slice()));
 }
 
-#[derive(Debug)]
-struct HostedClock;
-impl grapt_types::ClockAuthority for HostedClock {
-    fn now(&self) -> grapt_types::Timestamp {
-        grapt_types::Timestamp::from_millis(1)
-    }
-}
 struct HostedScratch(std::path::PathBuf);
 impl Drop for HostedScratch {
     fn drop(&mut self) {
@@ -276,7 +270,7 @@ async fn execute_report(
     let artifacts = grapt_store::artifact::FilesystemArtifactStore::open(
         &scratch.0,
         b"hosted-ordering-fixture".to_vec(),
-        Box::new(HostedClock),
+        Box::new(FixedClock(1)),
     )
     .unwrap_or_else(|error| panic!("hosted fixture artifact store: {error}"));
     let (cancel_tx, cancel_rx) = watch::channel(None);

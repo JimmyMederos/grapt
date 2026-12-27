@@ -1,8 +1,7 @@
 //! Authenticated snapshots read committed truth and the live producer's prefix.
 use super::*;
 
-#[path = "../../../../test-support/tmp_guard.rs"]
-mod tmp_guard;
+use crate::tmp_guard;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
@@ -22,7 +21,7 @@ fn snapshot(address: SocketAddr, session: &str) -> TestResult<serde_json::Value>
 fn snapshot_finishes_on_committed_sections_while_the_permission_writer_holds_commit() -> TestResult
 {
     let _journey = process_journey_custody();
-    let root = tmp_guard::Dir::exact_path(root("snapshot-held-permission"))?;
+    let root = tmp_guard::Dir(root("snapshot-held-permission"));
     prepare(&root, 60000);
     attended(&root);
     let barrier = root.join("snapshot-barrier");
@@ -112,7 +111,7 @@ impl Drop for Release {
 fn snapshot_carries_the_unfinished_live_prefix_then_the_committed_answer_without_changing_legacy_shape(
 ) -> TestResult {
     let _journey = process_journey_custody();
-    let root = tmp_guard::Dir::exact_path(root("snapshot-live-prefix"))?;
+    let root = tmp_guard::Dir(root("snapshot-live-prefix"));
     prepare(&root, 60000);
     attended(&root);
     HOLD.store(true, Ordering::SeqCst);
@@ -190,7 +189,7 @@ fn snapshot_carries_the_unfinished_live_prefix_then_the_committed_answer_without
 #[test]
 fn snapshot_and_legacy_rows_keep_the_same_omission_and_encoded_content() -> TestResult {
     let _journey = process_journey_custody();
-    let root = tmp_guard::Dir::exact_path(root("snapshot-owned-omission"))?;
+    let root = tmp_guard::Dir(root("snapshot-owned-omission"));
     prepare(&root, 60000);
     attended(&root);
     let provider = ProviderFixture::start(vec![Script::SuccessText("answer before the omission")]);

@@ -1,34 +1,13 @@
 //! Native Windows relocation and stale-snapshot counterexamples.
 
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
-
 use super::{io, read, Stamp};
+use crate::tmp_guard::Dir;
 
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
-static NEXT: AtomicU64 = AtomicU64::new(0);
-
-struct Scratch(PathBuf);
-impl Scratch {
-    fn new() -> Result<Self> {
-        let path = std::env::temp_dir().join(format!(
-            "grapt-windows-snapshot-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed),
-        ));
-        std::fs::create_dir(&path)?;
-        Ok(Self(path))
-    }
-}
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _cleanup = std::fs::remove_dir_all(&self.0);
-    }
-}
 
 #[test]
 fn a_staged_directory_moves_before_final_name_identity_retention() -> Result {
-    let root = Scratch::new()?;
+    let root = Dir::new("windows-snapshot")?;
     let partial = root.0.join("partial");
     let bin = partial.join("bin");
     std::fs::create_dir(&partial)?;
@@ -50,7 +29,7 @@ fn a_staged_directory_moves_before_final_name_identity_retention() -> Result {
 
 #[test]
 fn replacing_identical_bytes_does_not_resurrect_a_retained_file_identity() -> Result {
-    let root = Scratch::new()?;
+    let root = Dir::new("windows-snapshot")?;
     let path = root.0.join("input");
     io::write_new(&path, b"verified")?;
     let (_, stamp) = read(&path, 8)?;
@@ -64,7 +43,7 @@ fn replacing_identical_bytes_does_not_resurrect_a_retained_file_identity() -> Re
 
 #[test]
 fn replacing_a_directory_does_not_resurrect_its_root_identity() -> Result {
-    let root = Scratch::new()?;
+    let root = Dir::new("windows-snapshot")?;
     let path = root.0.join("partial");
     std::fs::create_dir(&path)?;
     let stamp = Stamp::directory(&path)?;
@@ -76,7 +55,7 @@ fn replacing_a_directory_does_not_resurrect_its_root_identity() -> Result {
 
 #[test]
 fn changed_bytes_and_overlong_records_refuse_before_activation() -> Result {
-    let root = Scratch::new()?;
+    let root = Dir::new("windows-snapshot")?;
     let path = root.0.join("input");
     io::write_new(&path, b"verified")?;
     let (_, stamp) = read(&path, 8)?;
@@ -90,7 +69,7 @@ fn changed_bytes_and_overlong_records_refuse_before_activation() -> Result {
 fn retained_identity_has_metadata_but_no_data_read_access() -> Result {
     use std::io::Read;
 
-    let root = Scratch::new()?;
+    let root = Dir::new("windows-snapshot")?;
     let path = root.0.join("input");
     io::write_new(&path, b"verified")?;
     let (_, stamp) = read(&path, 8)?;
@@ -118,7 +97,7 @@ fn descendant_metadata_handles_refuse_moves_until_their_handles_close() -> Resul
         ("file", false, false, true),
         ("nested-and-file", false, true, true),
     ] {
-        let root = Scratch::new()?;
+        let root = Dir::new("windows-snapshot")?;
         let partial = root.0.join("partial");
         let bin = partial.join("bin");
         std::fs::create_dir(&partial)?;

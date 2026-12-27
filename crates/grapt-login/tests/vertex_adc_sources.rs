@@ -1,25 +1,14 @@
 //! Indirect ADC sources are refused before an SDK can read unbounded inputs.
+use crate::tmp_guard::Dir;
 use grapt_login::vertex::adc::Session;
 use serde_json::{json, Value};
-use std::{path::PathBuf, process::Command};
+use std::process::Command;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 const CHILD: &str = "GRAPT_TEST_ADC_SOURCE_CHILD";
 
-struct Fixture(PathBuf);
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 fn refusal(source: &str, impersonated: bool) -> TestResult {
-    let root = std::env::temp_dir().join(format!(
-        "grapt-adc-source-{source}-{impersonated}-{}",
-        std::process::id()
-    ));
-    std::fs::create_dir(&root)?;
-    let fixture = Fixture(root);
+    let fixture = Dir::new(&format!("adc-source-{source}-{impersonated}"))?;
     let token = fixture.0.join("subject-token");
     std::fs::write(&token, b"synthetic-subject-token")?;
     let mut document = json!({
@@ -43,7 +32,7 @@ fn refusal(source: &str, impersonated: bool) -> TestResult {
     run_child(&fixture, &document, "refuse")
 }
 
-fn run_child(fixture: &Fixture, document: &Value, mode: &str) -> TestResult {
+fn run_child(fixture: &Dir, document: &Value, mode: &str) -> TestResult {
     let adc = fixture.0.join("adc.json");
     std::fs::write(&adc, serde_json::to_vec(document)?)?;
     let mut command = Command::new(std::env::current_exe()?);
@@ -120,9 +109,7 @@ fn impersonated_url_source_is_refused() -> TestResult {
 
 #[test]
 fn service_account_quota_override_reaches_authorized_request() -> TestResult {
-    let root = std::env::temp_dir().join(format!("grapt-adc-quota-{}", std::process::id()));
-    std::fs::create_dir(&root)?;
-    let fixture = Fixture(root);
+    let fixture = Dir::new("adc-quota")?;
     // Reuse the repository's generated test-only key; no cloud account is involved.
     let document = json!({
         "type":"service_account",

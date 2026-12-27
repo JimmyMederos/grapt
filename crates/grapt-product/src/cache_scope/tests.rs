@@ -1,4 +1,5 @@
 use super::*;
+use crate::tmp_guard::Dir;
 use grapt_types::ResolvedModelTarget;
 
 fn fixture() -> Result<(PromptCacheKey, ProjectId, ResolvedModelTarget), String> {
@@ -40,8 +41,7 @@ fn project_scopes_share_the_key_and_only_one_shares_the_header() -> Result<(), S
 
 #[test]
 fn the_profile_scope_reads_absent_as_session_and_refuses_unknown_tokens() -> Result<(), String> {
-    let root = std::env::temp_dir().join(format!("grapt-cache-scope-{}", std::process::id()));
-    std::fs::create_dir_all(&root).map_err(|error| error.to_string())?;
+    let root = Dir::new("cache-scope").map_err(|error| error.to_string())?;
     let path = root.join("service.conf");
     let base = "slot=product\nprovider_mode=production\n";
     for (extra, expected) in [

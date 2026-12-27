@@ -1,4 +1,5 @@
 use super::*;
+use crate::tmp_guard::Dir;
 use crate::tools::tests::private;
 
 mod compact_read;
@@ -13,28 +14,16 @@ mod search_edit;
 mod staging_claim;
 mod staging_crash;
 mod tool_errors;
+fn scratch_dir(label: &str) -> Result<Dir, String> {
+    Dir::new(&format!("first-use-{label}"))
+        .and_then(Dir::canonical)
+        .map_err(|error| error.to_string())
+}
+
 #[cfg(windows)]
 mod windows_paths;
 mod write_overwrite;
 mod write_parent;
-
-struct Scratch(PathBuf);
-impl Scratch {
-    fn new(label: &str) -> Result<Self, String> {
-        let path =
-            std::env::temp_dir().join(format!("grapt-first-use-{}-{label}", std::process::id()));
-        std::fs::create_dir(&path)
-            .map_err(|error| format!("exclusive scratch creation: {error}"))?;
-        Ok(Self(
-            std::fs::canonicalize(path).map_err(|error| error.to_string())?,
-        ))
-    }
-}
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _cleanup = std::fs::remove_dir_all(&self.0);
-    }
-}
 
 fn input(value: serde_json::Value) -> Result<BoundedToolInput, String> {
     BoundedToolInput::new(serde_json::to_vec(&value).map_err(|error| error.to_string())?)
@@ -69,7 +58,7 @@ fn call_bytes(root: &Path, tool: &str, value: serde_json::Value) -> Result<Vec<u
 
 #[test]
 fn fu01_discover_search_create_edit_read_exact_bytes() -> Result<(), String> {
-    let scratch = Scratch::new("journey")?;
+    let scratch = scratch_dir("journey")?;
     let root = &scratch.0;
     std::fs::create_dir(root.join("src")).map_err(|error| error.to_string())?;
     std::fs::write(root.join("src/lib.rs"), "pub fn answer() -> u32 { 41 }\n")
@@ -114,7 +103,7 @@ fn fu01_discover_search_create_edit_read_exact_bytes() -> Result<(), String> {
 
 #[test]
 fn nt_read_lines_preserves_byte_read_and_reports_unicode_ranges() -> Result<(), String> {
-    let scratch = Scratch::new("nt-lines")?;
+    let scratch = scratch_dir("nt-lines")?;
     let root = &scratch.0;
     std::fs::write(root.join("source.rs"), "α\r\nβeta\nlast").map_err(|error| error.to_string())?;
     let view = call(
@@ -143,7 +132,7 @@ fn nt_read_lines_preserves_byte_read_and_reports_unicode_ranges() -> Result<(), 
 
 #[test]
 fn nt_read_lines_distinguishes_invalid_and_unavailable() -> Result<(), String> {
-    let scratch = Scratch::new("nt-line-failures")?;
+    let scratch = scratch_dir("nt-line-failures")?;
     let root = &scratch.0;
     std::fs::write(root.join("binary"), [0xff]).map_err(|error| error.to_string())?;
     let invalid = call(root, READ_LINES_TOOL, serde_json::json!({"path":"binary"}))
@@ -188,7 +177,7 @@ fn nt_read_lines_distinguishes_invalid_and_unavailable() -> Result<(), String> {
 
 #[test]
 fn nt_search_regex_ignore_negation_and_explicit_override() -> Result<(), String> {
-    let scratch = Scratch::new("nt-search")?;
+    let scratch = scratch_dir("nt-search")?;
     let root = &scratch.0;
     std::fs::create_dir(root.join("pkg")).map_err(|error| error.to_string())?;
     std::fs::create_dir(root.join("target")).map_err(|error| error.to_string())?;
@@ -246,7 +235,7 @@ fn nt_search_regex_ignore_negation_and_explicit_override() -> Result<(), String>
 
 #[test]
 fn nt_list_exposes_directory_kinds_and_truncation() -> Result<(), String> {
-    let scratch = Scratch::new("nt-list")?;
+    let scratch = scratch_dir("nt-list")?;
     let root = &scratch.0;
     std::fs::create_dir(root.join("src")).map_err(|error| error.to_string())?;
     std::fs::create_dir(root.join("target")).map_err(|error| error.to_string())?;
@@ -279,7 +268,7 @@ fn nt_list_exposes_directory_kinds_and_truncation() -> Result<(), String> {
 
 #[test]
 fn nt_patch_preflights_then_applies_multiple_file_kinds() -> Result<(), String> {
-    let scratch = Scratch::new("nt-patch")?;
+    let scratch = scratch_dir("nt-patch")?;
     let root = &scratch.0;
     std::fs::write(root.join("update.rs"), "let answer = 41;\n")
         .map_err(|error| error.to_string())?;
@@ -328,7 +317,7 @@ fn nt_patch_preflights_then_applies_multiple_file_kinds() -> Result<(), String> 
 
 #[test]
 fn nt_patch_rejects_stale_ambiguous_and_escape_before_effect() -> Result<(), String> {
-    let scratch = Scratch::new("nt-patch-refusals")?;
+    let scratch = scratch_dir("nt-patch-refusals")?;
     let root = &scratch.0;
     std::fs::write(root.join("src"), "same same\n").map_err(|error| error.to_string())?;
     let hash = call(root, READ_LINES_TOOL, serde_json::json!({"path":"src"}))?["sha256"]
@@ -365,7 +354,7 @@ fn nt_patch_rejects_stale_ambiguous_and_escape_before_effect() -> Result<(), Str
 
 #[test]
 fn nt_patch_partial_failure_reports_applied_and_retry_refuses() -> Result<(), String> {
-    let scratch = Scratch::new("nt-patch-partial")?;
+    let scratch = scratch_dir("nt-patch-partial")?;
     let root = &scratch.0;
     let value = serde_json::json!({"operations":[
         {"op":"create","path":"first","content":"one"},
@@ -400,7 +389,7 @@ fn nt_patch_partial_failure_reports_applied_and_retry_refuses() -> Result<(), St
 
 #[test]
 fn nt_patch_rechecks_source_after_permission_window() -> Result<(), String> {
-    let scratch = Scratch::new("nt-patch-approval-race")?;
+    let scratch = scratch_dir("nt-patch-approval-race")?;
     let root = &scratch.0;
     std::fs::write(root.join("source.rs"), "let value = 1;\n")
         .map_err(|error| error.to_string())?;
@@ -449,7 +438,7 @@ fn patch_hash(root: &Path, name: &str) -> Result<String, String> {
 
 #[test]
 fn nt_patch_applies_multiple_non_overlapping_updates_to_one_file() -> Result<(), String> {
-    let scratch = Scratch::new("nt-patch-multi")?;
+    let scratch = scratch_dir("nt-patch-multi")?;
     let root = &scratch.0;
     std::fs::write(root.join("src.rs"), "alpha one\nbeta two\ngamma three\n")
         .map_err(|error| error.to_string())?;
@@ -478,7 +467,7 @@ fn nt_patch_applies_multiple_non_overlapping_updates_to_one_file() -> Result<(),
 
 #[test]
 fn patch_writes_lf_text_in_the_files_own_line_endings() -> Result<(), String> {
-    let scratch = Scratch::new("patch-endings")?;
+    let scratch = scratch_dir("patch-endings")?;
     let file = scratch.0.join("file");
     let first = serde_json::json!({"op":"update","path":"file","old_text":"one\ntwo","new_text":"one\nnew\ntwo"});
     let last = serde_json::json!({"op":"update","path":"file","old_text":"\nthree","new_text":"\nthree\nfour"});
@@ -510,7 +499,7 @@ fn patch_writes_lf_text_in_the_files_own_line_endings() -> Result<(), String> {
 
 #[test]
 fn nt_patch_refuses_overlapping_updates_to_one_file_without_writes() -> Result<(), String> {
-    let scratch = Scratch::new("nt-patch-overlap")?;
+    let scratch = scratch_dir("nt-patch-overlap")?;
     let root = &scratch.0;
     std::fs::write(root.join("src.rs"), "hello world\n").map_err(|error| error.to_string())?;
     let hash = patch_hash(root, "src.rs")?;
@@ -539,7 +528,7 @@ fn nt_patch_refuses_overlapping_updates_to_one_file_without_writes() -> Result<(
 
 #[test]
 fn nt_patch_refuses_conflicting_same_path_operations() -> Result<(), String> {
-    let scratch = Scratch::new("nt-patch-conflicts")?;
+    let scratch = scratch_dir("nt-patch-conflicts")?;
     let root = &scratch.0;
     std::fs::write(root.join("src.rs"), "value\n").map_err(|error| error.to_string())?;
     let hash = patch_hash(root, "src.rs")?;
@@ -578,7 +567,7 @@ fn nt_patch_refuses_conflicting_same_path_operations() -> Result<(), String> {
 
 #[test]
 fn nt_patch_coalesces_only_contiguous_updates() -> Result<(), String> {
-    let scratch = Scratch::new("nt-patch-contiguous")?;
+    let scratch = scratch_dir("nt-patch-contiguous")?;
     let root = &scratch.0;
     std::fs::write(root.join("a.rs"), "one two\n").map_err(|error| error.to_string())?;
     std::fs::write(root.join("b.rs"), "bee\n").map_err(|error| error.to_string())?;
@@ -627,7 +616,7 @@ fn nt_patch_coalesces_only_contiguous_updates() -> Result<(), String> {
 
 #[test]
 fn nt_patch_refuses_overlapping_anchor_occurrences() -> Result<(), String> {
-    let scratch = Scratch::new("nt-patch-overlap-anchor")?;
+    let scratch = scratch_dir("nt-patch-overlap-anchor")?;
     let root = &scratch.0;
     std::fs::write(root.join("src"), "aaa\n").map_err(|error| error.to_string())?;
     let hash = patch_hash(root, "src")?;
@@ -650,7 +639,7 @@ fn nt_patch_refuses_overlapping_anchor_occurrences() -> Result<(), String> {
 
 #[test]
 fn fu02_root_overwrite_and_invalid_input_refuse() -> Result<(), String> {
-    let scratch = Scratch::new("refusals")?;
+    let scratch = scratch_dir("refusals")?;
     let root = &scratch.0;
     std::fs::write(root.join("existing"), b"preserve").map_err(|error| error.to_string())?;
     std::fs::create_dir(root.join("nested")).map_err(|error| error.to_string())?;
@@ -710,8 +699,8 @@ fn fu02_root_overwrite_and_invalid_input_refuse() -> Result<(), String> {
 
 #[test]
 fn fu12_absolute_coding_paths_preserve_workspace_authority() -> Result<(), String> {
-    let scratch = Scratch::new("absolute")?;
-    let outside = Scratch::new("absolute-outside")?;
+    let scratch = scratch_dir("absolute")?;
+    let outside = scratch_dir("absolute-outside")?;
     let root = &scratch.0;
     std::fs::create_dir(root.join("src")).map_err(|error| error.to_string())?;
     std::fs::write(root.join("src/answer.py"), "answer = 41\n")
@@ -820,7 +809,7 @@ fn fu12_absolute_coding_paths_preserve_workspace_authority() -> Result<(), Strin
 
 #[test]
 fn fu03_result_and_file_byte_bounds_refuse() -> Result<(), String> {
-    let scratch = Scratch::new("bounds")?;
+    let scratch = scratch_dir("bounds")?;
     let root = &scratch.0;
     for name in ["a.txt", "b.txt"] {
         std::fs::write(root.join(name), "needle\n").map_err(|error| error.to_string())?;
@@ -877,7 +866,7 @@ fn fu03_result_and_file_byte_bounds_refuse() -> Result<(), String> {
 
 #[test]
 fn fu04_creation_race_preserves_existing_bytes() -> Result<(), String> {
-    let scratch = Scratch::new("race")?;
+    let scratch = scratch_dir("race")?;
     let root = &scratch.0;
     let input = input(serde_json::json!({"path":"race","content":"overwrite"}))?;
     let prepared = prepare(root, WRITE_TOOL, &input)?;
@@ -896,8 +885,8 @@ fn fu04_creation_race_preserves_existing_bytes() -> Result<(), String> {
 #[cfg(unix)]
 #[test]
 fn fu05_symlink_escape_refuses_before_effect() -> Result<(), String> {
-    let scratch = Scratch::new("link")?;
-    let outside = Scratch::new("outside")?;
+    let scratch = scratch_dir("link")?;
+    let outside = scratch_dir("outside")?;
     std::os::unix::fs::symlink(&outside.0, scratch.0.join("escape"))
         .map_err(|error| error.to_string())?;
     for path in [scratch.0.join("escape"), PathBuf::from("escape")] {
@@ -933,7 +922,7 @@ fn fu05_symlink_escape_refuses_before_effect() -> Result<(), String> {
 
 #[test]
 fn fu09_depth_scan_and_output_bounds_refuse() -> Result<(), String> {
-    let scratch = Scratch::new("more-bounds")?;
+    let scratch = scratch_dir("more-bounds")?;
     let root = &scratch.0;
     let mut nested = root.clone();
     for _ in 0..33 {
@@ -996,8 +985,8 @@ fn fu09_depth_scan_and_output_bounds_refuse() -> Result<(), String> {
 #[cfg(unix)]
 #[test]
 fn fu10_parent_replaced_by_symlink_after_authorization_refuses() -> Result<(), String> {
-    let scratch = Scratch::new("parent-race")?;
-    let outside = Scratch::new("parent-outside")?;
+    let scratch = scratch_dir("parent-race")?;
+    let outside = scratch_dir("parent-outside")?;
     let root = &scratch.0;
     std::fs::create_dir(root.join("parent")).map_err(|error| error.to_string())?;
     let input = input(serde_json::json!({"path":"parent/new","content":"bad"}))?;
@@ -1014,7 +1003,7 @@ fn fu10_parent_replaced_by_symlink_after_authorization_refuses() -> Result<(), S
 
 #[test]
 fn fu13_real_workspace_exclusions_and_binary_skips() -> Result<(), String> {
-    let scratch = Scratch::new("real-workspace")?;
+    let scratch = scratch_dir("real-workspace")?;
     let root = &scratch.0;
     std::fs::create_dir(root.join("target")).map_err(|error| error.to_string())?;
     for index in 0..10_001 {
@@ -1094,7 +1083,7 @@ fn fu13_real_workspace_exclusions_and_binary_skips() -> Result<(), String> {
 #[test]
 fn fu14_non_regular_and_non_utf8_entries_are_reported() -> Result<(), String> {
     use std::os::unix::ffi::OsStringExt;
-    let scratch = Scratch::new("skipped-entries")?;
+    let scratch = scratch_dir("skipped-entries")?;
     let root = &scratch.0;
     std::fs::write(root.join("good"), b"needle").map_err(|error| error.to_string())?;
     std::fs::write(
@@ -1139,7 +1128,7 @@ fn fu14_non_regular_and_non_utf8_entries_are_reported() -> Result<(), String> {
 
 #[test]
 fn fu15_skipped_report_is_bounded() -> Result<(), String> {
-    let scratch = Scratch::new("skipped-bound")?;
+    let scratch = scratch_dir("skipped-bound")?;
     for index in 0..1001 {
         std::fs::write(scratch.0.join(format!("{index}.bin")), [0xff])
             .map_err(|error| error.to_string())?;

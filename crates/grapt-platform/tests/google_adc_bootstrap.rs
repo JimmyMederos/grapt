@@ -1,4 +1,5 @@
 //! Store-free provider preparation remains synchronous and does not renew tokens.
+use crate::tmp_guard::Dir;
 use grapt_connections::store::{
     AuthMethod, Connection, Connections, CredentialFormat, DefaultModel, Family, Store,
 };
@@ -8,14 +9,8 @@ use grapt_login::vault::{
 use grapt_types::{
     AccountId, CredentialVersion, ModelId, ModelRouteId, PolicyVersion, ProviderId, Timestamp,
 };
-use std::{path::PathBuf, process::Command};
+use std::process::Command;
 type TestResult = Result<(), Box<dyn std::error::Error>>;
-struct Profile(PathBuf);
-impl Drop for Profile {
-    fn drop(&mut self) {
-        let _cleanup = std::fs::remove_dir_all(&self.0);
-    }
-}
 #[test]
 fn configured_adc_prepares_without_an_async_runtime_or_token_exchange() -> TestResult {
     const CHILD: &str = "GRAPT_ADC_BOOTSTRAP_CHILD";
@@ -28,9 +23,7 @@ fn configured_adc_prepares_without_an_async_runtime_or_token_exchange() -> TestR
         );
         return Ok(());
     }
-    let path = std::env::temp_dir().join(format!("grapt-adc-bootstrap-{}", std::process::id()));
-    std::fs::create_dir(&path)?;
-    let root = Profile(std::fs::canonicalize(path)?);
+    let root = Dir::new("adc-bootstrap")?.canonical()?;
     grapt_login::profile_security::protect_directory(&root.0)?;
     let keystore = grapt_login::profile_security::isolate_test_keystore()?;
     let listener = std::net::TcpListener::bind("127.0.0.1:0")?;

@@ -6,7 +6,7 @@ use super::*;
 async fn an_oversized_block_captures_truncated_rather_than_growing_without_bound() {
     let scratch = Scratch::new("oversize");
     let store = store();
-    let clock = FrozenClock;
+    let clock = CLOCK;
     let ids = CountingIds::default();
     let mut owner = match DurableAttemptOwner::elect(
         store.handle(),
@@ -92,7 +92,7 @@ async fn an_oversized_block_captures_truncated_rather_than_growing_without_bound
 async fn a_block_at_the_public_bound_is_captured_whole() {
     let scratch = Scratch::new("public-bound");
     let store = store();
-    let clock = FrozenClock;
+    let clock = CLOCK;
     let ids = CountingIds::default();
     let mut owner = match DurableAttemptOwner::elect(
         store.handle(),

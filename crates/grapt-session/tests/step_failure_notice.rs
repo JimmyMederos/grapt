@@ -1,6 +1,7 @@
 //! Advisory explanations survive restart without changing the canonical terminal.
 #[path = "../../../test-support/commit_fault.rs"]
 mod commit_fault;
+use crate::test_authorities::Authorities;
 use grapt_session::{create_session, notice, SessionSeed};
 use grapt_store::{AggregateId, AppendInput, EventStore};
 use grapt_types::{
@@ -8,26 +9,15 @@ use grapt_types::{
         RetryExhaustion, RetryFailureClass, StepFailureDiagnostic, UsageDiagnostic, UsageIssue,
     },
     usage::UsageFieldKind,
-    ClockAuthority, DeterministicAuthorities, EventId, EventVersion, ExecutionId, IdAuthority,
-    IdToken, ProjectId, ProviderFailureClass, SessionId, StepNumber, StepTerminalReason, Timestamp,
+    DeterministicAuthorities, EventId, EventVersion, ExecutionId, IdAuthority, ProjectId,
+    ProviderFailureClass, SessionId, StepNumber, StepTerminalReason,
 };
-use std::cell::Cell;
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
-#[derive(Debug, Default)]
-struct Source(Cell<u64>);
-impl ClockAuthority for Source {
-    fn now(&self) -> Timestamp {
-        Timestamp::from_millis(1234)
-    }
+fn authorities() -> Authorities {
+    Authorities::new(1234, "failurewitness", 1)
 }
-impl IdAuthority for Source {
-    fn mint(&self) -> IdToken {
-        self.0.set(self.0.get() + 1);
-        IdToken::new(format!("failurewitness{}", self.0.get()))
-            .unwrap_or_else(|| panic!("fixture ID refused"))
-    }
-}
-fn setup(store: &mut EventStore, source: &Source) -> Result<SessionId> {
+
+fn setup(store: &mut EventStore, source: &Authorities) -> Result<SessionId> {
     let seed = SessionSeed::new(
         ProjectId::new("prj_failure").ok_or("project refused")?,
         "/work/failure",
@@ -56,7 +46,7 @@ fn coordinates() -> Result<(ExecutionId, StepNumber)> {
 /// Plant corruption and committed terminals through the existing governed seam.
 fn append(
     store: &mut EventStore,
-    source: &Source,
+    source: &Authorities,
     session: &SessionId,
     kind: &str,
     version: u32,
@@ -84,7 +74,7 @@ fn append(
 }
 fn terminal(
     store: &mut EventStore,
-    source: &Source,
+    source: &Authorities,
     session: &SessionId,
     reason: StepTerminalReason,
 ) -> Result {
@@ -119,7 +109,7 @@ fn diagnosis_survives_restart_and_duplicate_callback_without_resettling() -> Res
         std::process::id()
     ));
     assert!(!path.exists(), "refusing existing witness data");
-    let source = Source::default();
+    let source = authorities();
     let authorities = DeterministicAuthorities::new(&source, &source);
     let mut store = EventStore::open(&path, "failure-notice")?;
     let session = setup(&mut store, &source)?;
@@ -199,7 +189,7 @@ fn diagnosis_survives_restart_and_duplicate_callback_without_resettling() -> Res
 }
 #[test]
 fn a_notice_write_fault_or_terminal_to_notice_crash_gap_keeps_the_terminal() -> Result {
-    let source = Source::default();
+    let source = authorities();
     let authorities = DeterministicAuthorities::new(&source, &source);
     let path = std::env::temp_dir().join(format!(
         "grapt-failure-crash-gap-{}.sqlite",
@@ -250,7 +240,7 @@ fn a_notice_write_fault_or_terminal_to_notice_crash_gap_keeps_the_terminal() -> 
 }
 #[test]
 fn hostile_words_are_refused_and_a_future_closed_code_has_fixed_wording() -> Result {
-    let source = Source::default();
+    let source = authorities();
     let mut store = EventStore::open_in_memory()?;
     let session = setup(&mut store, &source)?;
     let base = serde_json::json!({"sessionID":session.as_str(),"executionID":"exe_failure","step":1,"kind":"step-failure-detail","field":"output","code":"future-code","vendorText":"sk-ant-never-render-this"});
@@ -287,7 +277,7 @@ fn hostile_words_are_refused_and_a_future_closed_code_has_fixed_wording() -> Res
 }
 #[test]
 fn retry_progression_is_closed_bounded_and_agrees_with_the_terminal() -> Result {
-    let source = Source::default();
+    let source = authorities();
     let authorities = DeterministicAuthorities::new(&source, &source);
     let mut store = EventStore::open_in_memory()?;
     let session = setup(&mut store, &source)?;
@@ -358,7 +348,7 @@ fn retry_progression_is_closed_bounded_and_agrees_with_the_terminal() -> Result 
 
 #[test]
 fn future_retry_vocabulary_is_unsupported_without_echoing_the_unknown_word() -> Result {
-    let source = Source::default();
+    let source = authorities();
     let mut store = EventStore::open_in_memory()?;
     let session = setup(&mut store, &source)?;
     let future = serde_json::json!({"sessionID":session.as_str(),"executionID":"exe_future","step":1,"kind":"step-failure-detail","field":"provider","code":"retry-exhausted","attempts":1,"classes":["future-class"],"last_class":"future-class"});
@@ -382,7 +372,7 @@ fn future_retry_vocabulary_is_unsupported_without_echoing_the_unknown_word() -> 
 }
 
 fn admission_refusal_cannot_poison_readback(diagnostic: StepFailureDiagnostic) -> Result {
-    let source = Source::default();
+    let source = authorities();
     let authorities = DeterministicAuthorities::new(&source, &source);
     let mut store = EventStore::open_in_memory()?;
     let session = setup(&mut store, &source)?;
@@ -471,7 +461,7 @@ fn admission_refusal_valid_vocabulary_survives_readback_and_duplicate_delivery()
             }
         }));
     for diagnostic in diagnostics {
-        let source = Source::default();
+        let source = authorities();
         let authorities = DeterministicAuthorities::new(&source, &source);
         let mut store = EventStore::open_in_memory()?;
         let session = setup(&mut store, &source)?;

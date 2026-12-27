@@ -5,6 +5,7 @@
 //! ACP event stream more than its 32 rebinds allow.
 
 use super::*;
+use crate::tmp_guard::Dir;
 
 #[path = "provisional_snapshot_tests.rs"]
 mod provisional_snapshot;
@@ -60,8 +61,7 @@ fn invalidated(subscription: &grapt_api::wire::DogfoodEventSubscription) -> bool
 
 #[test]
 fn a_refused_block_invalidates_subscribers_once_not_per_delta() -> Result<(), String> {
-    let root = std::env::temp_dir().join(format!("grapt-latch-{}", std::process::id()));
-    std::fs::create_dir_all(&root).map_err(|error| error.to_string())?;
+    let root = Dir::new("latch").map_err(|error| error.to_string())?;
     let hub = crate::application::event_hub()?;
     let (mut sink, _gateway) = sink(&root, Arc::clone(&hub))?;
     let first = hub.subscribe_host().map_err(|error| error.to_string())?;
@@ -86,7 +86,6 @@ fn a_refused_block_invalidates_subscribers_once_not_per_delta() -> Result<(), St
         invalidated(&next),
         "a new Step's refusal must still invalidate"
     );
-    let _cleanup = std::fs::remove_dir_all(&root);
     Ok(())
 }
 
@@ -95,8 +94,7 @@ fn a_refused_block_invalidates_subscribers_once_not_per_delta() -> Result<(), St
 /// kind replace each other; the latch stays bounded by the content kinds.
 #[test]
 fn sequential_refused_blocks_never_grow_the_latch_past_one_per_kind() -> Result<(), String> {
-    let root = std::env::temp_dir().join(format!("grapt-latch-bound-{}", std::process::id()));
-    std::fs::create_dir_all(&root).map_err(|error| error.to_string())?;
+    let root = Dir::new("latch-bound").map_err(|error| error.to_string())?;
     let hub = crate::application::event_hub()?;
     let (mut sink, _gateway) = sink(&root, hub)?;
     for block in 0..100 {
@@ -104,7 +102,6 @@ fn sequential_refused_blocks_never_grow_the_latch_past_one_per_kind() -> Result<
         sink.latched_delta(1_000 + block, ContentKind::Reasoning, "thinking ");
     }
     assert_eq!(sink.refused.len(), 2, "{:?}", sink.refused);
-    let _cleanup = std::fs::remove_dir_all(&root);
     Ok(())
 }
 
@@ -115,8 +112,7 @@ fn sequential_refused_blocks_never_grow_the_latch_past_one_per_kind() -> Result<
 /// the frame published before the refusal (its connected frame).
 #[test]
 fn a_bound_refusal_drains_queued_frames_before_ending_the_stream() -> Result<(), String> {
-    let root = std::env::temp_dir().join(format!("grapt-drain-{}", std::process::id()));
-    std::fs::create_dir_all(&root).map_err(|error| error.to_string())?;
+    let root = Dir::new("drain").map_err(|error| error.to_string())?;
     let hub = crate::application::event_hub()?;
     let (sink, _gateway) = sink(&root, Arc::clone(&hub))?;
 
@@ -143,7 +139,6 @@ fn a_bound_refusal_drains_queued_frames_before_ending_the_stream() -> Result<(),
         invalidated(&other),
         "an integrity refusal must close the stream at once"
     );
-    let _cleanup = std::fs::remove_dir_all(&root);
     Ok(())
 }
 
@@ -184,8 +179,7 @@ fn an_at_bound_block_ends_with_an_elided_frame_and_the_stream_lives() -> Result<
         ArtifactDigest, ArtifactId, ArtifactRef, CaptureDisposition, ContentOrdinal,
         NormalizedContentItem,
     };
-    let root = std::env::temp_dir().join(format!("grapt-elision-{}", std::process::id()));
-    std::fs::create_dir_all(&root).map_err(|error| error.to_string())?;
+    let root = Dir::new("elision").map_err(|error| error.to_string())?;
     let cases = [
         (
             ContentKind::Text,
@@ -274,7 +268,6 @@ fn an_at_bound_block_ends_with_an_elided_frame_and_the_stream_lives() -> Result<
         assert_eq!(value["data"]["textBytes"], text.len() as u64);
         assert_eq!(value["data"]["textSha256"], digest.as_str());
     }
-    let _cleanup = std::fs::remove_dir_all(&root);
     Ok(())
 }
 
@@ -292,8 +285,7 @@ fn an_at_bound_block_ends_with_an_elided_frame_and_the_stream_lives() -> Result<
 #[test]
 fn a_ceiling_sized_delta_of_worst_case_text_fits_one_live_event() -> Result<(), String> {
     use grapt_store::event::session_message::{ContentBlockKind, ContentBlockOpenedFact};
-    let root = std::env::temp_dir().join(format!("grapt-coalesce-{}", std::process::id()));
-    std::fs::create_dir_all(&root).map_err(|error| error.to_string())?;
+    let root = Dir::new("coalesce").map_err(|error| error.to_string())?;
     let hub = crate::application::event_hub()?;
     let (mut sink, _gateway) = sink(&root, Arc::clone(&hub))?;
     let subscriber = hub.subscribe_host().map_err(|error| error.to_string())?;
@@ -333,7 +325,6 @@ fn a_ceiling_sized_delta_of_worst_case_text_fits_one_live_event() -> Result<(), 
         delta.len(),
         grapt_api::wire::MAX_SSE_EVENT_BYTES
     );
-    let _cleanup = std::fs::remove_dir_all(&root);
     Ok(())
 }
 
@@ -341,18 +332,7 @@ fn a_ceiling_sized_delta_of_worst_case_text_fits_one_live_event() -> Result<(), 
 async fn a_hosted_tool_publishes_its_committed_v2_opening_and_terminal(
 ) -> Result<(), Box<dyn std::error::Error>> {
     use grapt_runtime::AttemptOwner as _;
-    struct Profile(PathBuf);
-    impl Drop for Profile {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-    let path = std::env::temp_dir().join(format!(
-        "grapt-hosted-publication-{}",
-        OsRandomIds::seed()?.instance()
-    ));
-    std::fs::create_dir(&path)?;
-    let profile = Profile(path);
+    let profile = Dir::new("hosted-publication")?;
     let hub = crate::application::event_hub()?;
     let (sink, _gateway) = sink(&profile.0, hub.clone())?;
     let publication = sink.publication.clone();
@@ -435,8 +415,7 @@ async fn a_hosted_tool_publishes_its_committed_v2_opening_and_terminal(
 #[test]
 fn a_retried_attempt_rewinds_its_public_ordinals_and_invalidates_once_seen() -> Result<(), String> {
     use grapt_store::event::session_message::{ContentBlockKind, ContentBlockOpenedFact};
-    let root = std::env::temp_dir().join(format!("grapt-retry-{}", std::process::id()));
-    std::fs::create_dir_all(&root).map_err(|error| error.to_string())?;
+    let root = Dir::new("retry").map_err(|error| error.to_string())?;
     let message: MessageId = "msg_retry_witness".parse().map_err(|_| "message refused")?;
     let attempt = PhysicalAttemptId::new("pat_retry_witness").ok_or("attempt refused")?;
     for published in [true, false] {
@@ -478,15 +457,13 @@ fn a_retried_attempt_rewinds_its_public_ordinals_and_invalidates_once_seen() -> 
             "only a block a subscriber saw makes it reload"
         );
     }
-    let _cleanup = std::fs::remove_dir_all(&root);
     Ok(())
 }
 
 #[test]
 fn bound_refused_block_and_tool_input_deltas_emit_throttled_progress_pulses() -> Result<(), String>
 {
-    let root = std::env::temp_dir().join(format!("grapt-pulse-{}", std::process::id()));
-    std::fs::create_dir_all(&root).map_err(|error| error.to_string())?;
+    let root = Dir::new("pulse").map_err(|error| error.to_string())?;
     let hub = crate::application::event_hub()?;
     let (mut sink, _gateway) = sink(&root, Arc::clone(&hub))?;
 
@@ -578,6 +555,5 @@ fn bound_refused_block_and_tool_input_deltas_emit_throttled_progress_pulses() ->
         "ToolInputDelta pulse must not publish session.status: {frames:?}"
     );
 
-    let _cleanup = std::fs::remove_dir_all(&root);
     Ok(())
 }

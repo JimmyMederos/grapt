@@ -1,17 +1,10 @@
 use super::*;
+use crate::test_clock::FixedClock;
 use grapt_provider::{CodexToolText, ImageDetail, ImageMedia, InputImage, InputImages};
 use grapt_session::inbox::{AdmitRequest, Inbox, PromoteScope, SyntheticAdmitRequest};
 use grapt_store::artifact::{ArtifactKind, ArtifactStore, CaptureBound, Sensitivity};
 use grapt_store::AggregateId;
-use grapt_types::{ClockAuthority, DeliveryMode, EventId, EventVersion, Timestamp};
-
-#[derive(Debug)]
-struct TestClock;
-impl ClockAuthority for TestClock {
-    fn now(&self) -> Timestamp {
-        Timestamp::from_millis(1_788_220_800_000)
-    }
-}
+use grapt_types::{DeliveryMode, EventId, EventVersion};
 
 struct TestHost {
     image_dims: Option<(u32, u32)>,
@@ -154,8 +147,9 @@ fn open_fixture(
 > {
     let dir = std::env::temp_dir().join(format!("grapt-pm-{label}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    let artifacts = FilesystemArtifactStore::open(&dir, b"k".to_vec(), Box::new(TestClock))
-        .map_err(|e| e.to_string())?;
+    let artifacts =
+        FilesystemArtifactStore::open(&dir, b"k".to_vec(), Box::new(FixedClock(1_788_220_800_000)))
+            .map_err(|e| e.to_string())?;
     let mut store = EventStore::open_in_memory().map_err(|e| e.to_string())?;
     let session: SessionId = format!("ses_pm_{label}")
         .parse()

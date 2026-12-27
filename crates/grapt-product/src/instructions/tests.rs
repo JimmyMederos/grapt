@@ -1,5 +1,7 @@
 use super::*;
 use crate::application::test_gateway::TestGateway;
+use crate::test_clock::FixedClock;
+use crate::tmp_guard::Dir;
 use grapt_store::{AggregateId, EventStore};
 use grapt_types::{IdToken, Timestamp};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -15,28 +17,14 @@ impl IdAuthority for Ids {
             .unwrap_or_else(|| panic!("fixture ID invalid"))
     }
 }
-#[derive(Debug)]
-struct Clock;
-impl ClockAuthority for Clock {
-    fn now(&self) -> Timestamp {
-        Timestamp::from_millis(1_000)
-    }
-}
-
-static NEXT: AtomicU64 = AtomicU64::new(0);
 struct Fixture {
-    root: PathBuf,
+    root: Dir,
     effective: EffectiveInstructions,
     inbox: TestGateway,
 }
 impl Fixture {
     fn new() -> Result<Self, Box<dyn std::error::Error>> {
-        let root = std::env::temp_dir().join(format!(
-            "grapt-scc-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir(&root)?;
+        let root = Dir::new("scc")?;
         std::fs::create_dir(root.join("project"))?;
         std::fs::create_dir(root.join("project/sub"))?;
         std::fs::create_dir(root.join("config"))?;
@@ -58,7 +46,7 @@ impl Fixture {
             gateway: inbox.gateway(),
             session,
             ids: Arc::new(Ids::default()),
-            clock: Arc::new(Clock),
+            clock: Arc::new(FixedClock(1_000)),
         };
         Ok(Self {
             root,
@@ -91,11 +79,6 @@ impl Fixture {
                 InstructionService::history(inbox.store(), &session).map_err(|e| e.to_string())
             })??
             .ok_or_else(|| "missing baseline".to_owned())
-    }
-}
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.root);
     }
 }
 fn text(prepared: &PreparedInstructions) -> String {

@@ -1,6 +1,8 @@
 //! Fixtures for the continuation tests: a promoted input and an empty
 //! durable continuation over scratch storage.
 use super::*;
+use crate::test_clock::FixedClock;
+use crate::tmp_guard::Dir;
 
 /// Run `work` on `gateway`'s writer thread and wait for it.
 #[cfg(test)]
@@ -54,19 +56,8 @@ pub(crate) fn promote_test_input(
 }
 
 #[cfg(test)]
-#[derive(Debug)]
-struct TestClock;
-
-#[cfg(test)]
-impl grapt_types::ClockAuthority for TestClock {
-    fn now(&self) -> grapt_types::Timestamp {
-        grapt_types::Timestamp::from_millis(1_788_220_800_000)
-    }
-}
-
-#[cfg(test)]
 pub(crate) struct TestContinuationScratch {
-    root: std::path::PathBuf,
+    root: Dir,
     _gateway: crate::application::test_gateway::TestGateway,
 }
 
@@ -77,13 +68,6 @@ impl std::fmt::Debug for TestContinuationScratch {
             .debug_tuple("TestContinuationScratch")
             .field(&self.root)
             .finish()
-    }
-}
-
-#[cfg(test)]
-impl Drop for TestContinuationScratch {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.root);
     }
 }
 
@@ -119,19 +103,10 @@ impl DurableContinuation {
         earlier: &[&str],
         prompt: &str,
     ) -> Result<(Self, TestContinuationScratch), String> {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-
         use grapt_store::AggregateId;
 
-        static ORDINAL: AtomicUsize = AtomicUsize::new(0);
-
-        let ordinal = ORDINAL.fetch_add(1, Ordering::Relaxed);
-        let root = std::env::temp_dir().join(format!(
-            "grapt-d2a-continuation-{}-{label}-{ordinal}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).map_err(|error| error.to_string())?;
+        let root =
+            Dir::new(&format!("d2a-continuation-{label}")).map_err(|error| error.to_string())?;
         let session = "ses_d2a_plan"
             .parse::<SessionId>()
             .map_err(|error| error.to_string())?;
@@ -148,7 +123,7 @@ impl DurableContinuation {
             FilesystemArtifactStore::open(
                 root.join("artifacts"),
                 b"d2a-continuation-test-key".to_vec(),
-                Box::new(TestClock),
+                Box::new(FixedClock(1_788_220_800_000)),
             )
             .map_err(|error| error.to_string())?,
         );

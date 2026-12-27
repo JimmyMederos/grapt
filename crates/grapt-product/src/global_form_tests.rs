@@ -1,9 +1,10 @@
 //! Application boundary witness; network/retained witnesses remain separate.
 use super::*;
+use crate::application::test_provider::{git_root, target};
 use grapt_extensions::mcp::{elicitation::FormProducer, sink::McpEventSink};
 use grapt_mcp::host::channel::ServerRequestHandler;
 use grapt_types::*;
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{sync::Arc, time::Duration};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -16,65 +17,10 @@ fn lookup_error(error: FormLookupApplicationError) -> String {
     }
 }
 
-fn target() -> Result<ResolvedModelTarget, String> {
-    let provider = ProviderId::new("fixture").ok_or("provider")?;
-    let model = ModelId::new("fixture").ok_or("model")?;
-    let catalog = ModelCatalog::load(
-        ModelCatalogVersion::new("fixture").ok_or("catalog version")?,
-        vec![ModelCatalogRecord::new(
-            provider.clone(),
-            model.clone(),
-            BaseModelId::new("fixture").ok_or("base")?,
-            ModelFamilyId::new("fixture").ok_or("family")?,
-            None,
-        )],
-    )
-    .ok_or("catalog")?;
-    ModelRegistry::install(catalog)
-        .issue(
-            &provider,
-            &model,
-            None,
-            RoutingRequest {
-                route: ModelRouteId::new("fixture").ok_or("route")?,
-                account: AccountId::new("fixture").ok_or("account")?,
-                credential_version: CredentialVersion::new("fixture")
-                    .ok_or("credential version")?,
-                policy: PolicyVersion::new("fixture").ok_or("policy")?,
-            },
-        )
-        .map_err(|error| format!("target: {error:?}"))
-}
-
-struct Root(PathBuf);
-impl Root {
-    fn new() -> Result<Self, Box<dyn std::error::Error>> {
-        let ids = grapt_store::OsRandomIds::seed()?;
-        let root = std::env::temp_dir().join(format!("global-form-api-{}", ids.mint().as_str()));
-        std::fs::create_dir(&root)?;
-        let root = Self(root);
-        let initialized = std::process::Command::new("git")
-            .env("GIT_CEILING_DIRECTORIES", std::env::temp_dir())
-            .args(["init", "--quiet"])
-            .arg(&root.0)
-            .status()?;
-        if !initialized.success() {
-            return Err("global form fixture Git boundary could not be initialized".into());
-        }
-        Ok(root)
-    }
-}
-impl Drop for Root {
-    fn drop(&mut self) {
-        // This fresh minted fixture root owns its Git metadata and artifacts.
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 #[tokio::test]
 async fn application_forms_validate_location_and_resume_the_originating_request() -> TestResult {
-    let root = Root::new()?;
-    let other = Root::new()?;
+    let root = git_root("global-form-api")?;
+    let other = git_root("global-form-api")?;
     let hub = crate::application::event_hub()?;
     let store = grapt_store::EventStore::open(&root.0.join("forms.sqlite3"), "form-fixture")?;
     let pool = store.read_pool()?.ok_or("form reader pool missing")?;
@@ -199,7 +145,7 @@ async fn assert_reads_unavailable(
 #[tokio::test]
 async fn a_framing_call_reaches_the_durable_form_event_and_its_absence_is_absent() -> TestResult {
     use grapt_store::form::global::CallDispatch;
-    let root = Root::new()?;
+    let root = git_root("global-form-api")?;
     let hub = crate::application::event_hub()?;
     let (app, _driver) = crate::application::test_provider::open(
         &root.0,
@@ -273,7 +219,7 @@ async fn a_framing_call_reaches_the_durable_form_event_and_its_absence_is_absent
 
 #[tokio::test]
 async fn auth_composition_preserves_provider_startup_with_a_fresh_profile() -> TestResult {
-    let root = Root::new()?;
+    let root = git_root("global-form-api")?;
     let profile = root.0.join("fresh-profile");
     assert!(!profile.exists());
     let (app, driver) = crate::application::test_provider::open(
@@ -292,7 +238,7 @@ async fn auth_composition_preserves_provider_startup_with_a_fresh_profile() -> T
 
 #[tokio::test]
 async fn startup_form_list_and_lookup_preserve_the_same_reply_guard_input() -> TestResult {
-    let root = Root::new()?;
+    let root = git_root("global-form-api")?;
     let (app, _driver) = crate::application::test_provider::open(
         &root.0,
         grapt_store::EventStore::open_in_memory()?,

@@ -20,7 +20,8 @@ mod secondary_accounts;
 mod store;
 
 #[cfg(test)]
-mod scratch_root;
+#[path = "../../../test-support/tmp_guard.rs"]
+mod tmp_guard;
 
 use std::path::Path;
 

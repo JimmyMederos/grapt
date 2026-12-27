@@ -8,6 +8,7 @@ use grapt_store::EventStore;
 use grapt_types::SessionId;
 
 use crate::session_list_support;
+use crate::tmp_guard::Dir;
 use session_list_support::{criteria, insert};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -135,9 +136,7 @@ fn a_run_longer_than_the_skip_bound_continues_on_the_next_page() -> TestResult {
 
 #[test]
 fn a_store_with_a_corrupt_session_row_still_opens_and_lists() -> TestResult {
-    let dir = std::env::temp_dir().join(format!("grapt-list-degrade-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir)?;
+    let dir = Dir::new("list-degrade")?;
     let db = dir.join("store.sqlite3");
     {
         let store = EventStore::open(&db, "0.0.1")?;
@@ -184,7 +183,6 @@ fn a_store_with_a_corrupt_session_row_still_opens_and_lists() -> TestResult {
     assert_eq!(page.items()[0].key.session_id().as_str(), "ses_ok");
     assert_eq!(page.degraded().len(), 1);
     drop(reopened);
-    let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
 

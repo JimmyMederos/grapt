@@ -4,7 +4,7 @@ use super::{
     write_sso_cache, Context, Env, Failure, RefreshLock, MAX_FILE_BYTES,
 };
 use crate::aws::profile::Sso;
-use std::path::PathBuf;
+use crate::tmp_guard::Dir;
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -244,16 +244,9 @@ fn sts_and_sso_replies_yield_complete_credentials_only() -> TestResult {
     Ok(())
 }
 
-struct Home(PathBuf);
-impl Drop for Home {
-    fn drop(&mut self) {
-        let _removed = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 #[tokio::test]
 async fn sso_tokens_are_read_from_the_cache_and_expired_ones_refuse() -> TestResult {
-    let home = Home(std::env::temp_dir().join(format!("grapt-aws-sso-{}", std::process::id())));
+    let home = Dir::new("aws-sso")?;
     let cache = home.0.join(".aws/sso/cache");
     std::fs::create_dir_all(&cache)?;
     // SHA-1 of the start URL names a legacy profile's cache file.
@@ -344,9 +337,7 @@ async fn an_sso_region_that_is_not_a_region_never_names_a_host() -> TestResult {
 
 #[tokio::test]
 async fn concurrent_cache_refreshes_each_land_without_unlinking_another() -> TestResult {
-    let home =
-        Home(std::env::temp_dir().join(format!("grapt-aws-sso-stage-{}", std::process::id())));
-    std::fs::create_dir_all(&home.0)?;
+    let home = Dir::new("aws-sso-stage")?;
     let path = home.0.join("token.json");
     let writes = (0..16).map(|index| {
         let path = path.clone();
@@ -373,9 +364,7 @@ async fn concurrent_cache_refreshes_each_land_without_unlinking_another() -> Tes
 
 #[tokio::test]
 async fn reads_are_bounded_by_the_bytes_read_not_a_prior_size_check() -> TestResult {
-    let home =
-        Home(std::env::temp_dir().join(format!("grapt-aws-read-bound-{}", std::process::id())));
-    std::fs::create_dir_all(&home.0)?;
+    let home = Dir::new("aws-read-bound")?;
     let path = home.0.join("large");
     let limit = usize::try_from(MAX_FILE_BYTES)?;
     std::fs::write(&path, vec![b'a'; limit])?;
@@ -392,9 +381,7 @@ fn sso_cache_at_size(size: usize) -> serde_json::Map<String, serde_json::Value> 
 
 #[tokio::test]
 async fn sso_cache_at_the_read_bound_is_published_and_readable() -> TestResult {
-    let home =
-        Home(std::env::temp_dir().join(format!("grapt-aws-sso-limit-{}", std::process::id())));
-    tokio::fs::create_dir_all(&home.0).await?;
+    let home = Dir::new("aws-sso-limit")?;
     let path = home.0.join("token.json");
     let limit = usize::try_from(MAX_FILE_BYTES)?;
     let cached = sso_cache_at_size(limit);
@@ -412,9 +399,7 @@ async fn sso_cache_at_the_read_bound_is_published_and_readable() -> TestResult {
 
 #[tokio::test]
 async fn sso_cache_one_byte_over_the_read_bound_preserves_the_existing_file() -> TestResult {
-    let home =
-        Home(std::env::temp_dir().join(format!("grapt-aws-sso-oversize-{}", std::process::id())));
-    tokio::fs::create_dir_all(&home.0).await?;
+    let home = Dir::new("aws-sso-oversize")?;
     let path = home.0.join("token.json");
     let limit = usize::try_from(MAX_FILE_BYTES)?;
     let original = serde_json::to_vec(&sso_cache_at_size(limit))?;
@@ -576,8 +561,7 @@ async fn busy_credential_services_are_retried_then_transient() -> TestResult {
 /// whether that holder is a task here or another process.
 #[tokio::test]
 async fn a_waiting_sso_refresh_reuses_the_token_another_holder_wrote() -> TestResult {
-    let home =
-        Home(std::env::temp_dir().join(format!("grapt-aws-sso-lock-{}", std::process::id())));
+    let home = Dir::new("aws-sso-lock")?;
     let sso = Sso {
         session_name: Some("synthetic-session".into()),
         region: "us-east-1".into(),
@@ -750,11 +734,7 @@ async fn explicit_profile_environment_or_container_source_never_falls_back_to_im
     });
 
     for credential_source in ["Environment", "EcsContainer"] {
-        let dir = Home(std::env::temp_dir().join(format!(
-            "grapt-aws-no-imds-{}-{credential_source}",
-            std::process::id()
-        )));
-        std::fs::create_dir_all(&dir.0)?;
+        let dir = Dir::new(&format!("aws-no-imds-{credential_source}"))?;
         let config_path = dir.0.join("config");
         std::fs::write(
             &config_path,

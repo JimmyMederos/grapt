@@ -1,13 +1,8 @@
 //! Public ADC admission uses isolated synthetic sources, never the host account.
+use crate::tmp_guard::Dir;
 use serde_json::json;
-use std::{path::PathBuf, process::Command};
+use std::process::Command;
 type TestResult = Result<(), Box<dyn std::error::Error>>;
-struct Fixture(PathBuf);
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _cleanup = std::fs::remove_dir_all(&self.0);
-    }
-}
 fn run(name: &str) -> TestResult {
     const CHILD: &str = "GRAPT_ADC_SOURCE_CHILD";
     if std::env::var(CHILD).as_deref() == Ok(name) {
@@ -17,9 +12,7 @@ fn run(name: &str) -> TestResult {
         );
         return Ok(());
     }
-    let path = std::env::temp_dir().join(format!("grapt-adc-source-{}-{name}", std::process::id()));
-    std::fs::create_dir(&path)?;
-    let root = Fixture(std::fs::canonicalize(path)?);
+    let root = Dir::new(&format!("adc-source-{name}"))?.canonical()?;
     let helper = json!({"type":"external_account", "audience":"fixture", "subject_token_type":"urn:ietf:params:oauth:token-type:jwt",
         "token_url":"https://sts.googleapis.com/v1/token", "credential_source":{"executable":{"command":"echo launched > helper-launched", "timeout_millis":5000}}});
     let value = if name.contains("impersonated") {

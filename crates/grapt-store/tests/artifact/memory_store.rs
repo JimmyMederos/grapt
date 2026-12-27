@@ -1,22 +1,16 @@
 //! Public volatile-store behavior without any filesystem setup or temporary root.
+use crate::test_clock::FixedClock;
 use grapt_store::artifact::{
     ArtifactKind, ArtifactStore, CaptureBound, CaptureError, CarryDigestBudget, CarryObservation,
     FetchError, FilesystemArtifactStore, ReadBudget, Sensitivity, StatError, Verified,
 };
-use grapt_types::{ArtifactRef, CaptureDisposition, ClockAuthority, Timestamp};
-
-#[derive(Debug)]
-struct FrozenClock;
-impl ClockAuthority for FrozenClock {
-    fn now(&self) -> Timestamp {
-        Timestamp::from_millis(17)
-    }
-}
+use grapt_types::{ArtifactRef, CaptureDisposition, Timestamp};
 
 #[test]
 fn volatile_clones_share_verified_bounded_artifacts_without_persistence(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let store = FilesystemArtifactStore::in_memory(b"memory-key".to_vec(), Box::new(FrozenClock));
+    let store =
+        FilesystemArtifactStore::in_memory(b"memory-key".to_vec(), Box::new(FixedClock(17)));
     struct BrokenSource;
     impl std::io::Read for BrokenSource {
         fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
@@ -104,7 +98,8 @@ fn volatile_clones_share_verified_bounded_artifacts_without_persistence(
     drop(store);
     assert!(shared.fetch(reference, 0, page_budget).is_ok());
     drop(shared);
-    let fresh = FilesystemArtifactStore::in_memory(b"memory-key".to_vec(), Box::new(FrozenClock));
+    let fresh =
+        FilesystemArtifactStore::in_memory(b"memory-key".to_vec(), Box::new(FixedClock(17)));
     assert_eq!(fresh.stat(reference.id()), Err(StatError::Unavailable));
     assert_eq!(
         fresh.observe_carried(reference, &mut budget),

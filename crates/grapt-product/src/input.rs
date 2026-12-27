@@ -363,6 +363,8 @@ pub(crate) fn read_provider_error_text(path: &Path) -> Result<bool, ProductRefus
 
 #[cfg(test)]
 mod tests {
+    use crate::tmp_guard::Dir;
+
     #[test]
     fn enum_and_unknown_key_diagnostics_keep_bounded_ascii_tokens(
     ) -> Result<(), Box<dyn std::error::Error>> {
@@ -375,9 +377,7 @@ mod tests {
     #[test]
     fn config_refusals_name_positions_without_authored_input(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let root =
-            std::env::temp_dir().join(format!("grapt-config-refusal-{}", std::process::id()));
-        std::fs::create_dir(&root)?;
+        let root = Dir::new("config-refusal")?;
         let path = root.join("service.conf");
         for input in [
             "slot=product\napi_key sk-test-123456\n",
@@ -406,9 +406,7 @@ mod tests {
     #[test]
     fn the_prompt_cache_scope_is_optional_and_its_token_is_checked_at_launch(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let root =
-            std::env::temp_dir().join(format!("grapt-config-cache-scope-{}", std::process::id()));
-        std::fs::create_dir(&root)?;
+        let root = Dir::new("config-cache-scope")?;
         let path = root.join("service.conf");
         let base = "slot=product\ninstance=i\nenvironment=e\nversion=0.1.0\nserve_window_ms=1\nprovider_mode=production\nprovider_connect_ms=1\nprovider_response_head_ms=1\nprovider_active_attempts=1\n";
         let without_legacy = base.replace("provider_active_attempts=1\n", "");
@@ -440,9 +438,7 @@ mod tests {
     #[test]
     fn provider_error_text_is_optional_off_and_strictly_boolean(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let root =
-            std::env::temp_dir().join(format!("grapt-error-text-config-{}", std::process::id()));
-        std::fs::create_dir(&root)?;
+        let root = Dir::new("error-text-config")?;
         let path = root.join("service.conf");
         let base = "slot=product\ninstance=i\nenvironment=e\nversion=0.1.0\nserve_window_ms=1\nprovider_mode=production\nprovider_connect_ms=1\nprovider_response_head_ms=1\nprovider_active_attempts=1\n";
         for (flag, on) in [

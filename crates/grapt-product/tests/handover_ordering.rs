@@ -18,25 +18,20 @@
 //! have SURVIVED while every assertion still passed. The retirement waits
 //! precisely so this witness has something to detect.
 
+#[path = "../../../test-support/test_clock.rs"]
+mod test_clock;
+
 use std::path::Path;
 use std::process::{Child, Command};
 use std::time::Duration;
 
 use grapt_release::{fingerprint_file, rehearse};
 use grapt_types::{MigrationEligibility, MigrationId};
+use test_clock::FixedClock;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 const PYTHON: &str = if cfg!(windows) { "python" } else { "python3" };
-
-#[derive(Debug)]
-struct FixedClock;
-
-impl grapt_types::ClockAuthority for FixedClock {
-    fn now(&self) -> grapt_types::Timestamp {
-        grapt_types::Timestamp::from_millis(1_788_000_000_123)
-    }
-}
 
 fn python(script: &str, source: &Path) -> Command {
     let mut command = Command::new(PYTHON);
@@ -50,7 +45,7 @@ fn audit(source: &Path, scratch: &Path, id: &str) -> TestResult<MigrationEligibi
         &scratch.join("run"),
         MigrationId::new(id).ok_or("run id")?,
         "secode-rust@0aede982",
-        &FixedClock,
+        &FixedClock(1_788_000_000_123),
     )?;
     Ok(rehearsal.lowered_eligibility()?)
 }

@@ -3,7 +3,7 @@ use super::*;
 
 #[test]
 fn walks_step_around_credential_stores_unless_the_store_is_the_scope() -> Result<(), String> {
-    let scratch = Scratch::new("private-paths")?;
+    let scratch = scratch_dir("private-paths")?;
     let root = &scratch.0;
     let io = |error: std::io::Error| error.to_string();
     std::fs::create_dir_all(root.join("home/.ssh")).map_err(io)?;

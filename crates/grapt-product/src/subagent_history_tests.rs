@@ -60,7 +60,7 @@ fn source_call(
 #[test]
 fn forked_admission_preserves_the_permission_ceiling_mode_placement_and_requested_agent(
 ) -> TestResult {
-    let root = Root::new()?;
+    let root = fixture_root()?;
     let (app, _driver) = crate::application::test_provider::open(
         &root.0,
         grapt_store::EventStore::open_in_memory()?,
@@ -124,7 +124,7 @@ fn forked_admission_preserves_the_permission_ceiling_mode_placement_and_requeste
 
 #[test]
 fn a_history_source_must_match_the_admitting_tool_call_before_any_child_is_written() -> TestResult {
-    let root = Root::new()?;
+    let root = fixture_root()?;
     let (app, _driver) = crate::application::test_provider::open(
         &root.0,
         grapt_store::EventStore::open_in_memory()?,
@@ -159,7 +159,7 @@ fn a_history_source_must_match_the_admitting_tool_call_before_any_child_is_writt
 
 #[test]
 fn historical_operation_mail_does_not_become_a_child_receipt_or_wake() -> TestResult {
-    let root = Root::new()?;
+    let root = fixture_root()?;
     let (app, _driver) = crate::application::test_provider::open(
         &root.0,
         grapt_store::EventStore::open_in_memory()?,
@@ -314,7 +314,7 @@ fn present_historical_result(app: &ServerApplication, parent: &SessionId) -> Tes
 
 #[tokio::test]
 async fn history_fork_uses_the_prepared_detached_worktree() -> TestResult {
-    let root = Root::new()?;
+    let root = fixture_root()?;
     super::worktree::commit_source(&root.0)?;
     std::fs::write(root.0.join("nested/file.txt"), "parent edit")?;
     let (app, _driver) = crate::application::test_provider::open(

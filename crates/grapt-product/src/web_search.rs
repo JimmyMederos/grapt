@@ -73,20 +73,12 @@ fn resolve(sources: &CatalogSources) -> Result<Option<WebSearchSpec>, WebSearchC
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tmp_guard::Dir;
     use grapt_extensions::CatalogEnvironment;
     type TestResult = Result<(), Box<dyn std::error::Error>>;
-    struct Scratch(std::path::PathBuf);
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
     #[test]
     fn repository_settings_cannot_enable_or_widen_user_owned_search() -> TestResult {
-        let root = Scratch(std::env::temp_dir().join(format!(
-            "grapt-native-search-{}",
-            grapt_store::OsRandomIds::seed()?.instance()
-        )));
+        let root = Dir::new("native-search")?;
         let profile = root.0.join("service");
         let repo = root.0.join("repo");
         std::fs::create_dir_all(&profile)?;

@@ -6,6 +6,7 @@
 //! so the counter counts the commits,
 //! and with them the journal and database syncs, this initialization pays.
 
+use crate::tmp_guard::Dir;
 use grapt_store::EventStore;
 use std::path::Path;
 
@@ -22,12 +23,7 @@ fn change_counter(database: &Path) -> TestResult<u32> {
 
 #[test]
 fn the_inbox_schema_is_created_in_one_commit_and_kept_in_none() -> TestResult {
-    let root =
-        std::env::temp_dir().join(format!("grapt-inbox-schema-commit-{}", std::process::id()));
-    if root.exists() {
-        std::fs::remove_dir_all(&root)?;
-    }
-    std::fs::create_dir_all(&root)?;
+    let root = Dir::new("inbox-schema-commit")?;
     let database = root.join("store.db");
     let store = EventStore::open(&database, "0.1.0")?;
     // This counter measures rollback-journal commits, not writes retained in WAL.
@@ -100,12 +96,7 @@ fn a_current_inbox_schema_takes_no_write_lock() -> TestResult {
 /// lock again. The table list is read from a fresh store, not restated here.
 #[test]
 fn every_inbox_object_is_part_of_the_settled_check() -> TestResult {
-    let bare_root =
-        std::env::temp_dir().join(format!("grapt-inbox-schema-bare-{}", std::process::id()));
-    if bare_root.exists() {
-        std::fs::remove_dir_all(&bare_root)?;
-    }
-    std::fs::create_dir_all(&bare_root)?;
+    let bare_root = Dir::new("inbox-schema-bare")?;
     let tables = |path: &std::path::Path| -> TestResult<std::collections::BTreeSet<String>> {
         let connection = rusqlite::Connection::open(path)?;
         let mut statement = connection.prepare(

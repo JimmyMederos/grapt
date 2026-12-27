@@ -1,13 +1,7 @@
 use super::*;
+use crate::test_clock::FixedClock;
 use std::time::Duration;
 use tokio::io::AsyncReadExt;
-#[derive(Debug)]
-struct FixedClock;
-impl grapt_types::ClockAuthority for FixedClock {
-    fn now(&self) -> grapt_types::Timestamp {
-        grapt_types::Timestamp::from_millis(1)
-    }
-}
 fn params_at(bytes: usize) -> Result<Value, Box<dyn std::error::Error>> {
     let mut params = json!({"sessionId":"ses_frame", "update":{
         "sessionUpdate":"tool_call_update", "toolCallId":"call_frame", "status":"completed",
@@ -38,7 +32,7 @@ async fn send(
     let (outbound, inbound) = mpsc::channel(1);
     let peer = Peer::new(outbound, maximum);
     let (output, mut reader) = tokio::io::duplex(maximum.saturating_add(1));
-    let observer = super::super::timing::AcpTiming::bounded(Arc::new(FixedClock));
+    let observer = super::super::timing::AcpTiming::bounded(Arc::new(FixedClock(1)));
     let diagnostics = DiagnosticOutput::start(tokio::io::sink(), Arc::clone(&observer));
     let writer = tokio::spawn(write_output(
         inbound,

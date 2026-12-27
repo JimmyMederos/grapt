@@ -3,6 +3,7 @@
 use super::tests::{initialize, seed, Clock, ConservativePermissions, Ids};
 use super::*;
 use crate::inbox::{AdmitRequest, Inbox, PromoteScope};
+use crate::tmp_guard::Dir;
 use crate::{execution, SessionHistoryStore};
 use grapt_store::artifact::{
     ArtifactKind, ArtifactStore, CaptureBound, FilesystemArtifactStore, ReadBudget, Sensitivity,
@@ -21,13 +22,6 @@ use grapt_types::{
 
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-struct Fixture(PathBuf);
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _cleanup = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 fn run_offline(
     command: &CleanupCommand,
     engine_version: &str,
@@ -39,13 +33,7 @@ fn run_offline(
 
 #[test]
 fn public_cleanup_tombstones_completed_work_without_discarding_history_or_pending_work() -> Result {
-    let directory = std::env::temp_dir().join(format!(
-        "grapt-session-cleanup-worked-{}",
-        std::process::id()
-    ));
-    // Refuse a collision; never clear a directory this fixture did not create.
-    std::fs::create_dir(&directory)?;
-    let fixture = Fixture(directory);
+    let fixture = Dir::new("session-cleanup-worked")?;
     let database = fixture.0.join("database.sqlite3");
     let ids = Ids::default();
     let WorkedCleanup {
@@ -392,7 +380,7 @@ fn record_tool_input(
     Ok(())
 }
 
-fn cleanup_args(fixture: &Fixture, current: &SessionId, apply: bool) -> Result<CleanupCommand> {
+fn cleanup_args(fixture: &Dir, current: &SessionId, apply: bool) -> Result<CleanupCommand> {
     let mut argv = vec![
         "--service",
         fixture.0.to_str().ok_or("UTF-8 path")?,
@@ -440,12 +428,7 @@ fn assert_work_preserved(
 
 #[test]
 fn public_cleanup_preserves_current_inbox_audit_and_its_sessions() -> Result {
-    let directory = std::env::temp_dir().join(format!(
-        "grapt-session-cleanup-audit-{}",
-        std::process::id()
-    ));
-    std::fs::create_dir(&directory)?;
-    let fixture = Fixture(directory);
+    let fixture = Dir::new("session-cleanup-audit")?;
     let database = fixture.0.join("database.sqlite3");
     let ids = Ids::default();
     let mut owned = EventStore::open_owned_with_authorities(

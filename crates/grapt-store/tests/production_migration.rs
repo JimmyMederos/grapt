@@ -12,41 +12,31 @@
 
 use operational_composition::downgrade_event_tables;
 
+use crate::test_clock::FixedClock;
+use crate::tmp_guard::Dir;
 use grapt_store::{
     AggregateId, AttemptRecordCeiling, CompactionAttempt, EventStore, MailboxPageEntry,
     MigrationOutcome, Projector, ReserveInput, TerminalCoordinates, WriteError,
 };
 use grapt_types::{
     ArtifactDigest, ArtifactId, ArtifactRef, AttemptOrdinal, BoundedAttemptId, BoundedSessionId,
-    ClockAuthority, CompactionDescriptor, CompactionDescriptorParts, CompactionId,
-    CompactionSummary, CompactionTrigger, ContextEpoch, ContextWindowId, DurableAttemptReceipt,
-    EventId, LostEffect, MailboxBody, MailboxCursor, MailboxMessageId, MailboxSourceCursor,
-    NextRequestRef, PhysicalAttemptId, ProtocolVersion, ReceiptDisposition, RequestSentMarker,
-    ReservedMarker, RetainedHistory, RetentionPolicyVersion, SeatMailboxMessage, SeatMessageKind,
-    SeatRecipientId, SessionId, StepNumber, Timestamp,
+    CompactionDescriptor, CompactionDescriptorParts, CompactionId, CompactionSummary,
+    CompactionTrigger, ContextEpoch, ContextWindowId, DurableAttemptReceipt, EventId, LostEffect,
+    MailboxBody, MailboxCursor, MailboxMessageId, MailboxSourceCursor, NextRequestRef,
+    PhysicalAttemptId, ProtocolVersion, ReceiptDisposition, RequestSentMarker, ReservedMarker,
+    RetainedHistory, RetentionPolicyVersion, SeatMailboxMessage, SeatMessageKind, SeatRecipientId,
+    SessionId, StepNumber, Timestamp,
 };
 use rusqlite::Connection;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-/// A clock whose reading is a known constant, so a durable journal timestamp
-/// can be asserted rather than merely observed to be "recent".
-#[derive(Debug)]
-struct FrozenClock(i64);
-
-impl ClockAuthority for FrozenClock {
-    fn now(&self) -> Timestamp {
-        Timestamp::from_millis(self.0)
-    }
-}
-
+/// The migration clock's reading, so a durable journal timestamp can be
+/// asserted rather than merely observed to be "recent".
 const FROZEN_MS: i64 = 1_786_060_800_123;
 
-fn scratch(name: &str) -> Result<std::path::PathBuf, Box<dyn std::error::Error>> {
-    let dir = std::env::temp_dir().join(format!("grapt-f3b4c-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir)?;
-    Ok(dir)
+fn scratch(name: &str) -> Result<Dir, Box<dyn std::error::Error>> {
+    Ok(Dir::new(&format!("f3b4c-{name}"))?)
 }
 
 /// The EXACT oracle-era shape, transcribed from the frozen sanitized clone.
@@ -131,7 +121,7 @@ fn index_is_unique(conn: &Connection, index: &str) -> Result<bool, rusqlite::Err
 /// record, which the duplicate-evidence guard refuses. Naming the refusal keeps
 /// each row's evidence its own and says WHICH law broke.
 fn migrated(db: &std::path::Path, dir: &std::path::Path) -> MigrationOutcome {
-    match EventStore::migrate_with_clock(db, dir, "0.0.1", &FrozenClock(FROZEN_MS)) {
+    match EventStore::migrate_with_clock(db, dir, "0.0.1", &FixedClock(FROZEN_MS)) {
         Ok(outcome) => outcome,
         Err(error) => panic!("the production migration refused: {error}"),
     }

@@ -1,5 +1,6 @@
 //! Codex sticky routing (x-codex-turn-state) on the wire.
 use super::*;
+use crate::test_clock::FixedClock;
 
 fn codex_for(model_name: &str, turn: &crate::CodexTurn) -> crate::request::ProviderRequest {
     crate::request::ProviderRequest::ChatGptCodex(crate::ChatGptCodexRequest {
@@ -100,14 +101,7 @@ async fn the_turn_state_token_is_scoped_to_account_model_and_clear() {
             .map(|head| head.contains("x-codex-turn-state: ts_sticky_token"))
             .unwrap_or(false)
     };
-    #[derive(Debug)]
-    struct Clock;
-    impl grapt_types::ClockAuthority for Clock {
-        fn now(&self) -> grapt_types::Timestamp {
-            grapt_types::Timestamp::from_millis(0)
-        }
-    }
-    let (observer, samples) = crate::DispatchObserver::bounded(std::sync::Arc::new(Clock));
+    let (observer, samples) = crate::DispatchObserver::bounded(std::sync::Arc::new(FixedClock(0)));
     let adapter = adapter(4).with_dispatch(observer);
     let execution = crate::CodexTurn::default();
     let open = |id: &str, request| {

@@ -19,6 +19,9 @@ pub mod call_repair;
 pub mod checkpoint;
 pub mod context_diagnostics;
 pub mod file_undo;
+#[cfg(test)]
+#[path = "../../../test-support/test_clock.rs"]
+mod test_clock;
 /// What a continuation request reads back from durable history: captured
 /// artifacts, the retained compaction boundary, the public recent value,
 /// output-truncation recovery, unknown-effect notices and the durable tool

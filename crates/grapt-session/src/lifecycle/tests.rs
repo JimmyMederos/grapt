@@ -1,18 +1,10 @@
 use super::*;
 use crate::selection::{select_agent, select_model};
+use crate::test_clock::FixedClock;
 use crate::{create_session, SessionSeed, SessionStoreError};
 use grapt_store::EventStore;
-use grapt_types::{ClockAuthority, IdAuthority, IdToken, ProjectId, Timestamp};
+use grapt_types::{IdAuthority, IdToken, ProjectId};
 use std::sync::atomic::{AtomicU64, Ordering};
-
-#[derive(Debug)]
-struct FrozenClock(i64);
-
-impl ClockAuthority for FrozenClock {
-    fn now(&self) -> Timestamp {
-        Timestamp::from_millis(self.0)
-    }
-}
 
 #[derive(Debug, Default)]
 struct CountingIds(AtomicU64);
@@ -28,7 +20,7 @@ impl IdAuthority for CountingIds {
 }
 
 fn artifacts() -> FilesystemArtifactStore {
-    FilesystemArtifactStore::in_memory(b"key", Box::new(FrozenClock(42)))
+    FilesystemArtifactStore::in_memory(b"key", Box::new(FixedClock(42)))
 }
 
 fn seed() -> Result<SessionSeed, Box<dyn std::error::Error>> {
@@ -48,7 +40,7 @@ fn deletion_info(session: &SessionId) -> serde_json::Value {
 #[test]
 fn legacy_v1_deletion_removes_exists_record_and_list() -> Result<(), Box<dyn std::error::Error>> {
     let mut store = EventStore::open_in_memory()?;
-    let clock = FrozenClock(42);
+    let clock = FixedClock(42);
     let ids = CountingIds::default();
     let authorities = DeterministicAuthorities::new(&clock, &ids);
     let mut projector = SessionListProjector;
@@ -107,7 +99,7 @@ fn malformed_v1_deletion_refuses_store_and_projector() -> Result<(), Box<dyn std
         serde_json::json!({"sessionID":"ses_placeholder","info":{}}),
     ] {
         let mut store = EventStore::open_in_memory()?;
-        let clock = FrozenClock(42);
+        let clock = FixedClock(42);
         let ids = CountingIds::default();
         let authorities = DeterministicAuthorities::new(&clock, &ids);
         let mut projector = SessionListProjector;
@@ -165,7 +157,7 @@ fn malformed_v1_deletion_refuses_store_and_projector() -> Result<(), Box<dyn std
 fn fork_copies_owned_history_and_delete_cannot_resurrect() -> Result<(), Box<dyn std::error::Error>>
 {
     let mut store = EventStore::open_in_memory()?;
-    let clock = FrozenClock(42);
+    let clock = FixedClock(42);
     let ids = CountingIds::default();
     let authorities = DeterministicAuthorities::new(&clock, &ids);
     let mut projector = SessionListProjector;
@@ -246,7 +238,7 @@ fn the_first_prompt_cache_pin_stands_and_travels_with_a_fork(
 ) -> Result<(), Box<dyn std::error::Error>> {
     use grapt_types::PromptCacheTtl::{FiveMinutes, OneHour};
     let mut store = EventStore::open_in_memory()?;
-    let (clock, ids) = (FrozenClock(42), CountingIds::default());
+    let (clock, ids) = (FixedClock(42), CountingIds::default());
     let authorities = DeterministicAuthorities::new(&clock, &ids);
     let mut projector = SessionListProjector;
     let parent = create_session(&mut store, &authorities, &seed()?, &mut [&mut projector])?.session;
@@ -293,7 +285,7 @@ fn the_first_prompt_cache_pin_stands_and_travels_with_a_fork(
 fn a_fork_records_the_parent_sequence_it_inherits_through() -> Result<(), Box<dyn std::error::Error>>
 {
     let mut store = EventStore::open_in_memory()?;
-    let clock = FrozenClock(42);
+    let clock = FixedClock(42);
     let ids = CountingIds::default();
     let authorities = DeterministicAuthorities::new(&clock, &ids);
     let mut projector = SessionListProjector;
@@ -480,7 +472,7 @@ fn seed_parent_tool_outcome(
 fn a_fork_carries_the_tool_history_its_conversation_claims(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut store = EventStore::open_in_memory()?;
-    let clock = FrozenClock(42);
+    let clock = FixedClock(42);
     let ids = CountingIds::default();
     let authorities = DeterministicAuthorities::new(&clock, &ids);
     let mut projector = SessionListProjector;
@@ -682,7 +674,7 @@ fn fork_keeps_nested_calls_nested(
     database: &std::path::Path,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut store = EventStore::open(database, "fork-nested-test")?;
-    let clock = FrozenClock(42);
+    let clock = FixedClock(42);
     let ids = CountingIds::default();
     let authorities = DeterministicAuthorities::new(&clock, &ids);
     let mut projector = SessionListProjector;
@@ -789,7 +781,7 @@ fn seed_unfinished_cutoff_history(
 fn selected_fork_refuses_unfinished_hidden_and_foreign_prefixes_without_writing(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut store = EventStore::open_in_memory()?;
-    let clock = FrozenClock(42);
+    let clock = FixedClock(42);
     let ids = CountingIds::default();
     let authorities = DeterministicAuthorities::new(&clock, &ids);
     let parent = create_session(&mut store, &authorities, &seed()?, &mut [])?.session;
@@ -871,7 +863,7 @@ fn rollback_accepts_a_fresh_fork_including_its_copied_history(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut store = EventStore::open_in_memory()?;
     let ids = CountingIds::default();
-    let authorities = DeterministicAuthorities::new(&FrozenClock(42), &ids);
+    let authorities = DeterministicAuthorities::new(&FixedClock(42), &ids);
     let parent = create_session(
         &mut store,
         &authorities,
@@ -903,7 +895,7 @@ fn run_fork_projection_case(
     split_before_projection: bool,
 ) -> Result<(EventStore, Result<SessionId, SessionLifecycleError>), Box<dyn std::error::Error>> {
     let mut store = EventStore::open_in_memory()?;
-    let clock = FrozenClock(42);
+    let clock = FixedClock(42);
     let ids = CountingIds::default();
     let authorities = DeterministicAuthorities::new(&clock, &ids);
     let mut projector = SessionListProjector;
@@ -1216,7 +1208,7 @@ fn fork_turns(
 fn a_counted_fork_carries_only_its_last_turns_and_the_work_they_began(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut store = EventStore::open_in_memory()?;
-    let (clock, ids) = (FrozenClock(42), CountingIds::default());
+    let (clock, ids) = (FixedClock(42), CountingIds::default());
     let auth = DeterministicAuthorities::new(&clock, &ids);
     let parent = eight_turns(&mut store, &auth)?;
     for (count, first) in [
@@ -1259,7 +1251,7 @@ fn a_counted_fork_carries_only_its_last_turns_and_the_work_they_began(
 fn a_fork_of_a_fork_never_opens_its_window_on_an_inherited_steer(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut store = EventStore::open_in_memory()?;
-    let (clock, ids) = (FrozenClock(42), CountingIds::default());
+    let (clock, ids) = (FixedClock(42), CountingIds::default());
     let auth = DeterministicAuthorities::new(&clock, &ids);
     let parent = eight_turns(&mut store, &auth)?;
     let (child, _) = fork_turns(&mut store, &auth, &parent, "call_spawn", 3)?;

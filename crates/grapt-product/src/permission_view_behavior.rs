@@ -1,10 +1,11 @@
 use super::*;
+use crate::tmp_guard::Dir;
 
 #[path = "permission_preview_tests.rs"]
 mod preview_tests;
 
 fn application(
-    root: &Root,
+    root: &Dir,
     file: bool,
 ) -> Result<Arc<ServerApplication>, Box<dyn std::error::Error>> {
     let store = if file {
@@ -22,7 +23,7 @@ fn application(
     Ok(app)
 }
 
-fn session(app: &ServerApplication, root: &Root) -> Result<SessionId, Box<dyn std::error::Error>> {
+fn session(app: &ServerApplication, root: &Dir) -> Result<SessionId, Box<dyn std::error::Error>> {
     let seed = grapt_session::SessionSeed::new(
         ProjectId::new("prj_view").ok_or("project")?,
         root.0.to_str().ok_or("root encoding")?.to_owned(),
@@ -105,7 +106,7 @@ fn parity(
 
 #[test]
 fn owner_session_ordering_and_has_more_match_durable_queries() -> TestResult {
-    let root = Root::new()?;
+    let root = git_root("permission-poll")?;
     let app = application(&root, false)?;
     let session_a = session(&app, &root)?;
     let session_b = session(&app, &root)?;
@@ -156,7 +157,7 @@ fn owner_session_ordering_and_has_more_match_durable_queries() -> TestResult {
 
 #[test]
 fn capacity_fallback_preserves_commit_startup_reads_and_recovers_on_cancel() -> TestResult {
-    let root = Root::new()?;
+    let root = git_root("permission-poll")?;
     let mut app = application(&root, true)?;
     let session = session(&app, &root)?;
     let client = AuthenticatedClientId::new("client_view").ok_or("client")?;
@@ -215,7 +216,7 @@ fn capacity_fallback_preserves_commit_startup_reads_and_recovers_on_cancel() -> 
 
 #[test]
 fn deletion_and_corrupt_lifecycle_keep_existing_session_refusals() -> TestResult {
-    let root = Root::new()?;
+    let root = git_root("permission-poll")?;
     let app = application(&root, false)?;
     let session = session(&app, &root)?;
     let client = AuthenticatedClientId::new("client_view").ok_or("client")?;
@@ -272,7 +273,7 @@ fn deletion_and_corrupt_lifecycle_keep_existing_session_refusals() -> TestResult
 #[test]
 fn legacy_deletion_uses_durable_validation_in_permission_view() -> TestResult {
     for valid in [true, false] {
-        let root = Root::new()?;
+        let root = git_root("permission-poll")?;
         let app = application(&root, false)?;
         let session = session(&app, &root)?;
         let client = AuthenticatedClientId::new("client_legacy_view").ok_or("client")?;
@@ -334,7 +335,7 @@ fn legacy_deletion_uses_durable_validation_in_permission_view() -> TestResult {
 
 #[test]
 fn four_hundred_sessions_have_a_bounded_measured_generation() -> TestResult {
-    let root = Root::new()?;
+    let root = git_root("permission-poll")?;
     let app = application(&root, false)?;
     for _ in 0..400 {
         session(&app, &root)?;
@@ -351,7 +352,7 @@ fn four_hundred_sessions_have_a_bounded_measured_generation() -> TestResult {
 
 #[test]
 fn row_and_byte_bounds_never_return_a_partial_permission_snapshot() -> TestResult {
-    let root = Root::new()?;
+    let root = git_root("permission-poll")?;
     let app = application(&root, false)?;
     let session = session(&app, &root)?;
     let client = AuthenticatedClientId::new("client_view").ok_or("client")?;
@@ -379,7 +380,7 @@ fn row_and_byte_bounds_never_return_a_partial_permission_snapshot() -> TestResul
 
 #[test]
 fn a_blocked_checkpoint_cannot_leave_permission_polling_on_a_pending_generation() -> TestResult {
-    let root = Root::new()?;
+    let root = git_root("permission-poll")?;
     let app = application(&root, true)?;
     let session = session(&app, &root)?;
     let client = AuthenticatedClientId::new("client_barrier").ok_or("client")?;

@@ -1,4 +1,5 @@
 use super::*;
+use crate::tmp_guard::Dir;
 
 fn authorize(command: &TerminalCommand, repository: &Path) -> Result<bool, String> {
     super::authorize_inner(command, repository, false)
@@ -6,21 +7,17 @@ fn authorize(command: &TerminalCommand, repository: &Path) -> Result<bool, Strin
         .map_err(|error| error.to_string())
 }
 
-struct Fixture(PathBuf);
+struct Fixture(Dir);
 impl Fixture {
     fn new(label: &str) -> Result<Self, String> {
-        let root = std::env::temp_dir().join(format!(
-            "grapt-profile-trust-{label}-{}",
-            std::process::id()
-        ));
-        std::fs::create_dir(&root).map_err(|error| error.to_string())?;
+        let root = Dir::new(&format!("profile-trust-{label}"))
+            .and_then(Dir::canonical)
+            .map_err(|error| error.to_string())?;
         std::fs::create_dir_all(root.join("repository/.grapt"))
             .map_err(|error| error.to_string())?;
         std::fs::write(root.join("repository/.grapt/grapt.jsonc"), b"{}")
             .map_err(|error| error.to_string())?;
-        Ok(Self(
-            std::fs::canonicalize(root).map_err(|error| error.to_string())?,
-        ))
+        Ok(Self(root))
     }
     fn command(&self, args: &[&str]) -> Result<TerminalCommand, String> {
         TerminalCommand::parse(
@@ -32,11 +29,6 @@ impl Fixture {
     }
     fn repository(&self) -> PathBuf {
         self.0.join("repository")
-    }
-}
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 

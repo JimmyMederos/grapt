@@ -21,7 +21,7 @@ async fn composed_tool_terminal_notifies_once_only_after_commit(
         let inner = DurableAttemptOwner::elect_owned(
             inbox.handle(),
             scratch.artifacts(),
-            Arc::new(FrozenClock),
+            Arc::new(CLOCK),
             Arc::new(CountingIds::default()),
             RecordingSink::default(),
             session(),
@@ -194,7 +194,7 @@ async fn composed(
             fail: fail_capture,
             calls: Arc::clone(&captures),
         },
-        Arc::new(FrozenClock),
+        Arc::new(CLOCK),
         Arc::new(CountingIds::default()),
         RecordingSink::default(),
         session(),

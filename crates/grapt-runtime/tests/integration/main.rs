@@ -1,6 +1,9 @@
 //! Share one link for this crate's integration tests.
 //! Source files stay in place so their relative fixtures and paths survive.
 
+#[path = "../../../../test-support/test_clock.rs"]
+mod test_clock;
+
 #[path = "../coordinator.rs"]
 mod coordinator;
 #[path = "../d1_recovery_corpus.rs"]

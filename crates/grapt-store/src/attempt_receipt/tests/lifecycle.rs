@@ -1,4 +1,5 @@
 use super::*;
+use crate::tmp_guard::Dir;
 
 // -----------------------------------------------------------------------
 // Positive witness
@@ -578,10 +579,7 @@ fn ordinary_settlement_binds_the_receipts_exact_step() -> TestResult {
 /// to `StaleWriter` before the ordinary settlement touches the receipt.
 #[test]
 fn a_lost_writer_cannot_settle_an_ordinary_terminal() -> TestResult {
-    let dir =
-        std::env::temp_dir().join(format!("grapt-l4b2-ordinary-fence-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir)?;
+    let dir = Dir::new("l4b2-ordinary-fence")?;
     let db = dir.join("scratch.db");
     rusqlite::Connection::open(&db)?.execute_batch("CREATE TABLE session (id TEXT PRIMARY KEY)")?;
 
@@ -624,7 +622,6 @@ fn a_lost_writer_cannot_settle_an_ordinary_terminal() -> TestResult {
 
     drop(lost);
     drop(successor);
-    let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
 

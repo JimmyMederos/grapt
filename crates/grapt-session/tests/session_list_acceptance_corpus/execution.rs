@@ -4,6 +4,8 @@ use super::{
     SessionListCriteria, SessionListDirection, SessionListError, SessionListKey, SessionListLimits,
     SessionListOrder, SessionListProjector, SessionListScope, SessionListStore, Value, WorkspaceId,
 };
+use crate::tmp_guard::Dir;
+use std::rc::Rc;
 
 // ---------------------------------------------------------------------------
 // Execution
@@ -29,13 +31,14 @@ impl Projector for FailingProjector {
 }
 
 pub(super) struct Run {
-    pub(super) root: PathBuf,
     pub(super) db: PathBuf,
     pub(super) store: EventStore,
     projector: SessionListProjector,
     pub(super) api: Vec<Value>,
     pub(super) events: Vec<Value>,
     pub(super) durable: Vec<Value>,
+    // Declared after the store, which closes before the directory goes.
+    _root: Rc<Dir>,
 }
 
 fn seed_projection_row(
@@ -233,10 +236,7 @@ fn seed_legacy_source(db: &std::path::Path, legacy: &Value) -> Fallible<()> {
 }
 
 pub(super) fn execute(actions: &[Value], initial: &Value) -> Fallible<Run> {
-    let root =
-        std::env::temp_dir().join(format!("grapt-session-list-corpus-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
-    std::fs::create_dir_all(&root)?;
+    let root = Rc::new(Dir::new("session-list-corpus")?);
     let db = root.join("corpus.db");
 
     // The initial state is the legacy oracle database this corpus starts
@@ -266,13 +266,13 @@ pub(super) fn execute(actions: &[Value], initial: &Value) -> Fallible<Run> {
                     "action {ordinal}: a second import must be AlreadyCurrent"
                 );
                 run = Some(Run {
-                    root: root.clone(),
                     db: db.clone(),
                     store: EventStore::open(&db, "corpus")?,
                     projector: SessionListProjector,
                     api: Vec::new(),
                     events: Vec::new(),
                     durable: Vec::new(),
+                    _root: Rc::clone(&root),
                 });
             }
             other => {

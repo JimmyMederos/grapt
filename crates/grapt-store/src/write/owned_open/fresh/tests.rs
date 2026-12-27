@@ -1,7 +1,8 @@
 //! FI: staged fresh creation, fault and crash publication, and stranger witnesses.
 use super::*;
+use crate::fixed_authorities::FixedAuthorities;
+use crate::tmp_guard::Dir;
 use crate::Obstruction;
-use grapt_types::{IdToken, Timestamp};
 use rusqlite::Connection;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
@@ -10,38 +11,7 @@ use std::time::Duration;
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 const FIXED_TIME: i64 = 1_786_060_800_123;
 
-#[derive(Debug)]
-struct Authorities;
-impl ClockAuthority for Authorities {
-    fn now(&self) -> Timestamp {
-        Timestamp::from_millis(FIXED_TIME)
-    }
-}
-impl IdAuthority for Authorities {
-    fn mint(&self) -> IdToken {
-        let Some(id) = IdToken::new("fresh-init-fixed") else {
-            panic!("fixture identity is invalid")
-        };
-        id
-    }
-}
-
-struct Scratch(PathBuf);
-impl Scratch {
-    fn new(label: &str) -> TestResult<Self> {
-        let path = std::env::temp_dir().join(format!("grapt-fi-{label}-{}", std::process::id()));
-        if path.exists() {
-            std::fs::remove_dir_all(&path)?;
-        }
-        std::fs::create_dir(&path)?;
-        Ok(Self(path))
-    }
-}
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _cleanup = std::fs::remove_dir_all(&self.0);
-    }
-}
+const AUTHORITIES: FixedAuthorities = FixedAuthorities("fresh-init-fixed");
 
 // Always reap the witness process, including a failed evidence assertion.
 struct ChildGuard(Child);
@@ -125,7 +95,7 @@ fn fi_crash_marker_is_absent_until_its_payload_is_complete() -> TestResult {
     use std::io::Write;
     use std::sync::mpsc::sync_channel;
 
-    let scratch = Scratch::new("marker-publication")?;
+    let scratch = Dir::new("fi-marker-publication")?;
     let marker = scratch.0.join("cut-reached");
     let destination = marker.clone();
     let (opened, observe) = sync_channel(1);
@@ -164,8 +134,8 @@ fn initialize(
         path,
         "fi-witness",
         OwnedOpenAuthority::Initialize,
-        &Authorities,
-        &Authorities,
+        &AUTHORITIES,
+        &AUTHORITIES,
         driver,
     )
 }
@@ -239,7 +209,7 @@ fn assert_complete(path: &Path) -> TestResult {
 
 #[test]
 fn fi_fault_after_migration_publishes_nothing_and_the_next_start_initializes() -> TestResult {
-    let scratch = Scratch::new("fault")?;
+    let scratch = Dir::new("fi-fault")?;
     let path = scratch.0.join("store.db");
     assert!(matches!(
         initialize(&path, &Driver::Fault),
@@ -268,7 +238,7 @@ fn fi_fault_after_migration_publishes_nothing_and_the_next_start_initializes() -
 
 #[test]
 fn fi_an_obstructed_final_journal_never_leaves_a_partial_store() -> TestResult {
-    let scratch = Scratch::new("final-journal")?;
+    let scratch = Dir::new("fi-final-journal")?;
     let path = scratch.0.join("store.db");
     let journal = scratch.0.join("store.db-journal");
     std::fs::create_dir(&journal)?;
@@ -298,7 +268,7 @@ fn fi_an_obstructed_final_journal_never_leaves_a_partial_store() -> TestResult {
 
 #[test]
 fn fi_an_existing_empty_file_is_refused_and_kept() -> TestResult {
-    let scratch = Scratch::new("empty")?;
+    let scratch = Dir::new("fi-empty")?;
     let path = scratch.0.join("store.db");
     std::fs::write(&path, b"")?;
     // Existing empty files are not eligible for the no-backup route.
@@ -315,7 +285,7 @@ fn fi_an_existing_empty_file_is_refused_and_kept() -> TestResult {
 
 #[test]
 fn fi_publication_never_replaces_a_file_that_appeared_at_the_final_path() -> TestResult {
-    let scratch = Scratch::new("claimed")?;
+    let scratch = Dir::new("fi-claimed")?;
     let path = scratch.0.join("store.db");
     assert!(matches!(
         initialize(&path, &Driver::ClaimFinal(path.clone())),
@@ -333,7 +303,7 @@ fn fi_staging_swap_before_open_and_commit_refuses_and_preserves_stranger() -> Te
         ("opened", OpenHook::FreshSqliteOpened),
         ("commit", OpenHook::FreshBeforeCommit),
     ] {
-        let scratch = Scratch::new(label)?;
+        let scratch = Dir::new(&format!("fi-{label}"))?;
         let path = scratch.0.join("store.db");
         let result = initialize(&path, &Driver::Swap(cut));
         assert!(
@@ -371,7 +341,7 @@ fn fi_staging_swap_before_open_and_commit_refuses_and_preserves_stranger() -> Te
 
 #[test]
 fn fi_new_file_populated_by_another_writer_is_never_overwritten() -> TestResult {
-    let scratch = Scratch::new("populated")?;
+    let scratch = Dir::new("fi-populated")?;
     let path = scratch.0.join("store.db");
     assert!(matches!(
         initialize(&path, &Driver::Populate),
@@ -411,7 +381,7 @@ fn fi_crash_child() -> TestResult {
 fn fi_crash_before_and_after_commit_publishes_nothing_and_the_next_start_initializes() -> TestResult
 {
     for cut in ["before", "after"] {
-        let scratch = Scratch::new(cut)?;
+        let scratch = Dir::new(&format!("fi-{cut}"))?;
         let path = scratch.0.join("store.db");
         let marker = scratch.0.join("cut-reached");
         let mut child = ChildGuard(
@@ -466,8 +436,8 @@ fn fi_crash_before_and_after_commit_publishes_nothing_and_the_next_start_initial
             &path,
             "fi-witness",
             OwnedOpenAuthority::OpenReady,
-            &Authorities,
-            &Authorities,
+            &AUTHORITIES,
+            &AUTHORITIES,
         )?;
         assert!(matches!(ready.receipt(), OwnedOpenReceipt::OpenedReady));
     }
@@ -497,7 +467,7 @@ fn schema(path: &Path) -> TestResult<Vec<(String, String, String, String)>> {
 
 #[test]
 fn fi_current_schema_indexes_and_foreign_keys_match_existing_migration() -> TestResult {
-    let scratch = Scratch::new("parity")?;
+    let scratch = Dir::new("fi-parity")?;
     let path = scratch.0.join("fresh.db");
     let opened = initialize(&path, &ProductionMigrationDriver)?;
     assert!(matches!(
@@ -521,7 +491,7 @@ fn fi_current_schema_indexes_and_foreign_keys_match_existing_migration() -> Test
     drop(EventStore::open_with_ids(
         &existing,
         "fi-witness",
-        &Authorities,
+        &AUTHORITIES,
     )?);
     let migrations = ProductionMigrations::load()?;
     crate::apply_migrations_with_clock(
@@ -529,14 +499,14 @@ fn fi_current_schema_indexes_and_foreign_keys_match_existing_migration() -> Test
         &scratch.0,
         "fi-witness",
         &migrations.as_slice(),
-        &Authorities,
+        &AUTHORITIES,
     )?;
     drop(EventStore::open_owned_with_authorities(
         &existing,
         "fi-witness",
         OwnedOpenAuthority::OpenReady,
-        &Authorities,
-        &Authorities,
+        &AUTHORITIES,
+        &AUTHORITIES,
     )?);
     assert_eq!(
         schema(&path)?,
@@ -561,7 +531,7 @@ fn fi_current_schema_indexes_and_foreign_keys_match_existing_migration() -> Test
 
 #[test]
 fn a_fresh_owned_store_uses_the_live_wal_policy_before_reopen() -> TestResult {
-    let scratch = Scratch::new("wal-policy")?;
+    let scratch = Dir::new("fi-wal-policy")?;
     let path = scratch.0.join("store.db");
     let opened = initialize(&path, &Driver::Populate);
     assert!(opened.is_err(), "populated foreign files remain refused");
@@ -578,8 +548,8 @@ fn a_fresh_owned_store_uses_the_live_wal_policy_before_reopen() -> TestResult {
         &path,
         "fresh-wal",
         OwnedOpenAuthority::Initialize,
-        &Authorities,
-        &Authorities,
+        &AUTHORITIES,
+        &AUTHORITIES,
     )?;
     let conn = opened.store().connection();
     let journal: String = conn.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
@@ -591,7 +561,7 @@ fn a_fresh_owned_store_uses_the_live_wal_policy_before_reopen() -> TestResult {
 
 #[test]
 fn private_cleanup_never_claims_shared_siblings_or_replacements() -> TestResult {
-    let scratch = Scratch::new("private")?;
+    let scratch = Dir::new("fi-private")?;
     let path = scratch.0.join("store.db");
     let old = sidecar_of(&path, &format!(".init.{}.0", std::process::id()));
     for suffix in SIDECARS {
@@ -620,14 +590,14 @@ fn private_cleanup_never_claims_shared_siblings_or_replacements() -> TestResult 
 
 #[test]
 fn a_ready_copy_cannot_replace_the_published_file_before_admission() -> TestResult {
-    let scratch = Scratch::new("published-copy")?;
+    let scratch = Dir::new("fi-published-copy")?;
     let path = scratch.0.join("store.db");
     let staging = Staging::create(&path)?;
     build(
         &staging,
         "fixture",
-        &Authorities,
-        &Authorities,
+        &AUTHORITIES,
+        &AUTHORITIES,
         &ProductionMigrationDriver,
     )?;
     staging.publish(&path)?;
@@ -635,7 +605,7 @@ fn a_ready_copy_cannot_replace_the_published_file_before_admission() -> TestResu
     std::fs::rename(&path, &held)?;
     std::fs::copy(&held, &path)?;
     assert!(matches!(
-        open_published(&path, &staging.handle, "fixture", &Authorities),
+        open_published(&path, &staging.handle, "fixture", &AUTHORITIES),
         Err(OwnedOpenError::PathIdentityChanged)
     ));
     assert_complete(&path)?;

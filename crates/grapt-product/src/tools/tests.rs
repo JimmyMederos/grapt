@@ -1,6 +1,5 @@
-use std::sync::atomic::{AtomicUsize, Ordering};
-
 use super::*;
+use crate::tmp_guard::Dir;
 
 mod catalog_contract;
 mod developer_help;
@@ -9,9 +8,7 @@ mod shell_guidance;
 mod terminal_prefix;
 mod tool_errors;
 
-static SCRATCH_ORDINAL: AtomicUsize = AtomicUsize::new(0);
-
-pub(super) struct Scratch(pub(super) PathBuf);
+pub(super) struct Scratch(pub(super) Dir);
 
 impl Scratch {
     pub(super) fn new() -> Result<Self, String> {
@@ -19,21 +16,10 @@ impl Scratch {
     }
 
     pub(super) fn new_in(base: &Path) -> Result<Self, String> {
-        let ordinal = SCRATCH_ORDINAL.fetch_add(1, Ordering::Relaxed);
-        let path = base.join(format!(
-            "grapt-product-minimum-tools-{}-{ordinal}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&path);
-        std::fs::create_dir_all(&path).map_err(|error| error.to_string())?;
-        let canonical = std::fs::canonicalize(path).map_err(|error| error.to_string())?;
-        Ok(Self(canonical))
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        Dir::new_in(base, "minimum-tools")
+            .and_then(Dir::canonical)
+            .map(Self)
+            .map_err(|error| error.to_string())
     }
 }
 

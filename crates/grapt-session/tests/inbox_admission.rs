@@ -1,6 +1,9 @@
 //! R3-a witnesses: the eight required
 //! admission/promotion law proofs.
 
+#[path = "../../../test-support/tmp_guard.rs"]
+mod tmp_guard;
+
 use grapt_session::inbox::{
     AdmitOutcome, AdmitRequest, Inbox, InboxError, PromoteScope, WakeDisposition,
 };
@@ -9,7 +12,7 @@ use grapt_types::{
     DeliveryClaimId, DeliveryMode, EventId, MessageId, SessionId, SubagentOperationId,
 };
 use rusqlite::{Connection, OpenFlags};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 

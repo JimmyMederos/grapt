@@ -3,20 +3,13 @@
 
 use std::path::PathBuf;
 
+use crate::test_clock::FixedClock;
 use grapt_store::migration::{apply_with_clock, Migration, MigrationOutcome};
 use grapt_store::{migration::preflight, ProductionMigrations};
-use grapt_types::{ClockAuthority, MigrationId, Timestamp};
+use grapt_types::MigrationId;
 
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 const MARKER: &[u8] = b"Grapt UPR disposable profile v1\n";
-
-#[derive(Debug)]
-struct FixtureClock;
-impl ClockAuthority for FixtureClock {
-    fn now(&self) -> Timestamp {
-        Timestamp::from_millis(7)
-    }
-}
 
 struct Forward(MigrationId);
 impl Migration for Forward {
@@ -79,7 +72,7 @@ fn migrate_disposable_profile_beyond_the_installed_build() -> Result {
         &backups,
         "UPR forward fixture",
         &migrations,
-        &FixtureClock,
+        &FixedClock(7),
     )?;
     match outcome {
         MigrationOutcome::Applied { applied, backup } => {

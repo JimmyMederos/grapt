@@ -5,7 +5,7 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use grapt_service::installation::PrefixGuard;
 
-use super::{fixture, prefix, stage, transition, Package, Result, Scratch, A};
+use super::{fixture, prefix, stage, transition, Dir, Package, Result, A};
 
 #[test]
 fn metadata_changes_refuse_even_when_bytes_and_size_match() -> Result {
@@ -16,7 +16,7 @@ fn metadata_changes_refuse_even_when_bytes_and_size_match() -> Result {
         "plugin-runtime/node",
         "QUICKSTART.md",
     ] {
-        let root = Scratch::new()?;
+        let root = Dir::new("install")?;
         let package = Package::verify(&fixture(&root.0, A)?)?;
         let path = package.root.join(name);
         let bytes = std::fs::read(&path)?;
@@ -35,7 +35,7 @@ fn metadata_changes_refuse_even_when_bytes_and_size_match() -> Result {
 
 #[test]
 fn replacing_an_input_with_identical_bytes_refuses() -> Result {
-    let root = Scratch::new()?;
+    let root = Dir::new("install")?;
     let package = Package::verify(&fixture(&root.0, A)?)?;
     let path = package.root.join("grapt");
     let metadata = std::fs::metadata(&path)?;
@@ -53,7 +53,7 @@ fn replacing_an_input_with_identical_bytes_refuses() -> Result {
 
 #[test]
 fn replacing_the_verified_root_with_an_identical_package_refuses() -> Result {
-    let root = Scratch::new()?;
+    let root = Dir::new("install")?;
     let package = Package::verify(&fixture(&root.0, A)?)?;
     let retained = root.0.join("retained");
     std::fs::rename(&package.root, &retained)?;
@@ -79,7 +79,7 @@ fn replacing_the_verified_root_with_an_identical_package_refuses() -> Result {
 
 #[test]
 fn staging_excludes_other_writers_without_excluding_starts() -> Result {
-    let root = Scratch::new()?;
+    let root = Dir::new("install")?;
     let prefix = prefix(&root.0)?;
     let writer = stage::writer(&prefix)?;
     assert!(
@@ -99,7 +99,7 @@ fn staging_excludes_other_writers_without_excluding_starts() -> Result {
 
 #[test]
 fn changed_active_snapshot_refuses_without_rewriting_records() -> Result {
-    let root = Scratch::new()?;
+    let root = Dir::new("install")?;
     let prefix = prefix(&root.0)?;
     stage::install(&prefix, &Package::verify(&fixture(&root.0, A)?)?)?;
     transition::activate(&prefix, A)?;
@@ -120,7 +120,7 @@ fn changed_active_snapshot_refuses_without_rewriting_records() -> Result {
 #[tokio::test]
 async fn revert_recovers_a_first_install_before_refusing_no_predecessor() -> Result {
     for stop in [transition::Boundary::Intent, transition::Boundary::Pointer] {
-        let root = Scratch::new()?;
+        let root = Dir::new("install")?;
         let prefix = prefix(&root.0)?;
         stage::install(&prefix, &Package::verify(&fixture(&root.0, A)?)?)?;
         assert!(transition::activate_with(&prefix, A, |boundary| {

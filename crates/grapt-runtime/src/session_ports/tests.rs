@@ -9,6 +9,7 @@
 use super::*;
 use crate::durable_owner::{DurableAttemptOwner, NoLiveSubscribers};
 use crate::owner::{AttemptOwner, DurableFact};
+use crate::test_clock::FixedClock;
 use grapt_provider::{AdapterState, AttemptFragment, BlockOrdinal, FinishReason};
 use grapt_session::inbox::{InboxGateway, InboxGatewayOwner};
 use grapt_session::{
@@ -19,21 +20,13 @@ use grapt_store::artifact::FilesystemArtifactStore;
 use grapt_store::gateway::GatewayConfig;
 use grapt_store::EventStore;
 use grapt_types::{
-    ClockAuthority, ContentKind, ContentOrdinal, IdAuthority, PhysicalAttemptId, ProjectId,
-    StepNumber, Timestamp,
+    ContentKind, ContentOrdinal, IdAuthority, PhysicalAttemptId, ProjectId, StepNumber,
 };
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
-#[derive(Debug)]
-struct FrozenClock;
-
-impl ClockAuthority for FrozenClock {
-    fn now(&self) -> Timestamp {
-        Timestamp::from_millis(1_784_090_756_114)
-    }
-}
+const CLOCK: FixedClock = FixedClock(1_784_090_756_114);
 
 #[derive(Debug, Default)]
 struct CountingIds {
@@ -76,7 +69,7 @@ impl Scratch {
         match FilesystemArtifactStore::open(
             self.0.join("artifacts"),
             b"df0-ports-key".to_vec(),
-            Box::new(FrozenClock),
+            Box::new(CLOCK),
         ) {
             Ok(store) => store,
             Err(error) => panic!("scratch artifact store must open: {error}"),
@@ -171,7 +164,7 @@ fn fragment(fragment: AttemptFragment) -> DurableFact {
 async fn run_step(
     inbox: &InboxGateway,
     scratch: &Scratch,
-    clock: &FrozenClock,
+    clock: &FixedClock,
     ids: &CountingIds,
     session: &SessionId,
     text: &str,
@@ -230,7 +223,7 @@ async fn run_step(
 #[tokio::test]
 async fn the_vertical_creates_admits_settles_and_reads_back() {
     let scratch = Scratch::new("vertical");
-    let clock = FrozenClock;
+    let clock = CLOCK;
     let ids = Arc::new(CountingIds::default());
     let inbox_owner = scratch.inbox();
     let inbox = inbox_owner.handle();
@@ -305,7 +298,7 @@ async fn with_ports<R: Send + 'static>(
     let ids = ids.clone();
     inbox
         .exclusive(move |inbox| {
-            let authorities = DeterministicAuthorities::new(&FrozenClock, ids.as_ref());
+            let authorities = DeterministicAuthorities::new(&CLOCK, ids.as_ref());
             work(SessionPorts::new(inbox, &authorities))
         })
         .await
@@ -355,7 +348,7 @@ async fn assert_session_visible_in_catalog(
 #[tokio::test]
 async fn every_read_survives_closing_and_reopening_the_store_file() {
     let scratch = Scratch::new("restart");
-    let clock = FrozenClock;
+    let clock = CLOCK;
     let ids = Arc::new(CountingIds::default());
 
     let (session, before_record, before_page, before_history) = {

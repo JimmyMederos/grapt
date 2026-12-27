@@ -1,22 +1,15 @@
 //! Corrupt indexed text must not become valid metadata through replacement.
+use crate::tmp_guard::Dir;
 use grapt_store::EventStore;
 use grapt_types::{
     MailboxBody, MailboxMessageId, MailboxSourceCursor, ProtocolVersion, SeatMailboxMessage,
     SeatMessageKind, SeatRecipientId,
 };
 use rusqlite::Connection;
-use std::path::PathBuf;
 
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-struct Scratch(PathBuf);
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-fn message(id: &str, target: Option<&str>) -> Result<SeatMailboxMessage> {
+pub(super) fn message(id: &str, target: Option<&str>) -> Result<SeatMailboxMessage> {
     Ok(SeatMailboxMessage::new(
         ProtocolVersion::new("mailbox-1").ok_or("protocol")?,
         MailboxMessageId::new(id).ok_or("message")?,
@@ -33,9 +26,7 @@ fn message(id: &str, target: Option<&str>) -> Result<SeatMailboxMessage> {
 
 #[test]
 fn invalid_text_cannot_authorize_normal_consumption() -> Result {
-    let root = std::env::temp_dir().join(format!("mailbox-text-integrity-{}", std::process::id()));
-    std::fs::create_dir(&root)?;
-    let scratch = Scratch(root);
+    let scratch = Dir::new("mailbox-text-integrity")?;
     let path = scratch.0.join("mailbox.sqlite");
     let recipient = SeatRecipientId::new("seat-reader").ok_or("recipient")?;
     let target = message("msg-\u{fffd}", None)?;

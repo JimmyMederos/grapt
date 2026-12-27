@@ -1,3 +1,6 @@
+#[path = "../../../test-support/tmp_guard.rs"]
+mod tmp_guard;
+
 #[cfg(feature = "loopback-provider-testkit")]
 #[path = "product_root/connections.rs"]
 mod connections;

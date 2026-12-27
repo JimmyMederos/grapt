@@ -149,22 +149,11 @@ fn verify_with(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    struct Scratch(PathBuf);
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
+    use crate::tmp_guard::Dir;
+
     #[test]
     fn native_machine_shadow_refuses_a_first_user_entry() -> Result<(), String> {
-        let root = Scratch(std::env::temp_dir().join(format!(
-            "grapt-system-path-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        )));
+        let root = Dir::new("system-path").map_err(|error| error.to_string())?;
         let system = root.0.join("system");
         let owned = root.0.join("owned");
         for directory in [&system, &owned] {

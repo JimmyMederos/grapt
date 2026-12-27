@@ -7,7 +7,7 @@ use super::*;
 #[test]
 fn a_missing_read_points_to_its_parent_and_a_missing_write_parent_to_the_shell(
 ) -> Result<(), String> {
-    let scratch = Scratch::new("missing-file")?;
+    let scratch = scratch_dir("missing-file")?;
     let root = &scratch.0;
     let read = call(
         root,
@@ -41,7 +41,7 @@ fn a_missing_read_points_to_its_parent_and_a_missing_write_parent_to_the_shell(
 #[test]
 fn an_unreadable_write_parent_keeps_its_cause_unlike_a_missing_one() -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
-    let scratch = Scratch::new("unreadable-parent")?;
+    let scratch = scratch_dir("unreadable-parent")?;
     let root = &scratch.0;
     let docs = root.join("docs");
     std::fs::create_dir_all(docs.join("hidden")).map_err(|error| error.to_string())?;

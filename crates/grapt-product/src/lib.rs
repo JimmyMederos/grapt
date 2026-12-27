@@ -3,6 +3,12 @@
 
 pub mod embed;
 pub mod session_cleanup;
+#[cfg(test)]
+#[path = "../../../test-support/test_clock.rs"]
+mod test_clock;
+#[cfg(test)]
+#[path = "../../../test-support/tmp_guard.rs"]
+mod tmp_guard;
 
 #[cfg(test)]
 use grapt_store::EventStore;

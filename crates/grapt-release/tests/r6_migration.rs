@@ -1,8 +1,9 @@
+use crate::test_clock::FixedClock;
 use grapt_release::{
     fingerprint_file, inspect_status, rehearse, restore_backup_rehearsal, HandoffError,
     JournalError, RehearsalError, RehearsalPhase, SnapshotError,
 };
-use grapt_types::{ClockAuthority, MigrationId, Timestamp};
+use grapt_types::MigrationId;
 use rusqlite::Connection;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -11,16 +12,9 @@ use std::process::Command;
 #[path = "r6_migration/plugin_state.rs"]
 mod plugin_state;
 
+const CLOCK: FixedClock = FixedClock(1_788_000_000_123);
+
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
-
-#[derive(Debug)]
-struct FixedClock;
-
-impl ClockAuthority for FixedClock {
-    fn now(&self) -> Timestamp {
-        Timestamp::from_millis(1_788_000_000_123)
-    }
-}
 
 fn scratch(label: &str) -> TestResult<PathBuf> {
     let root = std::env::temp_dir().join(format!("grapt-r6mr-{label}-{}", std::process::id()));
@@ -76,7 +70,7 @@ fn serving_attestation_measures_the_open_store_and_rejects_changed_domain() -> T
         &root.join("run"),
         migration_id("serving")?,
         "serving-build",
-        &FixedClock,
+        &CLOCK,
     )?;
     let eligibility = rehearsal.lowered_eligibility()?;
     let serving = root.join("serving.sqlite3");
@@ -116,7 +110,7 @@ fn whole_rehearsal_is_idempotent_and_never_mutates_its_source() -> TestResult {
         &run_root,
         migration_id("r6mr-whole")?,
         "0.1.0",
-        &FixedClock,
+        &CLOCK,
     )?;
     assert_eq!(fingerprint_file(&source)?, source_before);
     assert_eq!(
@@ -152,7 +146,7 @@ fn whole_rehearsal_is_idempotent_and_never_mutates_its_source() -> TestResult {
         &run_root,
         migration_id("r6mr-whole")?,
         "0.1.0",
-        &FixedClock,
+        &CLOCK,
     )?;
     assert_eq!(
         second.candidate_file_fingerprint(),
@@ -170,7 +164,7 @@ fn every_material_checkpoint_resumes_with_effects_already_ahead() -> TestResult 
     let run_root = root.join("run");
     legacy_database(&source)?;
     let run_id = migration_id("r6mr-restart-grid")?;
-    let _ = rehearse(&source, &run_root, run_id.clone(), "0.1.0", &FixedClock)?;
+    let _ = rehearse(&source, &run_root, run_id.clone(), "0.1.0", &CLOCK)?;
     let names = [
         "01-source-audited.json",
         "02-clone-created.json",
@@ -188,7 +182,7 @@ fn every_material_checkpoint_resumes_with_effects_already_ahead() -> TestResult 
                 std::fs::remove_file(path)?;
             }
         }
-        let _ = rehearse(&source, &run_root, run_id.clone(), "0.1.0", &FixedClock)?;
+        let _ = rehearse(&source, &run_root, run_id.clone(), "0.1.0", &CLOCK)?;
         assert_eq!(
             inspect_status(&run_root)?.phase,
             Some(RehearsalPhase::ReadyForHandoff),
@@ -219,7 +213,7 @@ fn interrupted_pending_publications_are_rebuilt_without_becoming_truth() -> Test
         &run_root,
         migration_id("r6mr-pending")?,
         "0.2.0",
-        &FixedClock,
+        &CLOCK,
     )?;
     assert!(receipt.candidate().is_file());
     assert!(!run_root
@@ -238,13 +232,7 @@ fn source_aliasing_a_fixed_candidate_name_is_refused_before_mutation() -> TestRe
     let source = root.join("migration-candidate.sqlite3");
     legacy_database(&source)?;
     let before = fingerprint_file(&source)?;
-    let result = rehearse(
-        &source,
-        &root,
-        migration_id("r6mr-alias")?,
-        "0.2.0",
-        &FixedClock,
-    );
+    let result = rehearse(&source, &root, migration_id("r6mr-alias")?, "0.2.0", &CLOCK);
     assert!(matches!(
         result,
         Err(RehearsalError::SourceArtifactAlias(_))
@@ -261,10 +249,10 @@ fn candidate_drift_after_a_migrated_checkpoint_refuses_resurrection() -> TestRes
     let run_root = root.join("run");
     legacy_database(&source)?;
     let run_id = migration_id("r6mr-candidate-drift")?;
-    let receipt = rehearse(&source, &run_root, run_id.clone(), "0.2.0", &FixedClock)?;
+    let receipt = rehearse(&source, &run_root, run_id.clone(), "0.2.0", &CLOCK)?;
     Connection::open(receipt.candidate())?
         .execute("DELETE FROM event WHERE id = 'evt_r6_2'", [])?;
-    let outcome = rehearse(&source, &run_root, run_id, "0.2.0", &FixedClock);
+    let outcome = rehearse(&source, &run_root, run_id, "0.2.0", &CLOCK);
     assert!(
         matches!(outcome, Err(RehearsalError::CandidateChanged)),
         "candidate drift returned {outcome:?}"
@@ -280,12 +268,12 @@ fn altered_checkpoint_bytes_break_the_hash_chain_even_when_json_remains_valid() 
     let run_root = root.join("run");
     legacy_database(&source)?;
     let run_id = migration_id("r6mr-checkpoint-chain")?;
-    let _ = rehearse(&source, &run_root, run_id.clone(), "0.2.0", &FixedClock)?;
+    let _ = rehearse(&source, &run_root, run_id.clone(), "0.2.0", &CLOCK)?;
     let first = run_root.join("checkpoints/01-source-audited.json");
     let mut bytes = std::fs::read(&first)?;
     bytes.push(b' ');
     std::fs::write(first, bytes)?;
-    let outcome = rehearse(&source, &run_root, run_id, "0.2.0", &FixedClock);
+    let outcome = rehearse(&source, &run_root, run_id, "0.2.0", &CLOCK);
     assert!(matches!(
         outcome,
         Err(RehearsalError::Journal(JournalError::BrokenChain { .. }))
@@ -301,11 +289,11 @@ fn absent_and_corrupt_backups_refuse_loudly() -> TestResult {
     let run_root = root.join("run");
     legacy_database(&source)?;
     let run_id = migration_id("r6mr-backup-refusals")?;
-    let _ = rehearse(&source, &run_root, run_id.clone(), "0.1.0", &FixedClock)?;
+    let _ = rehearse(&source, &run_root, run_id.clone(), "0.1.0", &CLOCK)?;
     let backup = run_root.join("pre-mutation-rollback.sqlite3");
     std::fs::remove_file(&backup)?;
     assert!(matches!(
-        rehearse(&source, &run_root, run_id.clone(), "0.1.0", &FixedClock),
+        rehearse(&source, &run_root, run_id.clone(), "0.1.0", &CLOCK),
         Err(RehearsalError::Snapshot(SnapshotError::SourceAbsent(path)))
             if path.file_name() == backup.file_name()
     ));
@@ -316,7 +304,7 @@ fn absent_and_corrupt_backups_refuse_loudly() -> TestResult {
         &corrupt_root,
         migration_id("r6mr-corrupt-backup")?,
         "0.1.0",
-        &FixedClock,
+        &CLOCK,
     )?;
     let corrupt = corrupt_root.join("pre-mutation-rollback.sqlite3");
     std::fs::write(&corrupt, b"not a sqlite backup")?;
@@ -325,7 +313,7 @@ fn absent_and_corrupt_backups_refuse_loudly() -> TestResult {
         &corrupt_root,
         migration_id("r6mr-corrupt-backup")?,
         "0.1.0",
-        &FixedClock,
+        &CLOCK,
     )
     .is_err());
     std::fs::remove_dir_all(root)?;
@@ -343,7 +331,7 @@ fn rollback_recovers_a_new_database_after_partial_candidate_damage() -> TestResu
         &run_root,
         migration_id("r6mr-partial-rollback")?,
         "0.1.0",
-        &FixedClock,
+        &CLOCK,
     )?;
     let partial = root.join("partially-mutated.sqlite3");
     std::fs::copy(receipt.candidate(), &partial)?;
@@ -381,7 +369,7 @@ fn eligibility_handoff_contains_only_database_evidence() -> TestResult {
         &run_root,
         migration_id("r6mr-handoff")?,
         "0.1.0",
-        &FixedClock,
+        &CLOCK,
     )?;
     let receipt = rehearsal.eligibility_receipt()?;
     assert_eq!(receipt.outcome, "eligible-for-unified-cutover-review");
@@ -451,7 +439,7 @@ fn hardlinked_candidate_is_refused_before_checkpoint_or_source_mutation() -> Tes
         &run_root,
         migration_id("r6mr-hardlink-candidate")?,
         "0.1.0",
-        &FixedClock,
+        &CLOCK,
     );
     assert!(matches!(
         outcome,
@@ -477,7 +465,7 @@ fn unreadable_candidate_identity_is_not_treated_as_absent() -> TestResult {
         &run_root,
         migration_id("r6mr-unreadable-candidate")?,
         "0.1.0",
-        &FixedClock,
+        &CLOCK,
     );
     assert!(matches!(
         outcome,
@@ -509,7 +497,7 @@ fn dangling_symlink_identity_is_unreadable_not_absent() -> TestResult {
         &run_root,
         migration_id("r6mr-dangling-candidate")?,
         "0.1.0",
-        &FixedClock,
+        &CLOCK,
     );
     assert!(matches!(
         outcome,
@@ -570,7 +558,7 @@ fn a_real_rehearsal_lowers_to_the_evidence_the_transition_owner_requires() -> Te
         &run_root,
         migration_id("r6mr-lowered")?,
         "secode-rust@40d82e39",
-        &FixedClock,
+        &CLOCK,
     )?;
 
     let lowered = rehearsal.lowered_eligibility()?;
@@ -630,7 +618,7 @@ fn a_real_rehearsal_lowers_to_the_evidence_the_transition_owner_requires() -> Te
         &second_root,
         migration_id("r6mr-lowered-2")?,
         "secode-rust@40d82e39",
-        &FixedClock,
+        &CLOCK,
     )?;
     assert_eq!(
         second.lowered_eligibility()?.candidate().domain(),
@@ -660,7 +648,7 @@ fn the_operator_reports_a_clean_rollback_and_then_refuses_to_call_a_lossy_one_cl
         &run_root,
         migration_id("r6mr-disposition")?,
         "secode-rust@40d82e39",
-        &FixedClock,
+        &CLOCK,
     )?;
     let served = rehearsal.candidate().to_path_buf();
 
@@ -729,7 +717,7 @@ fn the_operator_restores_a_backup_beside_the_served_database_without_overwriting
         &run_root,
         migration_id("r6mr-operator-restore")?,
         "secode-rust@40d82e39",
-        &FixedClock,
+        &CLOCK,
     )?;
     let backup = rehearsal.rollback().path().to_path_buf();
     let served = rehearsal.candidate().to_path_buf();
@@ -813,7 +801,7 @@ fn a_source_written_after_its_audit_refuses_to_yield_eligibility() -> TestResult
         &run_root,
         migration_id("r6mr-stale-source")?,
         "secode-rust@40d82e39",
-        &FixedClock,
+        &CLOCK,
     )?;
 
     // The rehearsal is complete and both forms are available right now.
@@ -875,7 +863,7 @@ fn a_write_after_valid_eligibility_moves_the_source_observation_the_transition_c
         &run_root,
         migration_id("r6mr-mint-commit-race")?,
         "secode-rust@40d82e39",
-        &FixedClock,
+        &CLOCK,
     )?;
 
     // Final validation succeeds and the operator now holds valid evidence.

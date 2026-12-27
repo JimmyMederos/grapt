@@ -7,27 +7,16 @@
 
 use std::error::Error;
 
+use crate::test_clock::FixedClock;
 use grapt_service::{
     AdmittedDifferential, AttachmentRefusal, EngineSelection, ProbeOutcome, SelectionReceipt,
     SelectorState,
 };
-use grapt_types::authority::{ClockAuthority, Timestamp};
+use grapt_types::authority::Timestamp;
 use grapt_types::service::{
     Endpoint, EnvironmentReceipt, OwnerReceipt, ProcessId, ServiceGeneration, ServiceInstanceId,
     ServiceSlotId,
 };
-
-/// An injected clock. `selected_at` can only arrive through one of these, so a
-/// test that wants a known stamp supplies it and a production caller supplies a
-/// real adapter. There is no constructor that takes a `Timestamp` directly.
-#[derive(Debug)]
-struct FixedClock(i64);
-
-impl ClockAuthority for FixedClock {
-    fn now(&self) -> Timestamp {
-        Timestamp::from_millis(self.0)
-    }
-}
 
 /// An owner receipt with each identity coordinate and attribute controllable,
 /// so a test can vary exactly one of them.

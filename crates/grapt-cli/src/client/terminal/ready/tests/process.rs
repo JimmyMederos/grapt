@@ -1,10 +1,9 @@
-use std::path::PathBuf;
 use std::process::Stdio;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use super::super::super::{control, drain};
 use super::super::start;
+use crate::tmp_guard::Dir;
 use grapt_service::RegistrationRecord;
 use grapt_types::service::{
     Endpoint, EnvironmentReceipt, OwnerReceipt, ProcessId, ServiceGeneration, ServiceInstanceId,
@@ -15,18 +14,12 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
-static NEXT: AtomicUsize = AtomicUsize::new(0);
 
-struct Profile(PathBuf);
+struct Profile(Dir);
 
 impl Profile {
     fn new() -> TestResult<Self> {
-        let root = std::env::temp_dir().join(format!(
-            "grapt-notification-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir(&root)?;
+        let root = Dir::new("notification")?;
         std::fs::write(root.join("basic.credential"), b"test:test\n")?;
         Ok(Self(root))
     }
@@ -61,12 +54,6 @@ impl Profile {
             }))?,
         )?;
         Ok(())
-    }
-}
-
-impl Drop for Profile {
-    fn drop(&mut self) {
-        let _cleanup = std::fs::remove_dir_all(&self.0);
     }
 }
 

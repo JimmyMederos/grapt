@@ -1,33 +1,13 @@
 use super::*;
+use crate::tmp_guard::Dir;
 use grapt_api::wire::{
     encode_page, BoundedVec, DtoString, SessionMessageInfoDto, SessionMessagesResponseDto,
     SessionMessagesResponseDtoCursor,
 };
 use grapt_client::wire;
 use grapt_schema::{OptionalNullable, Required};
-use std::{
-    path::PathBuf,
-    sync::atomic::{AtomicUsize, Ordering},
-};
+use std::path::PathBuf;
 
-struct Directory(PathBuf);
-impl Directory {
-    fn new() -> TestResult<Self> {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let path = std::env::temp_dir().join(format!(
-            "grapt-export-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir(&path)?;
-        Ok(Self(path))
-    }
-}
-impl Drop for Directory {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
 fn page(rows: Vec<SessionMessageInfoDto>, next: Option<&str>) -> TestResult<WireResponse> {
     let previous = if rows.is_empty() {
         OptionalNullable::absent()
@@ -86,7 +66,7 @@ fn history() -> TestResult<Vec<WireResponse>> {
 
 #[test]
 fn export_walks_public_pages_in_order_and_never_overwrites() -> TestResult {
-    let directory = Directory::new()?;
+    let directory = Dir::new("export")?;
     let mut client = prepared(true)?;
     client.enable_paged_history();
     client.browse_history(grapt_client::client::HistoryMove::Beginning)?;
@@ -140,7 +120,7 @@ fn export_walks_public_pages_in_order_and_never_overwrites() -> TestResult {
 
 #[test]
 fn export_refuses_incomplete_walks_and_publication_failures_without_success_files() -> TestResult {
-    let directory = Directory::new()?;
+    let directory = Dir::new("export")?;
     for case in [
         "cycle",
         "duplicate",
@@ -206,7 +186,7 @@ fn export_refuses_incomplete_walks_and_publication_failures_without_success_file
 #[test]
 fn export_writes_no_file_once_the_session_changes() -> TestResult {
     use crate::backend::step::Turn;
-    let directory = Directory::new()?;
+    let directory = Dir::new("export")?;
     // The selection moves before a page is applied, then after every page
     // was read but before the file is written.
     for before_write in [false, true] {

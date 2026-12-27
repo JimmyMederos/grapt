@@ -398,6 +398,7 @@ fn kv_has_timestamps(tx: &rusqlite::Transaction<'_>) -> Result<bool, WriteError>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tmp_guard::Dir;
     use crate::EventStore;
 
     fn store() -> Result<EventStore, Box<dyn std::error::Error>> {
@@ -492,18 +493,7 @@ mod tests {
     #[test]
     fn committed_websearch_disable_survives_abrupt_process_exit(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        struct Profile(std::path::PathBuf);
-        impl Drop for Profile {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_dir_all(&self.0);
-            }
-        }
-        let path = std::env::temp_dir().join(format!(
-            "grapt-websearch-disable-crash-{}",
-            crate::OsRandomIds::seed()?.instance()
-        ));
-        std::fs::create_dir(&path)?;
-        let profile = Profile(path);
+        let profile = Dir::new("websearch-disable-crash")?;
         let database = profile.0.join("store.db");
         {
             let mut store = EventStore::open(&database, "websearch-disable-crash")?;

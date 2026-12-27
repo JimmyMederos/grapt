@@ -1,12 +1,12 @@
 //! Existing-directory corruption refuses before an installer effect.
 
-use super::{fixture, prefix, stage, transition, Package, Result, Scratch, A, B};
+use super::{fixture, prefix, stage, transition, Dir, Package, Result, A, B};
 use crate::installation::io;
 
 #[test]
 fn linked_existing_version_and_bin_refuse_before_reuse() -> Result {
     for linked in ["version", "bin"] {
-        let root = Scratch::new()?;
+        let root = Dir::new("install")?;
         let package = Package::verify(&fixture(&root.0, A)?)?;
         let prefix = prefix(&root.0)?;
         let outside = root.0.join("outside-version");
@@ -43,7 +43,7 @@ fn linked_existing_version_and_bin_refuse_before_reuse() -> Result {
 #[test]
 fn linked_versions_and_partial_refuse_without_removing_outside_bytes() -> Result {
     for linked in ["versions", "partial"] {
-        let root = Scratch::new()?;
+        let root = Dir::new("install")?;
         let package = Package::verify(&fixture(&root.0, A)?)?;
         let prefix = prefix(&root.0)?;
         let outside = root.0.join("outside");
@@ -67,7 +67,7 @@ fn linked_versions_and_partial_refuse_without_removing_outside_bytes() -> Result
 
 #[test]
 fn substituted_package_parent_is_rechecked_when_inputs_are_copied() -> Result {
-    let root = Scratch::new()?;
+    let root = Dir::new("install")?;
     let package = Package::verify(&fixture(&root.0, A)?)?;
     let prefix = prefix(&root.0)?;
     let moved = root.0.join("moved-package");
@@ -86,7 +86,7 @@ fn substituted_package_parent_is_rechecked_when_inputs_are_copied() -> Result {
 #[test]
 fn linked_pointer_targets_refuse_and_preserve_transition_records() -> Result {
     for linked in ["version", "bin"] {
-        let root = Scratch::new()?;
+        let root = Dir::new("install")?;
         let prefix = prefix(&root.0)?;
         for identity in [A, B] {
             stage::install(&prefix, &Package::verify(&fixture(&root.0, identity)?)?)?;
@@ -130,7 +130,7 @@ fn linked_pointer_targets_refuse_and_preserve_transition_records() -> Result {
 
 #[test]
 fn changed_installed_bytes_refuse_before_activation() -> Result {
-    let root = Scratch::new()?;
+    let root = Dir::new("install")?;
     let prefix = prefix(&root.0)?;
     for identity in [A, B] {
         stage::install(&prefix, &Package::verify(&fixture(&root.0, identity)?)?)?;
@@ -154,7 +154,7 @@ fn changed_installed_bytes_refuse_before_activation() -> Result {
 
 #[test]
 fn linked_parent_refuses_record_creation_and_directory_sync() -> Result {
-    let root = Scratch::new()?;
+    let root = Dir::new("install")?;
     let outside = root.0.join("outside");
     std::fs::create_dir(&outside)?;
     let linked = root.0.join("linked");
@@ -167,7 +167,7 @@ fn linked_parent_refuses_record_creation_and_directory_sync() -> Result {
 
 #[test]
 fn partial_bin_link_is_unlinked_without_following_outside_contents() -> Result {
-    let root = Scratch::new()?;
+    let root = Dir::new("install")?;
     let prefix = prefix(&root.0)?;
     let outside = root.0.join("outside-partial");
     std::fs::create_dir(&outside)?;

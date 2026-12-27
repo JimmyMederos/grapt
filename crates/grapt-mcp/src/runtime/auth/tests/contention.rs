@@ -11,7 +11,7 @@ const LOGIN: &str = "mcl_active";
 const RESOURCE: &str = "https://mcp.invalid/mcp";
 
 fn file_backed(
-    profile: &Profile,
+    profile: &Dir,
     resource: &str,
 ) -> Result<(Arc<AuthManager>, ReadPool), Box<dyn std::error::Error>> {
     let mut store = EventStore::open(
@@ -29,7 +29,7 @@ fn file_backed(
         grapt_store::gateway::GatewayConfig::default(),
     )?
     .handle();
-    let manager = AuthManager::new(&profile.0, gateway, Arc::new(Clock))?;
+    let manager = AuthManager::new(&profile.0, gateway, Arc::new(FixedClock(1000)))?;
     Ok((manager, pool))
 }
 
@@ -61,7 +61,7 @@ async fn with_full_pool<T>(
 
 #[tokio::test]
 async fn logout_commits_a_tombstone_with_every_wal_reader_lent_out() -> TestResult {
-    let profile = Profile::new()?;
+    let profile = Dir::new("mcp-auth")?;
     let (manager, pool) = file_backed(&profile, RESOURCE)?;
     let snapshot = with_full_pool(pool, async {
         manager.logout(SERVER, RESOURCE).await?;
@@ -81,7 +81,7 @@ async fn logout_commits_a_tombstone_with_every_wal_reader_lent_out() -> TestResu
 
 #[tokio::test]
 async fn credential_lookup_with_every_wal_reader_lent_out_refuses_before_dispatch() -> TestResult {
-    let profile = Profile::new()?;
+    let profile = Dir::new("mcp-auth")?;
     let (manager, pool) = file_backed(&profile, RESOURCE)?;
     let bearer = manager.bearer(SERVER, RESOURCE);
     let result = with_full_pool(pool, bearer.acquire(None)).await?;
@@ -161,7 +161,7 @@ async fn notification_deadlines_share_one_refresh_slot() -> TestResult {
     }
 
     let (endpoint, server) = notification_refresh_server().await?;
-    let profile = Profile::new()?;
+    let profile = Dir::new("mcp-auth")?;
     let (manager, _) = file_backed(&profile, RESOURCE)?;
     let reserved = manager.operations.try_acquire_many(6)?;
     let budget = Duration::from_secs(5);

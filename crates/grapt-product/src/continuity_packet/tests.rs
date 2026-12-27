@@ -1,30 +1,26 @@
 use super::{read, Cache, Pointer, E, MAX_PACKET, MAX_POINTER, MAX_RETAINED, MAX_SESSIONS};
+use crate::tmp_guard::Dir;
 use grapt_types::SessionId;
 use serde_json::json;
 use serde_json::Value;
 use std::cell::Cell;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
-static NEXT: AtomicUsize = AtomicUsize::new(0);
-
 pub(crate) struct Fixture {
-    directory: PathBuf,
+    _directory: Dir,
     pub(crate) path: PathBuf,
 }
 
 impl Fixture {
     pub(crate) fn new(bytes: &[u8]) -> std::io::Result<Self> {
-        let directory = std::env::temp_dir().join(format!(
-            "grapt-launch-packet-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::SeqCst)
-        ));
-        std::fs::create_dir(&directory)?;
+        let directory = Dir::new("launch-packet")?;
         let path = directory.join("packet.md");
         std::fs::write(&path, bytes)?;
-        Ok(Self { directory, path })
+        Ok(Self {
+            _directory: directory,
+            path,
+        })
     }
 
     pub(crate) fn pointer(&self, bytes: &[u8]) -> Value {
@@ -34,12 +30,6 @@ impl Fixture {
             .map(|byte| format!("{byte:02x}"))
             .collect();
         json!({"state":"written", "path":self.path, "bytes":bytes.len(), "sha256":sha256})
-    }
-}
-
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.directory);
     }
 }
 

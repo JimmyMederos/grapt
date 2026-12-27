@@ -1,18 +1,10 @@
 use super::*;
 use crate::auth::{AuthenticationPolicyVersion, SeatTrustBoundary, SubjectId};
 use crate::directory::{MaxPrincipalMappings, SeatDirectoryEntry, SeatPrincipalDirectory};
-use grapt_types::{
-    ClockAuthority, DeterministicAuthorities, IdAuthority, IdToken, SeatRecipientId, Timestamp,
-};
+use crate::test_clock::FixedClock;
+use grapt_types::{DeterministicAuthorities, IdAuthority, IdToken, SeatRecipientId};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
-#[derive(Debug)]
-struct Clock;
-impl ClockAuthority for Clock {
-    fn now(&self) -> Timestamp {
-        Timestamp::from_millis(1)
-    }
-}
 #[derive(Debug)]
 struct Ids(&'static str);
 impl IdAuthority for Ids {
@@ -32,7 +24,7 @@ fn principal(
             SeatRecipientId::try_new("seat-approval")?,
         )],
         MaxPrincipalMappings::try_new(1)?,
-        &DeterministicAuthorities::new(&Clock, &Ids(client)),
+        &DeterministicAuthorities::new(&FixedClock(1), &Ids(client)),
     )?;
     let boundary = SeatTrustBoundary::new(
         AuthenticationPolicyVersion::try_new("approval-policy")?,

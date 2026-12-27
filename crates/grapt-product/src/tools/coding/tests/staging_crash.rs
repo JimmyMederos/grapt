@@ -39,7 +39,7 @@ fn file01_staging_child() -> Result<(), String> {
 
 #[test]
 fn file01_a_killed_stage_does_not_block_the_same_patch() -> Result<(), String> {
-    let scratch = Scratch::new("file01-killed-stage")?;
+    let scratch = scratch_dir("file01-killed-stage")?;
     let root = &scratch.0;
     let target = root.join("source.txt");
     std::fs::write(&target, b"old\n").map_err(|error| error.to_string())?;

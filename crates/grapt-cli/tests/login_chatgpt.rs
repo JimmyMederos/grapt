@@ -5,9 +5,9 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
+use crate::tmp_guard::Dir;
 use grapt_login::chatgpt;
 
 /// An unsigned JWT naming account `workspace-b`.
@@ -86,20 +86,9 @@ fn fake_chatgpt() -> (String, Arc<Mutex<Vec<String>>>) {
     (base, seen)
 }
 
-struct Profile(PathBuf);
-
-impl Drop for Profile {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 #[test]
 fn login_chatgpt_switches_an_existing_profile_to_another_account_in_place() {
-    let profile =
-        Profile(std::env::temp_dir().join(format!("grapt-login-chatgpt-{}", std::process::id())));
-    let _ = std::fs::remove_dir_all(&profile.0);
-    std::fs::create_dir(&profile.0).unwrap_or_else(|error| panic!("{error}"));
+    let profile = Dir::new("login-chatgpt").unwrap_or_else(|error| panic!("{error}"));
     let write = |name: &str, bytes: &[u8]| {
         std::fs::write(profile.0.join(name), bytes).unwrap_or_else(|error| panic!("{error}"))
     };

@@ -7,6 +7,7 @@
 //! on the owner's own fields would prove the owner agrees with itself.
 
 use super::*;
+use crate::test_clock::FixedClock;
 use grapt_provider::{AdapterState, BlockOrdinal, FinishReason};
 use grapt_session::inbox::{InboxGateway, InboxGatewayOwner};
 use grapt_session::{HistoryRow, MessageHistory, StepTerminal};
@@ -16,7 +17,7 @@ use grapt_store::EventStore;
 use grapt_types::usage::{UsageField, UsageProvenance};
 use grapt_types::{
     CaptureDisposition, InterruptionSource, ProviderCompletionDisposition, SessionId,
-    StepTerminalReason, Timestamp, TokenCount, ToolTerminalOutcome,
+    StepTerminalReason, TokenCount, ToolTerminalOutcome,
 };
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -24,14 +25,7 @@ use std::sync::Mutex;
 
 /// A frozen clock. Every durable `created` stamp in these witnesses is this
 /// value, so a changed timestamp is a changed FACT rather than test noise.
-#[derive(Debug)]
-struct FrozenClock;
-
-impl ClockAuthority for FrozenClock {
-    fn now(&self) -> Timestamp {
-        Timestamp::from_millis(1_784_090_756_114)
-    }
-}
+const CLOCK: FixedClock = FixedClock(1_784_090_756_114);
 
 /// Deterministic identities, counted from one.
 ///
@@ -67,11 +61,7 @@ impl Scratch {
     }
 
     fn artifacts(&self) -> FilesystemArtifactStore {
-        match FilesystemArtifactStore::open(
-            &self.0,
-            b"df0-owner-key".to_vec(),
-            Box::new(FrozenClock),
-        ) {
+        match FilesystemArtifactStore::open(&self.0, b"df0-owner-key".to_vec(), Box::new(CLOCK)) {
             Ok(store) => store,
             Err(error) => panic!("scratch artifact store must open: {error}"),
         }
@@ -161,7 +151,7 @@ async fn reused_normalized_block_numbers_publish_exact_distinct_commits(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let scratch = Scratch::new("reused-block");
     let store = store();
-    let clock = FrozenClock;
+    let clock = CLOCK;
     let ids = CountingIds::default();
     let sink = CoordinateSink {
         store: store.handle(),
@@ -218,7 +208,7 @@ use fixtures::*;
 async fn one_step_writes_one_message_with_ordered_content_and_one_terminal() {
     let scratch = Scratch::new("success");
     let store = store();
-    let clock = FrozenClock;
+    let clock = CLOCK;
     let ids = CountingIds::default();
     let mut owner = match DurableAttemptOwner::elect(
         store.handle(),
@@ -297,7 +287,7 @@ async fn one_step_writes_one_message_with_ordered_content_and_one_terminal() {
 async fn replaying_the_durable_log_yields_the_same_history_and_one_terminal() {
     let scratch = Scratch::new("replay");
     let store = store();
-    let clock = FrozenClock;
+    let clock = CLOCK;
     let ids = CountingIds::default();
     {
         let mut owner = match DurableAttemptOwner::elect(
@@ -374,7 +364,7 @@ async fn interrupted_content(closed: bool) {
         "interrupt-open"
     });
     let store = store();
-    let clock = FrozenClock;
+    let clock = CLOCK;
     let ids = CountingIds::default();
     let mut owner = match DurableAttemptOwner::elect(
         store.handle(),
@@ -455,7 +445,7 @@ async fn interrupted_content(closed: bool) {
 async fn a_second_step_terminal_is_refused_by_the_owner() {
     let scratch = Scratch::new("second-terminal");
     let store = store();
-    let clock = FrozenClock;
+    let clock = CLOCK;
     let ids = CountingIds::default();
     let mut owner = match DurableAttemptOwner::elect(
         store.handle(),
@@ -515,7 +505,7 @@ async fn a_second_step_terminal_is_refused_by_the_owner() {
 async fn a_failure_shaped_finish_cannot_be_written_as_a_step_success() {
     let scratch = Scratch::new("finish-failure");
     let store = store();
-    let clock = FrozenClock;
+    let clock = CLOCK;
     let ids = CountingIds::default();
     let mut owner = match DurableAttemptOwner::elect(
         store.handle(),
@@ -556,7 +546,7 @@ async fn a_failure_shaped_finish_cannot_be_written_as_a_step_success() {
 async fn usage_observations_reach_the_log_with_their_phase_and_absent_fields() {
     let scratch = Scratch::new("usage");
     let store = store();
-    let clock = FrozenClock;
+    let clock = CLOCK;
     let ids = CountingIds::default();
     let mut owner = match DurableAttemptOwner::elect(
         store.handle(),
@@ -633,7 +623,7 @@ async fn usage_observations_reach_the_log_with_their_phase_and_absent_fields() {
 async fn usage_survives_restart_before_terminal_without_duplication() {
     let scratch = Scratch::new("usage-crash-cut");
     let store = store();
-    let clock = FrozenClock;
+    let clock = CLOCK;
     let ids = CountingIds::default();
     {
         let mut owner = match DurableAttemptOwner::elect(
@@ -707,7 +697,7 @@ async fn usage_survives_restart_before_terminal_without_duplication() {
 async fn an_empty_block_mints_no_content_item() {
     let scratch = Scratch::new("empty-block");
     let store = store();
-    let clock = FrozenClock;
+    let clock = CLOCK;
     let ids = CountingIds::default();
     let mut owner = match DurableAttemptOwner::elect(
         store.handle(),
@@ -747,7 +737,7 @@ async fn an_empty_block_mints_no_content_item() {
 async fn attempt_opening_is_replayable_before_content_and_retries_reuse_it() {
     let scratch = Scratch::new("opening-retry");
     let store = store();
-    let clock = FrozenClock;
+    let clock = CLOCK;
     let ids = CountingIds::default();
     let mut owner = match DurableAttemptOwner::elect(
         store.handle(),
@@ -813,7 +803,7 @@ async fn selected_model_commits_with_opening_before_any_content(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let scratch = Scratch::new("selection-opening");
     let store = store();
-    let clock = FrozenClock;
+    let clock = CLOCK;
     let ids = CountingIds::default();
     let selection = grapt_store::event::session_message::AssistantSelection::new(
         grapt_types::AgentId::new("agt_selected").ok_or("agent")?,
@@ -857,7 +847,7 @@ async fn selected_model_commits_with_opening_before_any_content(
 async fn content_before_an_attempt_opens_is_refused() {
     let scratch = Scratch::new("no-attempt");
     let store = store();
-    let clock = FrozenClock;
+    let clock = CLOCK;
     let ids = CountingIds::default();
     let mut owner = match DurableAttemptOwner::elect(
         store.handle(),
@@ -892,7 +882,7 @@ async fn content_before_an_attempt_opens_is_refused() {
 async fn every_committed_fact_is_offered_once_and_a_refused_one_never_is() {
     let scratch = Scratch::new("sink");
     let store = store();
-    let clock = FrozenClock;
+    let clock = CLOCK;
     let ids = CountingIds::default();
     let mut owner = match DurableAttemptOwner::elect(
         store.handle(),

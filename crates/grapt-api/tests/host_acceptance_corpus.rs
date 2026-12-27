@@ -34,6 +34,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+use crate::acceptance_corpus::{decode_scenarios, Scenario};
 use serde_json::Value;
 
 /// The exact contract this corpus declares. Pinned, not merely non-empty.
@@ -190,39 +191,6 @@ fn header_problems(manifest: &Value) -> Vec<String> {
         ));
     }
     problems
-}
-
-/// One scenario row, strictly decoded.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Scenario {
-    id: String,
-    claim: String,
-    test_target: String,
-    test: String,
-}
-
-fn decode_scenarios(manifest: &Value) -> Result<Vec<Scenario>, String> {
-    let Some(rows) = manifest.get("scenarios").and_then(Value::as_array) else {
-        return Err("the manifest declares no `scenarios` array".to_owned());
-    };
-    let mut scenarios = Vec::new();
-    for (index, row) in rows.iter().enumerate() {
-        let field = |name: &str| -> Result<String, String> {
-            match row.get(name).and_then(Value::as_str) {
-                Some(value) if !value.is_empty() => Ok(value.to_owned()),
-                other => Err(format!(
-                    "scenario {index}: `{name}` must be a non-empty string, found {other:?}"
-                )),
-            }
-        };
-        scenarios.push(Scenario {
-            id: field("id")?,
-            claim: field("claim")?,
-            test_target: field("test_target")?,
-            test: field("test")?,
-        });
-    }
-    Ok(scenarios)
 }
 
 /// The scenario set, closed in BOTH directions and order-checked.

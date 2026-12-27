@@ -1,34 +1,16 @@
 use super::*;
+use crate::test_support::backend;
+use crate::tmp_guard::Dir;
 use crate::{
     keys::{handle_key, paste},
     ui::Ui,
 };
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use std::path::PathBuf;
-struct Profile(PathBuf);
-impl Profile {
-    fn new() -> Result<Self, Box<dyn std::error::Error>> {
-        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let path = std::env::temp_dir().join(format!(
-            "grapt-display-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-        ));
-        std::fs::create_dir(&path)?;
-        Ok(Self(path))
-    }
-}
-impl Drop for Profile {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-use crate::test_support::backend;
 
 #[test]
 fn settings_search_persists_actual_values_and_preserves_the_composer_on_failed_save(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let profile = Profile::new()?;
+    let profile = Dir::new("display")?;
     let (backend, ..) = backend();
     let mut ui = Ui::new(false);
     ui.status = "Connected".into();
@@ -96,7 +78,7 @@ fn settings_search_persists_actual_values_and_preserves_the_composer_on_failed_s
 fn unrelated_settings_edits_preserve_temporary_and_launch_theme_overrides(
 ) -> Result<(), Box<dyn std::error::Error>> {
     for launch_override in [false, true] {
-        let profile = Profile::new()?;
+        let profile = Dir::new("display")?;
         let (backend, ..) = backend();
         let mut args = vec![
             "--service".into(),
@@ -166,7 +148,7 @@ fn vim_input_mode_persists_beside_a_display_file_older_builds_still_accept(
         copy_on_select: bool,
         wheel_rows: u8,
     }
-    let profile = Profile::new()?;
+    let profile = Dir::new("display")?;
     let mut preferences = Preferences::load(&profile.0)?;
     let values = Values {
         light: true,

@@ -287,24 +287,14 @@ fn decode_reference(event: &str, data: &str) -> Result<ArtifactRef, ContentRefsE
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tmp_guard::Dir;
     use std::path::PathBuf;
 
     const ENGINE_VERSION: &str = "0.1.0";
 
-    fn scratch(label: &str) -> PathBuf {
-        let root = std::env::temp_dir().join(format!(
-            "grapt-store-content-refs-{label}-{}",
-            std::process::id()
-        ));
-        if root.exists() {
-            if let Err(error) = std::fs::remove_dir_all(&root) {
-                panic!("could not reset the scratch root: {error}");
-            }
-        }
-        if let Err(error) = std::fs::create_dir_all(&root) {
-            panic!("could not create the scratch root: {error}");
-        }
-        root
+    fn scratch(label: &str) -> Dir {
+        Dir::new(&format!("store-content-refs-{label}"))
+            .unwrap_or_else(|error| panic!("could not create the scratch root: {error}"))
     }
 
     fn ready_database(root: &Path) -> PathBuf {

@@ -1,31 +1,14 @@
 //! Owned descriptor opens must remain writable and use the real file's sidecars.
 use super::*;
+use crate::tmp_guard::Dir;
 use rusqlite::{Connection, OpenFlags, MAIN_DB};
 use std::path::PathBuf;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-struct Scratch(PathBuf);
-impl Scratch {
-    fn new() -> Result<Self, std::io::Error> {
-        let path =
-            std::env::temp_dir().join(format!("grapt-owned-sidecars-{}", std::process::id()));
-        if path.try_exists()? {
-            std::fs::remove_dir_all(&path)?;
-        }
-        std::fs::create_dir(&path)?;
-        Ok(Self(path))
-    }
-}
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _cleanup = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 #[test]
 fn owned_sqlite_is_writable_and_sidecars_belong_to_the_real_database() -> TestResult {
-    let scratch = Scratch::new()?;
+    let scratch = Dir::new("owned-sidecars")?;
     let database = scratch.0.join("real.db");
     let alias = scratch.0.join("alias.db");
     Connection::open(&database)?.execute_batch("CREATE TABLE witness (n INTEGER)")?;

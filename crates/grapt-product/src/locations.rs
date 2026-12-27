@@ -543,6 +543,7 @@ mod tests {
         discover, git, output, remote_identity, repository_root_below, resolve, CatalogProjection,
         ProjectId, MAX_ANCESTORS, MAX_DISCOVERY_BYTES, MAX_PATH_BYTES,
     };
+    use crate::tmp_guard::Dir;
     use crate::wire_dto::{decode, invalid};
     use serde_json::json;
 
@@ -644,9 +645,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn symlink_ceiling_matches_git_for_physical_and_aliased_children() -> TestResult {
-        let root =
-            std::env::temp_dir().join(format!("grapt-symlink-ceiling-{}", std::process::id()));
-        std::fs::create_dir(&root)?;
+        let root = Dir::new("symlink-ceiling")?;
         std::fs::create_dir(root.join(".git"))?;
         std::fs::create_dir(root.join("plain"))?;
         let alias = root.join("alias");
@@ -710,9 +709,7 @@ mod tests {
     #[tokio::test]
     async fn selected_git_project_is_read_only_and_corrupt_identity_never_becomes_global(
     ) -> TestResult {
-        let root =
-            std::env::temp_dir().join(format!("grapt-retained-location-{}", std::process::id()));
-        std::fs::create_dir(&root)?;
+        let root = Dir::new("retained-location")?;
         run_git(&root, &["init", "--quiet"]).await?;
         run_git(
             &root,

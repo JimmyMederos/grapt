@@ -70,7 +70,7 @@ fn signed_fixture(root: &Path) -> Result<(PathBuf, String)> {
 
 #[test]
 fn signed_packages_verify_through_literal_typographic_apostrophe_paths() -> Result {
-    let root = Scratch::new()?;
+    let root = Dir::new("install")?;
     for quote in ['\u{2018}', '\u{2019}', '\u{201a}', '\u{201b}'] {
         let quoted = root.0.join(format!("signed {quote} package"));
         std::fs::create_dir(&quoted)?;
@@ -84,7 +84,7 @@ fn signed_packages_verify_through_literal_typographic_apostrophe_paths() -> Resu
 #[test]
 fn signature_verification_never_substitutes_a_lossy_path_alias() -> Result {
     use std::os::windows::ffi::OsStringExt;
-    let root = Scratch::new()?;
+    let root = Dir::new("install")?;
     let alias = root.0.join("signed \u{fffd}");
     let mut opaque = std::ffi::OsString::from("signed ");
     opaque.push(std::ffi::OsString::from_wide(&[0xd800]));
@@ -112,7 +112,7 @@ fn signature_verification_never_substitutes_a_lossy_path_alias() -> Result {
 
 #[test]
 fn signed_packages_stage_and_activate_only_with_live_matching_signatures() -> Result {
-    let root = Scratch::new()?;
+    let root = Dir::new("install")?;
     let quoted = root.0.join("signed ' package");
     std::fs::create_dir(&quoted)?;
     let (source, publisher) = signed_fixture(&quoted)?;
@@ -268,7 +268,7 @@ fn rewrite_stateengine_payload(source: &Path, se_bytes: &[u8], extra: &[(&str, &
 
 #[test]
 fn bundled_stateengine_and_plugin_runtime_executables_require_matching_signatures() -> Result {
-    let root = Scratch::new()?;
+    let root = Dir::new("install")?;
     let system = std::env::var_os("SystemRoot").ok_or("SystemRoot is absent")?;
     let signed_bytes = std::fs::read(
         PathBuf::from(system).join(r"System32\WindowsPowerShell\v1.0\powershell.exe"),

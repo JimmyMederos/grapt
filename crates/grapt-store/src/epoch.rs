@@ -161,7 +161,7 @@ pub(in crate::persistence) fn stamp_within(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use grapt_types::IdAuthority;
+    use crate::tmp_guard::Dir;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -210,9 +210,7 @@ mod tests {
 
     #[test]
     fn concurrent_first_openers_serialize_to_one_stamp() -> TestResult {
-        let dir = std::env::temp_dir().join(format!("grapt-epoch-race-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir)?;
+        let dir = Dir::new("epoch-race")?;
         let db = dir.join("race.db");
         {
             let conn = Connection::open(&db)?;
@@ -243,7 +241,6 @@ mod tests {
             vec![EpochOutcome::Stamped, EpochOutcome::AlreadyRust],
             "exactly one stamper; the loser deterministically observes AlreadyRust"
         );
-        let _ = std::fs::remove_dir_all(&dir);
         Ok(())
     }
 
@@ -338,9 +335,7 @@ mod tests {
 
     #[test]
     fn attribution_version_read_leaves_the_database_file_untouched() -> TestResult {
-        let ids = crate::ids::OsRandomIds::seed()?;
-        let dir = std::env::temp_dir().join(format!("epoch-version-{:-}", ids.mint().as_str()));
-        std::fs::create_dir(&dir)?;
+        let dir = Dir::new("epoch-version")?;
         let db = dir.join("database.sqlite3");
         {
             let mut conn = Connection::open(&db)?;
@@ -358,7 +353,6 @@ mod tests {
             before,
             "the read-only attribution must not touch the file"
         );
-        let _ = std::fs::remove_dir_all(&dir);
         Ok(())
     }
 }

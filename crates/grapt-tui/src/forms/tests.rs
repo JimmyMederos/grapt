@@ -2,13 +2,13 @@ use super::*;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use grapt_client::wire::{form_id, session_id, FormField, FormOwner};
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
-pub(super) fn key(code: KeyCode) -> KeyEvent {
+pub(crate) fn key(code: KeyCode) -> KeyEvent {
     KeyEvent::new(code, KeyModifiers::NONE)
 }
-pub(super) fn control(ch: char) -> KeyEvent {
+pub(crate) fn control(ch: char) -> KeyEvent {
     KeyEvent::new(KeyCode::Char(ch), KeyModifiers::CONTROL)
 }
-pub(super) fn row(id: &str) -> Result<FormRow> {
+pub(crate) fn row(id: &str) -> Result<FormRow> {
     Ok(FormRow {
         metadata: Default::default(),
         id: form_id(id)?,
@@ -32,7 +32,7 @@ pub(super) fn row(id: &str) -> Result<FormRow> {
         ],
     })
 }
-fn board() -> Result<Board> {
+pub(crate) fn board() -> Result<Board> {
     let mut board = Board::default();
     board.update(Some(session_id("ses_forms")?), None, vec![row("frm_one")?]);
     Ok(board)

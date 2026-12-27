@@ -1,9 +1,8 @@
 use super::*;
+use crate::tmp_guard::Dir;
 use crate::PublishedConfig;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
-
-struct Profile(PathBuf);
 
 #[cfg(unix)]
 struct ReplacedRoot {
@@ -17,19 +16,9 @@ impl Drop for ReplacedRoot {
         let _restored = std::fs::rename(&self.original, &self.current);
     }
 }
-impl Drop for Profile {
-    fn drop(&mut self) {
-        let _result = std::fs::remove_dir_all(&self.0);
-    }
-}
 
-fn fixture(label: &str) -> TestResult<(Profile, PublishedConfig, ReloadableCredentialAuthority)> {
-    let root =
-        std::env::temp_dir().join(format!("grapt-reloadable-{label}-{}", std::process::id()));
-    if root.exists() {
-        std::fs::remove_dir_all(&root)?;
-    }
-    std::fs::create_dir(&root)?;
+fn fixture(label: &str) -> TestResult<(Dir, PublishedConfig, ReloadableCredentialAuthority)> {
+    let root = Dir::new(&format!("reloadable-{label}"))?;
     grapt_login::profile_security::isolate_test_keystore()?;
     std::fs::write(
         root.join("grapt.jsonc"),
@@ -57,7 +46,7 @@ fn fixture(label: &str) -> TestResult<(Profile, PublishedConfig, ReloadableCrede
         CredentialPlacement::BearerAuthorization,
     );
     let (_initial, source) = authority.into_refreshable(request)?;
-    Ok((Profile(root), published, source))
+    Ok((root, published, source))
 }
 
 #[test]

@@ -4,9 +4,9 @@ mod connection_diagnostics;
 use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::{Output, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+use crate::tmp_guard::Dir;
 use grapt_cli::{
     AdvisoryError, AdvisoryEvent, BoundedOutput, CancellationCause, CliCommand, CliLimitValues,
     CliLimits, CliLimitsError, ClientEndpoint, CommandError, ConvergenceError, CursorConvergence,
@@ -87,18 +87,11 @@ fn remote_endpoint_refuses_plaintext_credentials_and_non_root_paths() {
 }
 
 /// Poisoned repository profile and isolated user paths: help must not use them.
-struct HelpSandbox(PathBuf);
+struct HelpSandbox(Dir);
 
 impl HelpSandbox {
     fn new() -> Result<Self, io::Error> {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let root = std::env::temp_dir().join(format!(
-            "grapt-help-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir(&root)?;
-        let sandbox = Self(root);
+        let sandbox = Self(Dir::new("help")?);
         std::fs::write(sandbox.0.join(".grapt"), b"not a profile or installation")?;
         Ok(sandbox)
     }
@@ -145,12 +138,6 @@ impl HelpSandbox {
         assert_eq!(output.status.code(), Some(0), "{args:?}: {output:?}");
         assert!(output.stderr.is_empty(), "{args:?}: {output:?}");
         Ok(String::from_utf8(output.stdout)?)
-    }
-}
-
-impl Drop for HelpSandbox {
-    fn drop(&mut self) {
-        let _removed = std::fs::remove_dir_all(&self.0);
     }
 }
 

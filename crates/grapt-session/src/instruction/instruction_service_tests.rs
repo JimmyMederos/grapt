@@ -2,6 +2,7 @@ use crate::instruction::{
     EntryOutcome, InstructionChange, InstructionError, InstructionProjector, InstructionService,
     InstructionValue, RecordedValue, RefreshInput, RefreshOutcome, SourceObservation,
 };
+use crate::tmp_guard::Dir;
 use grapt_store::{AggregateId, AppendInput, Appended, EventStore};
 use grapt_types::{EventId, EventSeq, EventVersion, InstructionKey, SessionId};
 use serde_json::{json, Value};
@@ -531,9 +532,7 @@ fn fork_history_is_capped_at_parent_sequence_then_owned_by_the_child() -> TestRe
     // the write chokepoint's denial and refuses that UPDATE at statement
     // preparation. The rewind is staged from a second connection instead, which
     // is the only place such a write can now come from.
-    let dir = std::env::temp_dir().join(format!("grapt-instruction-fork-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir)?;
+    let dir = Dir::new("instruction-fork")?;
     let db = dir.join("instruction.db");
     let mut store = EventStore::open(&db, "test")?;
     InstructionService::ensure_tables(&mut store)?;
@@ -619,7 +618,6 @@ fn fork_history_is_capped_at_parent_sequence_then_owned_by_the_child() -> TestRe
         child_history
     );
     drop(store);
-    let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
 

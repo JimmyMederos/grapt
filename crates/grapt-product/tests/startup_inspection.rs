@@ -1,5 +1,6 @@
 //! Native startup advice binds real OS process absence and exact custody bytes.
 //! This isolates advice attribution from the separate full HTTP crash journey.
+use crate::tmp_guard::Dir;
 use grapt_service::RegistrationRecord;
 use grapt_types::{
     authority::Timestamp,
@@ -94,8 +95,8 @@ fn product_version_distinguishes_the_loopback_fixture_build(
 
 #[test]
 fn native_startup_advice_proves_dead_owner_without_retiring_custody() {
-    let root = std::env::temp_dir().join(format!("grapt-startup-advice-{}", std::process::id()));
-    fs::create_dir(&root).unwrap_or_else(|error| panic!("fresh fixture required: {error}"));
+    let root = Dir::new("startup-advice")
+        .unwrap_or_else(|error| panic!("fresh fixture required: {error}"));
     let mut predecessor =
         grapt_service::launcher_environment::command(env!("CARGO_BIN_EXE_grapt-server"))
             .arg("--version")

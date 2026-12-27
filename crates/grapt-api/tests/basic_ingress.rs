@@ -14,6 +14,7 @@ mod slow_body;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::test_clock::FixedClock;
 use grapt_api::auth::AuthenticationPolicyVersion;
 use grapt_api::auth_basic::{BasicAuthError, BasicAuthVerifier, MAX_HEADER_BYTES};
 use grapt_api::directory::{MaxPrincipalMappings, SeatDirectoryEntry, SeatPrincipalDirectory};
@@ -22,21 +23,12 @@ use grapt_api::{
     ApiHostLimits, AuthenticatedApiService, PreparedApiHost, RunningApiHost, SeatTrustBoundary,
     TokioDeadlineDriver,
 };
-use grapt_types::{ClockAuthority, DeterministicAuthorities, IdAuthority, IdToken, Timestamp};
+use grapt_types::{DeterministicAuthorities, IdAuthority, IdToken};
 use host_support::{limits_with, loopback_listener, RawConnection};
 
 const VALID_AUTHORIZATION: &[u8] = b"Basic YWxwaGE6emVwaHly";
 
 const _: () = assert!(grapt_api::MAX_SUBJECT_ID_BYTES >= grapt_api::auth_basic::MAX_USERNAME_BYTES);
-
-#[derive(Debug)]
-struct FixedClock;
-
-impl ClockAuthority for FixedClock {
-    fn now(&self) -> Timestamp {
-        Timestamp::from_millis(1_700_000_000_000)
-    }
-}
 
 #[derive(Debug)]
 struct FixedIds;
@@ -58,7 +50,7 @@ fn admitted<T>(value: Result<T, impl std::fmt::Debug>, what: &str) -> T {
 }
 
 fn boundary() -> SeatTrustBoundary {
-    let clock = FixedClock;
+    let clock = FixedClock(1_700_000_000_000);
     let ids = FixedIds;
     let authorities = DeterministicAuthorities::new(&clock, &ids);
     let max_mappings = admitted(MaxPrincipalMappings::try_new(4), "mapping bound");

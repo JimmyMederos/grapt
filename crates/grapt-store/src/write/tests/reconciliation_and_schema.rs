@@ -1,4 +1,5 @@
 use super::*;
+use crate::tmp_guard::Dir;
 /// The raw `event_sequence` cursor, read straight from the table.
 ///
 /// Deliberately not through [`read_sequence_cursor`]: a mutation inside the
@@ -242,9 +243,7 @@ fn the_reconciliation_grid_keeps_its_election_controls() -> TestResult {
 fn open_refuses_an_incompatible_preexisting_event_table() -> TestResult {
     // Review round 2, item E: a REAL EventStore::open over an alien
     // `event` table must fail and leave the database unowned.
-    let dir = std::env::temp_dir().join(format!("grapt-open-alien-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir)?;
+    let dir = Dir::new("open-alien")?;
     let db = dir.join("alien.db");
     {
         let conn = Connection::open(&db)?;
@@ -266,7 +265,6 @@ fn open_refuses_an_incompatible_preexisting_event_table() -> TestResult {
         |r| r.get(0),
     )?;
     assert_eq!(attribution, 0, "no attribution table left behind");
-    let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
 
@@ -276,9 +274,7 @@ fn open_refuses_a_pre_fencing_event_table() -> TestResult {
     // is the store's OWN previous schema, and `CREATE TABLE IF NOT EXISTS`
     // accepts it silently. Opening it would append rows with no family and
     // no epoch column, so the column check must refuse it by name.
-    let dir = std::env::temp_dir().join(format!("grapt-open-prefence-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir)?;
+    let dir = Dir::new("open-prefence")?;
     let db = dir.join("prefencing.db");
     {
         let conn = Connection::open(&db)?;
@@ -309,7 +305,6 @@ fn open_refuses_a_pre_fencing_event_table() -> TestResult {
     );
     let v: u32 = Connection::open(&db)?.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     assert_eq!(v, 0, "the refusal left the database unowned");
-    let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
 
@@ -319,9 +314,7 @@ fn open_refuses_a_pre_fencing_event_table() -> TestResult {
 /// plan-read table's shape and refuse an alien one by name.
 #[test]
 fn open_refuses_a_wrong_shaped_plan_read_table() -> TestResult {
-    let dir = std::env::temp_dir().join(format!("grapt-open-planread-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir)?;
+    let dir = Dir::new("open-planread")?;
     let db = dir.join("planread.db");
     {
         let conn = Connection::open(&db)?;
@@ -337,7 +330,6 @@ fn open_refuses_a_wrong_shaped_plan_read_table() -> TestResult {
         message.contains("incompatible preexisting table plan_read_receipt"),
         "the COLUMN check must be what refuses, got: {message}"
     );
-    let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
 
@@ -353,10 +345,7 @@ fn open_refuses_a_wrong_shaped_plan_read_table() -> TestResult {
 /// would describe an index rather than a missing column.
 #[test]
 fn open_refuses_a_wrong_shaped_attempt_receipt_table() -> TestResult {
-    let dir =
-        std::env::temp_dir().join(format!("grapt-open-attemptreceipt-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir)?;
+    let dir = Dir::new("open-attemptreceipt")?;
     let db = dir.join("attempt.db");
     {
         let conn = Connection::open(&db)?;
@@ -376,7 +365,6 @@ fn open_refuses_a_wrong_shaped_attempt_receipt_table() -> TestResult {
         message.contains("missing column session_id"),
         "and it must name the missing column, got: {message}"
     );
-    let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
 
@@ -395,9 +383,7 @@ fn open_refuses_a_wrong_shaped_attempt_receipt_table() -> TestResult {
 /// in `attempt_receipt` is the other half, and asks SQLite directly.
 #[test]
 fn open_refuses_a_same_named_recovery_index_over_the_wrong_columns() -> TestResult {
-    let dir = std::env::temp_dir().join(format!("grapt-open-attemptindex-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir)?;
+    let dir = Dir::new("open-attemptindex")?;
     let db = dir.join("attempt-index.db");
     {
         // The table itself is exactly the target shape, so the COLUMN check
@@ -437,7 +423,6 @@ fn open_refuses_a_same_named_recovery_index_over_the_wrong_columns() -> TestResu
              refuse the open, got {other:?}"
         ),
     }
-    let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
 

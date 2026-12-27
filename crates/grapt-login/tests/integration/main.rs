@@ -1,6 +1,12 @@
 //! Share one link for this crate's integration tests.
 //! Source files stay in place so their relative fixtures and paths survive.
 
+#[path = "../../../../test-support/test_clock.rs"]
+mod test_clock;
+
+#[path = "../../../../test-support/tmp_guard.rs"]
+mod tmp_guard;
+
 #[path = "../aws_selection.rs"]
 mod aws_selection;
 #[path = "../azure_cli_boundaries.rs"]

@@ -6,7 +6,7 @@ fn text(root: &Path, value: serde_json::Value) -> Result<String, String> {
 
 #[test]
 fn compact_read_preserves_source_and_patch_identity() -> Result<(), String> {
-    let scratch = Scratch::new("compact-read")?;
+    let scratch = scratch_dir("compact-read")?;
     let root = &scratch.0;
     std::fs::write(root.join("source.rs"), "α\r\n\nβeta\nlast").map_err(|e| e.to_string())?;
     let compact = text(root, serde_json::json!({"path":"source.rs"}))?;
@@ -31,7 +31,7 @@ fn compact_read_preserves_source_and_patch_identity() -> Result<(), String> {
 
 #[test]
 fn compact_read_continuations_are_lossless_and_keep_scoped_instructions() -> Result<(), String> {
-    let scratch = Scratch::new("compact-read-pages")?;
+    let scratch = scratch_dir("compact-read-pages")?;
     let root = &scratch.0;
     std::fs::create_dir(root.join("src")).map_err(|e| e.to_string())?;
     std::fs::write(

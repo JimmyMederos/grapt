@@ -2,13 +2,13 @@
 #[cfg(unix)]
 use super::host::host_containment;
 use super::*;
+use crate::tmp_guard::Dir;
 use grapt_extensions::CatalogEnvironment;
 
 #[test]
 fn repository_skills_exclude_ancestors_and_keep_pinned_and_explicit_sources(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let root = std::env::temp_dir().join(format!("grapt-skill-boundary-{}", std::process::id()));
-    std::fs::create_dir(&root)?;
+    let root = Dir::new("skill-boundary")?;
     let project = root.join("project");
     let nested = project.join("nested");
     std::fs::create_dir_all(&nested)?;

@@ -15,11 +15,12 @@ mod credential_recovery;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use super::{InstantTools, RejectingOwner};
 use crate::attempt_admission::UnopenedAttempt;
 use crate::{
-    step_interrupt, AttemptOwner, AttemptPreparation, AttemptSource, BoxFuture, CompactionError,
-    DurableFact, HistoryGeneration, HistorySource, Observation, RecordingOwner, StepDriver,
-    StepOutcome, StepPolicy, StepResult, ToolOutcome, ToolRunner, RULED_DEFAULT_POLICY_VERSION,
+    step_interrupt, AttemptPreparation, AttemptSource, BoxFuture, CompactionError, DurableFact,
+    HistoryGeneration, HistorySource, RecordingOwner, StepDriver, StepOutcome, StepPolicy,
+    StepResult, ToolOutcome, ToolRunner, RULED_DEFAULT_POLICY_VERSION,
 };
 use grapt_provider::{
     AdapterState, AttemptFragment, BlockOrdinal, FailureClassification, FinishReason,
@@ -293,57 +294,6 @@ impl HistorySource for FakeHistory {
     }
     fn generation(&self) -> HistoryGeneration {
         HistoryGeneration::new(self.generation)
-    }
-}
-
-struct InstantTools;
-
-impl ToolRunner for InstantTools {
-    fn run(
-        &self,
-        _call: ToolCallId,
-        _tool: String,
-        _input: crate::tool_protocol::BoundedToolInput,
-    ) -> BoxFuture<'static, ToolOutcome> {
-        Box::pin(async { ToolOutcome::Completed { output: None } })
-    }
-}
-
-/// Refuses the first fact matching a predicate.
-struct RejectingOwner {
-    inner: RecordingOwner,
-    reject: Box<dyn Fn(&DurableFact) -> bool + Send>,
-    fired: bool,
-}
-
-impl RejectingOwner {
-    fn rejecting<P>(predicate: P) -> Self
-    where
-        P: Fn(&DurableFact) -> bool + Send + 'static,
-    {
-        Self {
-            inner: RecordingOwner::new(),
-            reject: Box::new(predicate),
-            fired: false,
-        }
-    }
-}
-
-impl AttemptOwner for RejectingOwner {
-    async fn commit(&mut self, fact: DurableFact) -> Result<(), crate::OwnerError> {
-        if !self.fired && (self.reject)(&fact) {
-            self.fired = true;
-            return Err(crate::OwnerError {
-                reason: "store refused the fact".to_owned(),
-            });
-        }
-        self.inner.commit(fact).await
-    }
-    fn notify(&mut self, fact: &DurableFact) {
-        self.inner.notify(fact)
-    }
-    fn observe(&mut self, observation: Observation) {
-        self.inner.observe(observation)
     }
 }
 

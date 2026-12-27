@@ -23,12 +23,12 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use crate::test_clock::FixedClock;
 use grapt_service::{
     ControlRefusal, ElectedControllerAuthority, EnsureOutcome, Observation, ProbeOutcome,
     RegistrationRecord, ReplacementReason, Retirement, ServiceController, SlotState, StopOutcome,
     UpgradeTransitionRefusal,
 };
-use grapt_types::authority::{ClockAuthority, Timestamp};
 use grapt_types::service::{
     Endpoint, EnvironmentReceipt, OwnerReceipt, ProcessId, ReplacementOutcome, ServiceGeneration,
     ServiceInstanceId, ServiceRegistrationVersion, ServiceSlotId,
@@ -40,17 +40,6 @@ type Fail = Box<dyn std::error::Error>;
 
 const SLOT: &str = "slot-secode";
 const ENVIRONMENT: &str = "env-alpha";
-
-/// A clock whose instant each action row supplies. Interior mutability is not
-/// needed: the controller borrows the clock, so a new one is built per row.
-#[derive(Debug)]
-struct RowClock(i64);
-
-impl ClockAuthority for RowClock {
-    fn now(&self) -> Timestamp {
-        Timestamp::from_millis(self.0)
-    }
-}
 
 fn corpus_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -495,7 +484,7 @@ fn replay(actions: &str) -> Result<Replay, Fail> {
         let action = text(&row, "action")?.to_owned();
         // The clock is per-row and comes from the row, so no ambient time is
         // read anywhere in this replay.
-        let clock = RowClock(row.get("now").and_then(Value::as_i64).unwrap_or(0));
+        let clock = FixedClock(row.get("now").and_then(Value::as_i64).unwrap_or(0));
         let controller = ServiceController::new(
             ServiceSlotId::new(SLOT).ok_or("slot")?,
             EnvironmentReceipt::new(ENVIRONMENT).ok_or("environment")?,
@@ -639,7 +628,7 @@ fn the_corpus_reaches_every_slot_state_the_controller_can_observe() -> R {
     let dir = corpus_dir();
     let actions = read_text(&dir.join("actions.jsonl"))?;
     let store = ElectedControllerAuthority::isolated();
-    let clock = RowClock(0);
+    let clock = FixedClock(0);
     let controller = ServiceController::new(
         ServiceSlotId::new(SLOT).ok_or("slot")?,
         EnvironmentReceipt::new(ENVIRONMENT).ok_or("environment")?,

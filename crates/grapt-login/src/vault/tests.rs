@@ -1,18 +1,12 @@
 use super::*;
-use std::path::PathBuf;
+use crate::tmp_guard::Dir;
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
-pub(super) struct Profile(pub(super) PathBuf);
+pub(super) struct Profile(pub(super) Dir);
 impl Profile {
     pub(super) fn new(label: &str) -> TestResult<Self> {
-        let path = std::env::temp_dir().join(format!("grapt-vault-{label}-{}", std::process::id()));
-        std::fs::create_dir(&path)?;
+        let path = Dir::new(&format!("vault-{label}"))?;
         crate::profile_security::protect_directory(&path)?;
         Ok(Self(path))
-    }
-}
-impl Drop for Profile {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 fn key(id: &str, file: &str) -> TestResult<VaultKey> {

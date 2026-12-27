@@ -1,31 +1,20 @@
+use crate::test_authorities::Authorities;
+use crate::tmp_guard::Dir;
 use grapt_session::title::{name_from_first_prompt, prompt_title, rename_session, DEFAULT_TITLE};
 use grapt_session::{create_session, SessionListProjector, SessionSeed, SessionStore};
 use grapt_store::{AggregateId, AppendInput, EventStore};
-use grapt_types::{
-    ClockAuthority, DeterministicAuthorities, EventVersion, IdAuthority, IdToken, SessionId,
-    Timestamp,
-};
+use grapt_types::{DeterministicAuthorities, EventVersion, SessionId};
 use serde_json::json;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
-#[derive(Debug, Default)]
-struct Sources(AtomicU64);
-impl ClockAuthority for Sources {
-    fn now(&self) -> Timestamp {
-        Timestamp::from_millis(1234)
-    }
+fn authorities() -> Authorities {
+    Authorities::new(1234, "title", 0)
 }
-impl IdAuthority for Sources {
-    fn mint(&self) -> IdToken {
-        IdToken::new(format!("title{}", self.0.fetch_add(1, Ordering::SeqCst)))
-            .unwrap_or_else(|| panic!("fixture identity refused"))
-    }
-}
+
 fn create(
     store: &mut EventStore,
-    source: &Sources,
+    source: &Authorities,
     parent: Option<SessionId>,
 ) -> Result<SessionId, Box<dyn std::error::Error>> {
     let mut seed = SessionSeed::new(
@@ -77,7 +66,7 @@ fn title_is_a_printable_bounded_first_nonempty_line() {
 #[test]
 fn crash_between_admission_and_name_retries_the_original_prompt() -> TestResult {
     let mut store = EventStore::open_in_memory()?;
-    let source = Sources::default();
+    let source = authorities();
     let authorities = DeterministicAuthorities::new(&source, &source);
     let session = create(&mut store, &source, None)?;
     assert_eq!(
@@ -113,7 +102,7 @@ fn crash_between_admission_and_name_retries_the_original_prompt() -> TestResult 
 #[test]
 fn a_manual_name_including_the_default_is_never_overwritten() -> TestResult {
     let mut store = EventStore::open_in_memory()?;
-    let source = Sources::default();
+    let source = authorities();
     let authorities = DeterministicAuthorities::new(&source, &source);
     for (number, title) in [(3, "My release task"), (4, DEFAULT_TITLE)] {
         let session = create(&mut store, &source, None)?;
@@ -141,7 +130,7 @@ fn a_manual_name_including_the_default_is_never_overwritten() -> TestResult {
 #[test]
 fn children_and_sessions_without_human_admission_keep_their_name() -> TestResult {
     let mut store = EventStore::open_in_memory()?;
-    let source = Sources::default();
+    let source = authorities();
     let authorities = DeterministicAuthorities::new(&source, &source);
     let root = create(&mut store, &source, None)?;
     let child = create(&mut store, &source, Some(root.clone()))?;
@@ -191,7 +180,7 @@ fn children_and_sessions_without_human_admission_keep_their_name() -> TestResult
 #[test]
 fn invalid_manual_names_have_no_effect() -> TestResult {
     let mut store = EventStore::open_in_memory()?;
-    let source = Sources::default();
+    let source = authorities();
     let authorities = DeterministicAuthorities::new(&source, &source);
     let session = create(&mut store, &source, None)?;
     for invalid in [
@@ -207,7 +196,7 @@ fn invalid_manual_names_have_no_effect() -> TestResult {
 }
 #[test]
 fn concurrent_first_prompts_commit_exactly_one_name() -> TestResult {
-    let source = Arc::new(Sources::default());
+    let source = Arc::new(authorities());
     let mut store = EventStore::open_in_memory()?;
     let session = create(&mut store, &source, None)?;
     let store = Arc::new(Mutex::new(store));
@@ -251,9 +240,8 @@ fn concurrent_first_prompts_commit_exactly_one_name() -> TestResult {
 #[test]
 fn a_naming_pass_with_nothing_to_name_leaves_the_live_writer_unfenced() -> TestResult {
     use grapt_session::selection::{select_agent, select_agent_committed as reselect};
-    let dir = std::env::temp_dir().join(format!("grapt-title-fence-{}", std::process::id()));
-    std::fs::create_dir_all(&dir)?;
-    let (path, source) = (dir.join("events.db"), Sources::default());
+    let dir = Dir::new("title-fence")?;
+    let (path, source) = (dir.join("events.db"), authorities());
     let (mut live, mut naming) = (EventStore::open(&path, "f")?, EventStore::open(&path, "f")?);
     let authorities = DeterministicAuthorities::new(&source, &source);
     let session = create(&mut live, &source, None)?;

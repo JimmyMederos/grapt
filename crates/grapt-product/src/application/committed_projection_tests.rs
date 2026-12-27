@@ -11,19 +11,10 @@ use grapt_store::{AggregateId, EventStore};
 use grapt_types::{
     ClockAuthority, DeliveryMode, DeterministicAuthorities, EventId, IdAuthority, IdToken,
     MessageId, PhysicalAttemptId, ProjectId, ProviderCompletionDisposition, SessionId, StepNumber,
-    Timestamp,
 };
 
 use crate::execution::PublicationLedger;
-
-#[derive(Debug)]
-struct FixedClock;
-
-impl ClockAuthority for FixedClock {
-    fn now(&self) -> Timestamp {
-        Timestamp::from_millis(1_786_060_800_000)
-    }
-}
+use crate::test_clock::FixedClock;
 
 #[derive(Debug, Default)]
 struct CountingIds(AtomicU64);
@@ -58,6 +49,8 @@ fn session(value: &str) -> SessionId {
         Err(_) => panic!("test Session identity is valid"),
     }
 }
+
+const CLOCK: FixedClock = FixedClock(1_786_060_800_000);
 
 #[test]
 fn publication_refusal_custody_is_per_session() {
@@ -169,7 +162,7 @@ fn step_opening_uses_its_committed_identity_and_rejects_missing_or_duplicate_ste
 fn input_events_use_exact_committed_rows_and_refuse_foreign_or_corrupt_cursors(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut inbox = Inbox::new(EventStore::open_in_memory()?)?;
-    let clock = FixedClock;
+    let clock = CLOCK;
     let ids = CountingIds::default();
     let authorities = DeterministicAuthorities::new(&clock, &ids);
     let project = ProjectId::new("prj_inputs").ok_or("project identity")?;
@@ -313,7 +306,7 @@ fn selection_projection_uses_committed_identity_and_noop_has_no_cursor(
 ) -> Result<(), Box<dyn std::error::Error>> {
     use grapt_session::selection::{select_agent_committed, select_model_committed};
     let mut inbox = Inbox::new(EventStore::open_in_memory()?)?;
-    let clock = FixedClock;
+    let clock = CLOCK;
     let ids = CountingIds::default();
     let authorities = DeterministicAuthorities::new(&clock, &ids);
     let created = SessionPorts::new(&mut inbox, &authorities).create(&SessionSeed::new(
@@ -372,7 +365,7 @@ fn terminal_projection_stays_bound_to_n_when_input_n_plus_one_admits_before_seri
         Ok(inbox) => inbox,
         Err(error) => panic!("inbox failed: {error}"),
     };
-    let clock = FixedClock;
+    let clock = CLOCK;
     let ids = CountingIds::default();
     let authorities = DeterministicAuthorities::new(&clock, &ids);
     let project = ProjectId::new("prj_projection")

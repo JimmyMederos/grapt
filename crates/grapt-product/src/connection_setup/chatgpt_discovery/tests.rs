@@ -1,4 +1,5 @@
 use super::*;
+use crate::tmp_guard::Dir;
 use grapt_connections::store::{next_key_files, DefaultModel};
 use grapt_connections::store::{AuthMethod, CredentialFormat, Family};
 use grapt_login::vault::{
@@ -19,14 +20,9 @@ const STORED: &str =
 const LIVE: &str = r#"{"models":[{"slug":"gpt-5.6","context_window":272000,"supported_reasoning_levels":[]},{"slug":"gpt-6.2-sol","visibility":"list","minimal_client_version":"0.174.0","context_window":272000,"supported_reasoning_levels":[]}]}"#;
 
 struct Profile(
-    PathBuf,
+    Dir,
     tokio::sync::oneshot::Receiver<crate::prompt_driver::PromptDriver>,
 );
-impl Drop for Profile {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
 
 /// Answer each request in turn with the next of `replies`, sending each
 /// request head to the returned receiver.
@@ -85,10 +81,10 @@ fn signed_in_profile_with(
     activate: bool,
     stored: &str,
 ) -> Result<(Profile, Arc<ConnectionSetup>, Connection), Box<dyn std::error::Error>> {
-    let dir = std::env::temp_dir().join(format!(
+    let dir = Dir(std::env::temp_dir().join(format!(
         "grapt-chatgpt-discovery-{name}-{}",
         std::process::id()
-    ));
+    )));
     let _ = std::fs::remove_dir_all(&dir);
     grapt_login::profile_security::isolate_test_keystore()?;
     crate::connection_setup::first_use::initialize_empty_profile(&dir)?;

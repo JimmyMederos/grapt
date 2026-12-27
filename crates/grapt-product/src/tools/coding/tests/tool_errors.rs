@@ -3,7 +3,7 @@ use std::error::Error;
 
 #[test]
 fn coding_dispatch_keeps_the_invalid_regex_cause() -> Result<(), String> {
-    let root = &Scratch::new("typed-regex")?.0;
+    let root = &scratch_dir("typed-regex")?.0;
     let args = input(serde_json::json!({"pattern":"[","regex":true}))?;
     let tools = Default::default();
     let error = prepare_effect_inner(root, GREP_TOOL, &args, &tools, None, None, &[])
@@ -35,7 +35,7 @@ fn checkpoint_annotation_preserves_the_json_cause_and_recovery_guidance() -> Res
 
 #[test]
 fn tool01b_binary_and_oversized_files_do_not_erase_text_matches() -> Result<(), String> {
-    let scratch = Scratch::new("tool-errors-binary")?;
+    let scratch = scratch_dir("tool-errors-binary")?;
     let root = &scratch.0;
     std::fs::write(root.join("a.txt"), "needle\n").map_err(|error| error.to_string())?;
     std::fs::write(root.join("archive.tar.xz"), vec![0_u8; 1024 * 1024 + 1])
@@ -82,7 +82,7 @@ fn tool01b_binary_and_oversized_files_do_not_erase_text_matches() -> Result<(), 
 
 #[test]
 fn tool01b_a_multibyte_character_across_the_probe_is_still_searched() -> Result<(), String> {
-    let scratch = Scratch::new("tool-errors-utf8")?;
+    let scratch = scratch_dir("tool-errors-utf8")?;
     std::fs::write(
         scratch.0.join("source.txt"),
         format!("{}界needle\n", "a".repeat(4095)),
@@ -100,7 +100,7 @@ fn tool01b_a_multibyte_character_across_the_probe_is_still_searched() -> Result<
 
 #[test]
 fn tool01b_aggregate_budget_returns_prior_matches_and_named_omission() -> Result<(), String> {
-    let scratch = Scratch::new("tool-errors-budget")?;
+    let scratch = scratch_dir("tool-errors-budget")?;
     for index in 0..17 {
         let mut content = vec![b'x'; 1024 * 1024];
         content[..7].copy_from_slice(b"needle\n");

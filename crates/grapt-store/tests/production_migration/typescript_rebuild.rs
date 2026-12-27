@@ -49,7 +49,6 @@ fn migrates_a_typescript_era_database_and_a_real_store_opens_it() -> TestResult 
         unfenced, 3,
         "imported rows stay LegacyUnfenced: a migration may not mint an epoch for history it did not write"
     );
-    let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
 
@@ -85,7 +84,6 @@ fn every_row_leaves_the_old_table_before_the_old_parent_is_dropped() -> TestResu
             .connection()
             .query_row("SELECT COUNT(*) FROM event_sequence", [], |r| r.get(0))?;
     assert_eq!(cursors, 1, "and the aggregate cursor survives with it");
-    let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
 
@@ -122,7 +120,6 @@ fn legacy_payload_bytes_and_sequence_gaps_survive_the_rebuild() -> TestResult {
         |r| r.get(0),
     )?;
     assert_eq!(cursor, 9, "the aggregate cursor is carried unchanged");
-    let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
 
@@ -176,7 +173,6 @@ fn the_rebuild_destroys_the_family_blind_indexes_and_recreates_the_target_shapes
         ]
     );
     assert!(!index_is_unique(conn, "event_aggregate_type_seq_idx")?);
-    let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
 
@@ -248,7 +244,6 @@ fn an_open_refuses_a_same_named_index_over_the_wrong_columns() -> TestResult {
         )?;
     }
     opened(&db);
-    let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
 
@@ -283,6 +278,5 @@ fn the_run_is_idempotent_and_journals_all_migrations_from_the_injected_clock() -
         "all migrations are registered, and the durable timestamp comes from the \
          INJECTED authority rather than SQL's strftime('%s','now')"
     );
-    let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }

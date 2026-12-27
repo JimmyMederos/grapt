@@ -1,4 +1,5 @@
 use super::*;
+use crate::tmp_guard::Dir;
 use crate::{
     backend::{Backend, Command},
     keys::{handle_key, paste},
@@ -383,8 +384,7 @@ fn loading_catalog_keeps_input_and_never_replays_early_enter() -> Result {
 
 #[test]
 fn saved_choices_and_launch_effort_validate_before_submission() -> Result {
-    let path = std::env::temp_dir().join(format!("r-metadata-catalog-{}", std::process::id()));
-    std::fs::create_dir(&path)?;
+    let path = Dir::new("r-metadata-catalog")?;
     let checked = (|| -> Result {
         for (disabled, level) in [(false, ""), (true, ""), (false, "high"), (false, "unknown")] {
             let (mut client, session) = client()?;

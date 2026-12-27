@@ -678,6 +678,8 @@ mod readiness_tests {
         BackupPermissions, CreateBackupFile, MigrationPlan, Obstruction, StoreReadiness,
         Unreadable, WriteBackupFile,
     };
+    use crate::test_clock::FixedClock;
+    use crate::tmp_guard::Dir;
     use crate::{apply_migrations, EventLog, ProductionMigrations};
     use rusqlite::Connection;
     use std::path::{Path, PathBuf};
@@ -709,13 +711,8 @@ mod readiness_tests {
     );
     ";
 
-    fn fresh_root(label: &str) -> TestResult<PathBuf> {
-        let root = std::env::temp_dir().join(label);
-        if root.exists() {
-            std::fs::remove_dir_all(&root)?;
-        }
-        std::fs::create_dir_all(&root)?;
-        Ok(root)
+    fn fresh_root(label: &str) -> TestResult<Dir> {
+        Ok(Dir::new(label)?)
     }
 
     fn legacy_database(root: &Path, label: &str) -> TestResult<(PathBuf, Vec<u8>)> {
@@ -1126,14 +1123,7 @@ mod readiness_tests {
 
     #[test]
     fn fixed_clock_successive_migrations_disambiguate_backup_filenames() -> TestResult {
-        use super::{apply_with_clock, ClockAuthority, Migration, MigrationOutcome};
-        #[derive(Debug)]
-        struct FixedClock(i64);
-        impl ClockAuthority for FixedClock {
-            fn now(&self) -> grapt_types::Timestamp {
-                grapt_types::Timestamp::from_millis(self.0)
-            }
-        }
+        use super::{apply_with_clock, Migration, MigrationOutcome};
         struct Step(&'static str, &'static str);
         impl Migration for Step {
             fn id(&self) -> grapt_types::MigrationId {
@@ -1175,17 +1165,10 @@ mod readiness_tests {
 
     #[test]
     fn concurrent_fixed_clock_backups_claim_distinct_intact_files() -> TestResult {
-        use super::{apply_with_clock, ClockAuthority, Migration, MigrationOutcome};
+        use super::{apply_with_clock, Migration, MigrationOutcome};
         use std::collections::BTreeSet;
         use std::sync::{Arc, Barrier};
 
-        #[derive(Debug)]
-        struct FixedClock(i64);
-        impl ClockAuthority for FixedClock {
-            fn now(&self) -> grapt_types::Timestamp {
-                grapt_types::Timestamp::from_millis(self.0)
-            }
-        }
         struct NoopStep;
         impl Migration for NoopStep {
             fn id(&self) -> grapt_types::MigrationId {

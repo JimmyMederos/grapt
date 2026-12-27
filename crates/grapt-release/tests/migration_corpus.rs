@@ -1,5 +1,6 @@
+use crate::test_clock::FixedClock;
 use grapt_release::{fingerprint_file, inspect_status, rehearse, restore_backup_rehearsal};
-use grapt_types::{ClockAuthority, MigrationId, Timestamp};
+use grapt_types::MigrationId;
 use rusqlite::Connection;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -31,15 +32,6 @@ struct LawPack {
 struct LawPin {
     path: String,
     sha256: String,
-}
-
-#[derive(Debug)]
-struct FixedClock;
-
-impl ClockAuthority for FixedClock {
-    fn now(&self) -> Timestamp {
-        Timestamp::from_millis(1_788_000_000_123)
-    }
 }
 
 fn fixture() -> PathBuf {
@@ -88,7 +80,13 @@ fn the_language_neutral_corpus_replays_through_the_public_operator() -> TestResu
         assert_eq!(action.ordinal, u64::try_from(index)?.saturating_add(1));
         let outcome = match action.action.as_str() {
             "rehearse" | "resume" => {
-                let _ = rehearse(&source, &run, run_id.clone(), "0.2.0", &FixedClock)?;
+                let _ = rehearse(
+                    &source,
+                    &run,
+                    run_id.clone(),
+                    "0.2.0",
+                    &FixedClock(1_788_000_000_123),
+                )?;
                 let status = inspect_status(&run)?;
                 json!({"ordinal":action.ordinal,"outcome":"ready-for-handoff","checkpoints":status.completed_checkpoints})
             }
@@ -113,7 +111,7 @@ fn the_language_neutral_corpus_replays_through_the_public_operator() -> TestResu
                     &absent_run,
                     MigrationId::new("r6mr-absent").ok_or("id")?,
                     "0.2.0",
-                    &FixedClock,
+                    &FixedClock(1_788_000_000_123),
                 )?;
                 std::fs::remove_file(absent_run.join("pre-mutation-rollback.sqlite3"))?;
                 let refused = rehearse(
@@ -121,7 +119,7 @@ fn the_language_neutral_corpus_replays_through_the_public_operator() -> TestResu
                     &absent_run,
                     MigrationId::new("r6mr-absent").ok_or("id")?,
                     "0.2.0",
-                    &FixedClock,
+                    &FixedClock(1_788_000_000_123),
                 )
                 .is_err();
                 assert!(refused);

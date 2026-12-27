@@ -1,18 +1,12 @@
 use super::*;
+use crate::tmp_guard::Dir;
 
 #[cfg(windows)]
 #[tokio::test]
 async fn direct_startup_finishes_interrupted_protection_before_another_generation(
 ) -> Result<(), Box<dyn std::error::Error>> {
     use super::super::{Session, Timestamp, Tokens};
-    #[derive(Debug)]
-    struct Fixed;
-    impl grapt_types::ClockAuthority for Fixed {
-        fn now(&self) -> Timestamp {
-            Timestamp::from_millis(1_800_000_000_000)
-        }
-    }
-    let profile = Profile::new("startup-interrupted-protection")?;
+    let profile = Dir::new("upgrade-startup-interrupted-protection")?;
     crate::profile_security::protect_directory(&profile.0)?;
     let original = Tokens {
         access: "original-access".into(),
@@ -37,7 +31,7 @@ async fn direct_startup_finishes_interrupted_protection_before_another_generatio
         .prepare_startup(
             &super::super::production_client()?,
             super::super::ISSUER,
-            std::sync::Arc::new(Fixed),
+            std::sync::Arc::new(crate::test_clock::FixedClock(1_800_000_000_000)),
         )
         .await?;
     assert!(
@@ -58,30 +52,16 @@ async fn direct_startup_finishes_interrupted_protection_before_another_generatio
     assert_eq!(super::super::load(&profile.0)?, Some(rotated));
     Ok(())
 }
-struct Profile(std::path::PathBuf);
-impl Profile {
-    fn new(case: &str) -> io::Result<Self> {
-        let path =
-            std::env::temp_dir().join(format!("grapt-upgrade-{case}-{}", std::process::id()));
-        std::fs::create_dir(&path)?;
-        Ok(Self(path))
-    }
-}
-impl Drop for Profile {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
 
-fn legacy(case: &str) -> io::Result<Profile> {
-    let profile = Profile::new(case)?;
+fn legacy(case: &str) -> io::Result<Dir> {
+    let profile = Dir::new(&format!("upgrade-{case}"))?;
     crate::profile_security::protect_directory(&profile.0)?;
     write_new(&profile.0.join(NAMES[0]), b"original-access")?;
     write_new(&profile.0.join(NAMES[1]), b"original-oauth-json")?;
     Ok(profile)
 }
 
-fn assert_legacy(profile: &Profile) -> io::Result<()> {
+fn assert_legacy(profile: &Dir) -> io::Result<()> {
     assert_eq!(
         read(&profile.0.join(NAMES[0]))?,
         Some(b"original-access".to_vec())
@@ -206,7 +186,7 @@ fn a_failed_preparation_changes_no_profile_content() -> io::Result<()> {
 
 #[test]
 fn successful_format_migration_preserves_the_sign_in_generation() -> io::Result<()> {
-    let profile = Profile::new("migration-complete-generation")?;
+    let profile = Dir::new("upgrade-migration-complete-generation")?;
     let tokens = super::super::Tokens {
         access: "fixture-access".to_owned(),
         refresh: "fixture-refresh".to_owned(),
@@ -241,7 +221,7 @@ fn successful_format_migration_preserves_the_sign_in_generation() -> io::Result<
 #[test]
 fn a_failed_upgrade_retains_legacy_json_and_the_new_reader_can_retry() -> io::Result<()> {
     for cut in [0, 1, 2] {
-        let profile = Profile::new(&format!("migration-legacy-readable-{cut}"))?;
+        let profile = Dir::new(&format!("upgrade-migration-legacy-readable-{cut}"))?;
         crate::profile_security::protect_directory(&profile.0)?;
         let tokens = super::super::Tokens {
             access: "fixture-access".to_owned(),
@@ -334,7 +314,7 @@ fn migration_process_fixture() {
 #[cfg(windows)]
 #[test]
 fn a_foreign_writable_parent_cannot_cause_a_partially_migrated_profile() -> io::Result<()> {
-    let parent = Profile::new("migration-foreign-parent")?;
+    let parent = Dir::new("upgrade-migration-foreign-parent")?;
     foreign_writable_parent(&parent.0)?;
     let profile = parent.0.join("signed-in-profile");
     std::fs::create_dir(&profile)?;

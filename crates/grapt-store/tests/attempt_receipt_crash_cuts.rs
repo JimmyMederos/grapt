@@ -23,6 +23,7 @@
 //! Every identity and instant is supplied explicitly. Nothing here reads an
 //! ambient clock or mints an id.
 
+use crate::tmp_guard::Dir;
 use grapt_store::{
     AggregateId, AttemptReceiptReclaimed, AttemptReceiptReserved, AttemptRecordCeiling,
     AttemptSettlement, EventStore, ReserveInput, TerminalCoordinates, WriteError,
@@ -104,28 +105,17 @@ fn receipt() -> DurableAttemptReceipt {
 
 /// A private directory per witness, so two tests cannot share a database file.
 struct Workspace {
-    dir: PathBuf,
+    dir: Dir,
 }
 
 impl Workspace {
     fn new(name: &str) -> Result<Self, Box<dyn std::error::Error>> {
-        let dir = std::env::temp_dir().join(format!(
-            "grapt-attempt-receipt-{name}-{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir)?;
+        let dir = Dir::new(&format!("attempt-receipt-{name}"))?;
         Ok(Workspace { dir })
     }
 
     fn db(&self) -> PathBuf {
         self.dir.join("store.db")
-    }
-}
-
-impl Drop for Workspace {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
 

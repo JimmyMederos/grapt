@@ -1,29 +1,11 @@
-use std::cell::Cell;
-
+use crate::test_authorities::Authorities;
 use grapt_session::selection::{select_subagent_model, subagent_model};
 use grapt_session::{create_session, SessionSeed, SessionStoreError};
 use grapt_store::{AggregateId, AppendInput, EventStore};
-use grapt_types::{
-    ClockAuthority, DeterministicAuthorities, EventVersion, IdAuthority, IdToken, Timestamp,
-};
+use grapt_types::{DeterministicAuthorities, EventVersion};
 use serde_json::json;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
-
-#[derive(Debug, Default)]
-struct Authorities(Cell<u64>);
-impl ClockAuthority for Authorities {
-    fn now(&self) -> Timestamp {
-        Timestamp::from_millis(1234)
-    }
-}
-impl IdAuthority for Authorities {
-    fn mint(&self) -> IdToken {
-        self.0.set(self.0.get() + 1);
-        IdToken::new(format!("subagent{}", self.0.get()))
-            .unwrap_or_else(|| panic!("nonempty fixture identity refused"))
-    }
-}
 
 #[test]
 fn subagent_preference_survives_reopen_and_clear_cannot_resurrect_selection() -> TestResult {
@@ -35,7 +17,7 @@ fn subagent_preference_survives_reopen_and_clear_cannot_resurrect_selection() ->
         !path.exists(),
         "refusing to overwrite an existing witness database"
     );
-    let source = Authorities::default();
+    let source = Authorities::new(1234, "subagent", 1);
     let authorities = DeterministicAuthorities::new(&source, &source);
     let mut store = EventStore::open(&path, "subagent-selection-witness")?;
     let seed = SessionSeed::new(
@@ -83,7 +65,7 @@ fn subagent_preference_survives_reopen_and_clear_cannot_resurrect_selection() ->
 
 #[test]
 fn malformed_latest_preference_refuses_read_and_clear_instead_of_becoming_default() -> TestResult {
-    let source = Authorities::default();
+    let source = Authorities::new(1234, "subagent", 1);
     let authorities = DeterministicAuthorities::new(&source, &source);
     let mut store = EventStore::open_in_memory()?;
     let seed = SessionSeed::new(

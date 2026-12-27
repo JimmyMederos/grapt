@@ -5,27 +5,10 @@
 //! vocabulary does not hold: the writer's `Failure::public` holds exactly the
 //! names it knows. Only structural damage is refused.
 
+use crate::test_authorities::Authorities;
 use grapt_session::{create_session, execution, SessionSeed};
 use grapt_store::EventStore;
-use grapt_types::{
-    ClockAuthority, DeterministicAuthorities, ExecutionId, IdAuthority, IdToken, Timestamp,
-};
-use std::cell::Cell;
-
-#[derive(Debug, Default)]
-struct Authorities(Cell<u64>);
-impl ClockAuthority for Authorities {
-    fn now(&self) -> Timestamp {
-        Timestamp::from_millis(1234)
-    }
-}
-impl IdAuthority for Authorities {
-    fn mint(&self) -> IdToken {
-        self.0.set(self.0.get() + 1);
-        IdToken::new(format!("futurevocab{}", self.0.get()))
-            .unwrap_or_else(|| panic!("fixture ID refused"))
-    }
-}
+use grapt_types::{DeterministicAuthorities, ExecutionId};
 
 #[test]
 fn a_future_execution_failure_vocabulary_is_projected_verbatim(
@@ -38,7 +21,7 @@ fn a_future_execution_failure_vocabulary_is_projected_verbatim(
         !path.exists(),
         "refusing to overwrite existing witness data"
     );
-    let source = Authorities::default();
+    let source = Authorities::new(1234, "futurevocab", 1);
     let authorities = DeterministicAuthorities::new(&source, &source);
     let mut store = EventStore::open(&path, "future-execution-vocab-witness")?;
     let seed = SessionSeed::new(

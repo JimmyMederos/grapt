@@ -2,16 +2,15 @@
 //! NORMAL preserves SQLite consistency, but a power failure may lose recent
 //! ordinary commits since the last checkpoint. Intent transactions select FULL
 //! before BEGIN, so COMMIT syncs the WAL without a fallible checkpoint afterward.
+use crate::tmp_guard::Dir;
 use grapt_store::{AggregateId, EventStore};
 use rusqlite::Connection;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Stdio};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
-fn root(label: &str) -> Result<PathBuf, std::io::Error> {
-    let root = std::env::temp_dir().join(format!("grapt-wal-{label}-{}", std::process::id()));
-    std::fs::create_dir_all(&root)?;
-    Ok(root)
+fn root(label: &str) -> Result<Dir, std::io::Error> {
+    Dir::new(&format!("wal-{label}"))
 }
 fn assert_policy(conn: &Connection, expected: &str) -> TestResult {
     let journal: String = conn.pragma_query_value(None, "journal_mode", |row| row.get(0))?;

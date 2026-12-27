@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn permission_preview_survives_polling_and_a_restart_settles_the_abandoned_ask() -> TestResult {
-    let root = Root::new()?;
+    let root = git_root("permission-poll")?;
     let app = application(&root, true)?;
     let session = session(&app, &root)?;
     let client = AuthenticatedClientId::new("client_preview").ok_or("client")?;

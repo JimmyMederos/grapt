@@ -1,21 +1,14 @@
 //! Sanctioned first-start migration retains exactly the approved profile.
-use grapt_platform::{profile_configuration as trust, PublishedConfig};
-use std::path::PathBuf;
+#[path = "../../../test-support/tmp_guard.rs"]
+mod tmp_guard;
 
-struct Repository(PathBuf);
-impl Drop for Repository {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
+use grapt_platform::{profile_configuration as trust, PublishedConfig};
+use tmp_guard::Dir;
 
 #[test]
 fn approved_first_start_retains_commands_and_refuses_external_changes(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let temporary =
-        std::env::temp_dir().join(format!("grapt-approved-migration-{}", std::process::id()));
-    std::fs::create_dir(&temporary)?;
-    let repository = Repository(std::fs::canonicalize(temporary)?);
+    let repository = Dir::new("approved-migration")?.canonical()?;
     let profile = repository.0.join(".grapt");
     std::fs::create_dir(&profile)?;
     grapt_login::profile_security::protect_directory(&profile)?;

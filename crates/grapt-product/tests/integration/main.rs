@@ -1,6 +1,9 @@
 //! Share one link for integration tests without process-wide fixture state.
 //! Keep source files in place so their relative fixtures and diagnostics survive.
 
+#[path = "../../../../test-support/tmp_guard.rs"]
+mod tmp_guard;
+
 #[path = "../cache_usage_benchmark.rs"]
 mod cache_usage_benchmark;
 #[path = "../carry_admission.rs"]

@@ -1,17 +1,12 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde_json::json;
 
 use super::{create_missing, missing};
+use crate::tmp_guard::Dir;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-struct Repository(PathBuf);
-impl Drop for Repository {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
 fn git(root: &Path, args: &[&str]) -> TestResult {
     let output = std::process::Command::new("git")
         .arg("-C")
@@ -35,10 +30,7 @@ fn consent(path: &Path, yes: bool) -> TestResult<grapt_api::wire::SandboxWorktre
 
 #[tokio::test]
 async fn enabled_missing_worktree_config_is_read_only_until_explicit_consent() -> TestResult {
-    let fixture = Repository(
-        std::env::temp_dir().join(format!("grapt-worktree-config-{}", std::process::id())),
-    );
-    std::fs::create_dir(&fixture.0)?;
+    let fixture = Dir::new("worktree-config")?;
     git(&fixture.0, &["init"])?;
     assert!(missing(&fixture.0).await?.is_none());
     git(

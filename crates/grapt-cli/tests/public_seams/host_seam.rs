@@ -5,6 +5,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+use crate::test_clock::FixedClock;
 use grapt_api::auth::{AuthenticationPolicyVersion, SubjectId};
 use grapt_api::auth_basic::BasicAuthVerifier;
 use grapt_api::directory::{MaxPrincipalMappings, SeatDirectoryEntry, SeatPrincipalDirectory};
@@ -16,7 +17,7 @@ use grapt_cli::{
     ServiceStart, StartPurpose, TerminalStart,
 };
 use grapt_client::http::BasicCredential;
-use grapt_types::{ClockAuthority, DeterministicAuthorities, IdAuthority, IdToken, Timestamp};
+use grapt_types::{DeterministicAuthorities, IdAuthority, IdToken};
 use http::StatusCode;
 
 type Failure = Box<dyn std::error::Error + Send + Sync>;
@@ -25,15 +26,6 @@ type TestResult = Result<(), Failure>;
 const PROVIDER_SETUP: &str = r#"{"_tag":"ServiceUnavailableError","service":"provider-setup"}"#;
 /// The status the test host's terminal and server answer with.
 const HOSTED: u8 = 42;
-
-#[derive(Debug)]
-struct FixedClock;
-
-impl ClockAuthority for FixedClock {
-    fn now(&self) -> Timestamp {
-        Timestamp::from_millis(1_700_000_000_000)
-    }
-}
 
 #[derive(Debug)]
 struct FixedIds(IdToken);
@@ -149,7 +141,7 @@ fn test_host() -> Result<Arc<TestHost>, Failure> {
 
 fn test_host_with(refusal: Option<HostFailure>) -> Result<Arc<TestHost>, Failure> {
     let ids = FixedIds(IdToken::new("host-seam-fixed-id").ok_or("fixture id")?);
-    let authorities = DeterministicAuthorities::new(&FixedClock, &ids);
+    let authorities = DeterministicAuthorities::new(&FixedClock(1_700_000_000_000), &ids);
     let directory = SeatPrincipalDirectory::configure(
         vec![SeatDirectoryEntry::new(
             SubjectId::try_new("alpha")?,

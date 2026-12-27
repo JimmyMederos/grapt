@@ -4,7 +4,7 @@ use super::*;
 
 #[test]
 fn file01_a_live_stage_is_not_reclaimed_by_another_writer() -> Result<(), String> {
-    let scratch = Scratch::new("file01-live-stage")?;
+    let scratch = scratch_dir("file01-live-stage")?;
     let target = scratch.0.join("source.txt");
     std::fs::write(&target, b"old").map_err(|error| error.to_string())?;
     let first = stage(&scratch.0, &target, b"first", "write", "write")?;
@@ -35,7 +35,7 @@ fn file01_a_live_stage_is_not_reclaimed_by_another_writer() -> Result<(), String
 
 #[test]
 fn file01_an_unlocked_legacy_stage_is_reclaimed_without_using_its_bytes() -> Result<(), String> {
-    let scratch = Scratch::new("file01-legacy-stage")?;
+    let scratch = scratch_dir("file01-legacy-stage")?;
     let target = scratch.0.join("source.txt");
     let temp = scratch.0.join(".source.txt.grapt-write.tmp");
     std::fs::write(&target, b"old").map_err(|error| error.to_string())?;
@@ -51,7 +51,7 @@ fn file01_an_unlocked_legacy_stage_is_reclaimed_without_using_its_bytes() -> Res
 
 #[test]
 fn file01_a_rebound_stage_is_neither_published_nor_deleted() -> Result<(), String> {
-    let scratch = Scratch::new("file01-rebound-stage")?;
+    let scratch = scratch_dir("file01-rebound-stage")?;
     let target = scratch.0.join("source.txt");
     std::fs::write(&target, b"old").map_err(|error| error.to_string())?;
     let staged = stage(&scratch.0, &target, b"planned", "write", "write")?;
@@ -86,8 +86,8 @@ fn file01_a_rebound_stage_is_neither_published_nor_deleted() -> Result<(), Strin
 #[test]
 fn file01_staging_links_and_nonregular_entries_are_refused_without_following_them(
 ) -> Result<(), String> {
-    let scratch = Scratch::new("file01-linked-stage")?;
-    let outside = Scratch::new("file01-outside-stage")?;
+    let scratch = scratch_dir("file01-linked-stage")?;
+    let outside = scratch_dir("file01-outside-stage")?;
     let target = scratch.0.join("source.txt");
     let external = outside.0.join("untouched.txt");
     let temp = scratch.0.join(".source.txt.grapt-write.tmp");
@@ -124,7 +124,7 @@ fn file01_staging_links_and_nonregular_entries_are_refused_without_following_the
 
 #[test]
 fn file01_reclaiming_a_hardlinked_stage_does_not_change_its_other_name() -> Result<(), String> {
-    let scratch = Scratch::new("file01-hardlinked-stage")?;
+    let scratch = scratch_dir("file01-hardlinked-stage")?;
     let target = scratch.0.join("source.txt");
     let other = scratch.0.join("untouched.txt");
     let temp = scratch.0.join(".source.txt.grapt-write.tmp");

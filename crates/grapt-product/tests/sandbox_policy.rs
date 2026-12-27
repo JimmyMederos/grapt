@@ -1,15 +1,13 @@
+use crate::tmp_guard::Dir;
 use std::{fs, path::PathBuf, process::Command};
 
-struct Fixture(PathBuf);
+struct Fixture(Dir);
 
 impl Fixture {
     fn new(label: &str) -> Result<Self, Box<dyn std::error::Error>> {
-        let root = std::env::temp_dir().join(format!(
-            "grapt-sandbox-policy-{}-{label}",
-            std::process::id()
-        ));
-        fs::create_dir(&root)?;
-        Ok(Self(fs::canonicalize(root)?))
+        Ok(Self(
+            Dir::new(&format!("sandbox-policy-{label}"))?.canonical()?,
+        ))
     }
 
     fn command(&self) -> Command {
@@ -27,12 +25,6 @@ impl Fixture {
             .env("GRAPT_CONFIG_DIR", self.0.join("config"))
             .env("XDG_DATA_HOME", self.0.join("data"));
         command
-    }
-}
-
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 

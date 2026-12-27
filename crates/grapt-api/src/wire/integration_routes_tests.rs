@@ -1,21 +1,12 @@
 use super::*;
+use crate::test_clock::FixedClock;
 use crate::{
     AuthenticationPolicyVersion, MaxPrincipalMappings, SeatDirectoryEntry, SeatPrincipalDirectory,
     SeatTrustBoundary, SubjectId,
 };
-use grapt_types::{
-    authority::DeterministicAuthorities, ClockAuthority, IdAuthority, IdToken, SeatRecipientId,
-    Timestamp,
-};
+use grapt_types::{authority::DeterministicAuthorities, IdAuthority, IdToken, SeatRecipientId};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-#[derive(Debug)]
-struct Clock;
-impl ClockAuthority for Clock {
-    fn now(&self) -> Timestamp {
-        Timestamp::from_millis(1)
-    }
-}
 #[derive(Debug)]
 struct Ids;
 impl IdAuthority for Ids {
@@ -233,7 +224,7 @@ async fn key_connect_requires_verified_principal_and_transport_loopback_despite_
             SeatRecipientId::try_new("integration-seat")?,
         )],
         MaxPrincipalMappings::try_new(1)?,
-        &DeterministicAuthorities::new(&Clock, &Ids),
+        &DeterministicAuthorities::new(&FixedClock(1), &Ids),
     )?;
     let boundary = SeatTrustBoundary::new(
         AuthenticationPolicyVersion::try_new("fixture-policy")?,
@@ -333,7 +324,7 @@ async fn renamed_connection_headers_preserve_targets_and_refuse_ambiguity(
             SeatRecipientId::try_new("connection-client")?,
         )],
         MaxPrincipalMappings::try_new(1)?,
-        &DeterministicAuthorities::new(&Clock, &Ids),
+        &DeterministicAuthorities::new(&FixedClock(1), &Ids),
     )?;
     let boundary = SeatTrustBoundary::new(
         AuthenticationPolicyVersion::try_new("fixture-policy")?,
@@ -449,7 +440,7 @@ fn pending_service(
         ApiRouterBuilder, AuthenticatedApiService, MaxRequestBodyBytes, MaxRouterModules,
         DOGFOOD_NON_SSE_ROUTE_COUNT,
     };
-    let authorities = DeterministicAuthorities::new(&Clock, &Ids);
+    let authorities = DeterministicAuthorities::new(&FixedClock(1), &Ids);
     let directory = SeatPrincipalDirectory::configure(
         vec![SeatDirectoryEntry::new(
             SubjectId::try_new("user")?,

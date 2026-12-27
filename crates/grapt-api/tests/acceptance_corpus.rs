@@ -159,14 +159,14 @@ fn header_problems(manifest: &Value) -> Vec<String> {
 /// non-empty string; a missing or wrongly typed field is a refusal, never a
 /// default.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Scenario {
-    id: String,
-    claim: String,
-    test_target: String,
-    test: String,
+pub(super) struct Scenario {
+    pub(super) id: String,
+    pub(super) claim: String,
+    pub(super) test_target: String,
+    pub(super) test: String,
 }
 
-fn decode_scenarios(manifest: &Value) -> Result<Vec<Scenario>, String> {
+pub(super) fn decode_scenarios(manifest: &Value) -> Result<Vec<Scenario>, String> {
     let Some(rows) = manifest.get("scenarios").and_then(Value::as_array) else {
         return Err("the manifest declares no `scenarios` array".to_owned());
     };

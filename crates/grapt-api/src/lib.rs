@@ -6,6 +6,9 @@ pub mod auth_basic;
 pub mod deadline;
 pub mod directory;
 pub mod error;
+#[cfg(test)]
+#[path = "../../../test-support/test_clock.rs"]
+mod test_clock;
 mod event_stream {
     //! The event stream's transport-neutral core, below the HTTP API: its bounds
     //! and refusals, the hub's stream positions and replay ring, the live-block

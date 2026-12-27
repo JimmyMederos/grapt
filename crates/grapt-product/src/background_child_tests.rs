@@ -8,20 +8,20 @@ struct Fixture {
     child: SessionId,
     parent: SessionId,
     _driver: crate::prompt_driver::PromptDriver,
-    _root: Root,
+    _root: Dir,
 }
 
 impl Fixture {
     fn new(mode: SubagentMode) -> Result<Self, Box<dyn std::error::Error>> {
         Self::with_store(
-            Root::new()?,
+            fixture_root()?,
             grapt_store::EventStore::open_in_memory()?,
             mode,
         )
     }
 
     fn with_store(
-        root: Root,
+        root: Dir,
         store: grapt_store::EventStore,
         mode: SubagentMode,
     ) -> Result<Self, Box<dyn std::error::Error>> {
@@ -347,7 +347,7 @@ fn dropping_a_wait_during_commit_preparation_rolls_back_mail() -> TestResult {
 }
 
 fn settled_mail_on_disk() -> Result<(Fixture, std::path::PathBuf), Box<dyn std::error::Error>> {
-    let root = Root::new()?;
+    let root = fixture_root()?;
     let path = root.0.join("mail.sqlite3");
     let store = grapt_store::EventStore::open(&path, "mail-fixture")?;
     let fixture = Fixture::with_store(root, store, SubagentMode::Background)?;

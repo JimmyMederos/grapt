@@ -1,27 +1,14 @@
+use crate::tmp_guard::Dir;
 use grapt_login::{profile_security, vault::*};
 use grapt_types::{ProviderId, Timestamp};
-use std::path::PathBuf;
 use zeroize::Zeroizing;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-struct Fixture(PathBuf);
-impl Fixture {
-    fn new(label: &str) -> Result<Self, Box<dyn std::error::Error>> {
-        let root = std::env::temp_dir().join(format!(
-            "grapt-vault-diagnostic-{label}-{}",
-            std::process::id()
-        ));
-        std::fs::create_dir(&root)?;
-        let fixture = Self(root);
-        profile_security::protect_directory(&fixture.0)?;
-        Ok(fixture)
-    }
-}
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
+fn fixture(label: &str) -> Result<Dir, Box<dyn std::error::Error>> {
+    let fixture = Dir::new(&format!("vault-diagnostic-{label}"))?;
+    profile_security::protect_directory(&fixture)?;
+    Ok(fixture)
 }
 
 fn secret(value: &str) -> Result<VaultSecret, VaultError> {
@@ -42,7 +29,7 @@ fn safe_refusal(error: VaultError, operation: &str, root: &std::path::Path) {
 
 #[test]
 fn opening_a_missing_vault_names_the_boundary_without_disclosing_its_path() -> TestResult {
-    let root = Fixture::new("missing")?;
+    let root = fixture("missing")?;
     let absent = root.0.join("synthetic-private-path");
     let error = SealedFileVault::open(&absent)
         .err()
@@ -54,7 +41,7 @@ fn opening_a_missing_vault_names_the_boundary_without_disclosing_its_path() -> T
 
 #[test]
 fn staging_refusal_preserves_the_stored_entry_and_the_foreign_object() -> TestResult {
-    let root = Fixture::new("staging")?;
+    let root = fixture("staging")?;
     let mut vault = SealedFileVault::open(&root.0)?;
     let key = VaultKey::new(
         ProviderId::new("fixture").ok_or("fixture id")?,

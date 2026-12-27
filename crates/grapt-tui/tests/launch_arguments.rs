@@ -1,28 +1,21 @@
 //! Unix OS strings must be refused before direct-TUI resource acquisition.
 #![cfg(unix)]
 
+use crate::tmp_guard::Dir;
 use std::{
     ffi::OsString,
     fs,
     io::Read,
     os::unix::{ffi::OsStringExt, fs::PermissionsExt},
-    path::PathBuf,
     process::{Child, Command, Output, Stdio},
-    sync::atomic::{AtomicUsize, Ordering},
     time::Duration,
 };
 
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
-struct Sandbox(PathBuf);
+struct Sandbox(Dir);
 impl Sandbox {
     fn new() -> Result<Self> {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let path = std::env::temp_dir().join(format!(
-            "grapt-native-argv-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir(&path)?;
+        let path = Dir::new("native-argv")?;
         let sandbox = Self(path);
         fs::set_permissions(&sandbox.0, fs::Permissions::from_mode(0o700))?;
         fs::write(sandbox.0.join(".grapt"), b"not a profile")?;
@@ -81,11 +74,6 @@ impl Sandbox {
             std::thread::sleep(Duration::from_millis(25));
         }
         Err("direct TUI preflight exceeded five seconds".into())
-    }
-}
-impl Drop for Sandbox {
-    fn drop(&mut self) {
-        let _removed = fs::remove_dir_all(&self.0);
     }
 }
 struct Owned(Child);

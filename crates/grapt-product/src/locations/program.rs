@@ -60,12 +60,12 @@ fn native_path(exec_path: &str) -> Option<std::path::PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tmp_guard::Dir;
 
     #[test]
     fn known_installations_use_their_own_binary_and_unknown_layouts_fall_back(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let root = std::env::temp_dir().join(format!("grapt-native-git-{}", std::process::id()));
-        std::fs::create_dir(&root)?;
+        let root = Dir::new("native-git")?;
         for architecture in ["mingw64", "mingw32", "ucrt64", "clangarm64"] {
             let directory = root.join(architecture);
             std::fs::create_dir_all(directory.join("libexec/git-core"))?;

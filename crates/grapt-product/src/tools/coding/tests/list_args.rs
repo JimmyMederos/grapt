@@ -14,7 +14,7 @@ fn strict_mode_null_fill_lists_the_working_directory() -> Result<(), String> {
         &schema.to_string(),
         &serde_json::to_vec(&value).map_err(|error| error.to_string())?,
     )?;
-    let scratch = Scratch::new("list_args")?;
+    let scratch = scratch_dir("list_args")?;
     let input =
         BoundedToolInput::new(value.to_string().into_bytes()).map_err(|error| error.to_string())?;
     let prepared = prepare(&scratch.0, LIST_TOOL, &input)?;

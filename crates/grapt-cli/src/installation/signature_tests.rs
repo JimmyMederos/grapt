@@ -44,7 +44,7 @@ fn flip(path: &Path) -> Result {
 
 #[tokio::test]
 async fn a_signed_release_updates_and_an_older_signed_one_is_not_replayed() -> Result {
-    let root = Scratch::new()?;
+    let root = Dir::new("install")?;
     let prefix = prefix(&root.0)?;
     let key = signer(7)?.1;
     let trust = ["--release-key", key.as_str()];
@@ -113,7 +113,7 @@ async fn every_altered_or_foreign_release_is_refused_before_staging() -> Result 
         ("unparsed", "signature does not match"),
         ("version", "not three dotted numbers"),
     ] {
-        let root = Scratch::new()?;
+        let root = Dir::new("install")?;
         let prefix = prefix(&root.0)?;
         let (pair, key) = signer(7)?;
         let trust = ["--release-key", key.as_str()];

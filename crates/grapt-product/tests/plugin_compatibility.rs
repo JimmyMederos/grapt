@@ -16,6 +16,7 @@ use tokio::time::Instant;
 #[path = "plugin_compatibility/evidence.rs"]
 mod evidence;
 
+use crate::tmp_guard::Dir;
 use evidence::product_snapshot;
 
 /// Pipe-drain bounds. The plugin host is a separate process that can hold the
@@ -134,28 +135,6 @@ impl Drop for Product {
                 )
             );
         }
-    }
-}
-
-struct Scratch(PathBuf);
-
-impl Scratch {
-    fn new(label: &str) -> Result<Self, Box<dyn Error>> {
-        let path = std::env::temp_dir().join(format!(
-            "secode-plugin-product-{}-{label}",
-            std::process::id()
-        ));
-        if path.exists() {
-            fs::remove_dir_all(&path)?;
-        }
-        fs::create_dir_all(&path)?;
-        Ok(Self(path))
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 
@@ -601,7 +580,7 @@ fn failure(
 #[test]
 fn explicit_plugin_registers_and_project_code_is_blocked_then_cleanup_runs(
 ) -> Result<(), Box<dyn Error>> {
-    let scratch = Scratch::new("active")?;
+    let scratch = Dir::new("plugin-product-active")?;
     create_store(&scratch.0)?;
     let (explicit, cleanup) = write_service(&scratch.0)?;
     let bridge =
@@ -753,7 +732,7 @@ fn assert_plugin_catalog_effects(
 #[test]
 fn explicit_disable_survives_product_restart_without_an_active_generation(
 ) -> Result<(), Box<dyn Error>> {
-    let scratch = Scratch::new("disable-restart")?;
+    let scratch = Dir::new("plugin-product-disable-restart")?;
     create_store(&scratch.0)?;
     let (explicit, cleanup) = write_service(&scratch.0)?;
     let bridge =

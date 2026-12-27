@@ -564,16 +564,7 @@ impl Rehearsal<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use grapt_types::Timestamp;
-
-    #[derive(Debug)]
-    struct FixedClock;
-
-    impl ClockAuthority for FixedClock {
-        fn now(&self) -> Timestamp {
-            Timestamp::from_millis(1_788_000_000_123)
-        }
-    }
+    use crate::test_clock::FixedClock;
 
     fn assert_candidate_swap_refused_at_write_boundary(swap_at_call: usize) {
         let root = std::env::temp_dir().join(format!(
@@ -613,7 +604,7 @@ mod tests {
             MigrationId::new("r6mr-write-boundary")
                 .unwrap_or_else(|| panic!("literal migration id was refused")),
             "0.1.0",
-            &FixedClock,
+            &FixedClock(1_788_000_000_123),
             || {
                 write_calls = write_calls.saturating_add(1);
                 if write_calls == swap_at_call {

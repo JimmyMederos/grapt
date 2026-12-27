@@ -4,7 +4,7 @@ use grapt_store::history_visibility::HistoryVisibility;
 
 fn fixture() -> Result<(Inbox, [SessionId; 2]), Box<dyn std::error::Error>> {
     let ids = CountingIds::default();
-    let authorities = DeterministicAuthorities::new(&FixedClock, &ids);
+    let authorities = DeterministicAuthorities::new(&CLOCK, &ids);
     let mut inbox = Inbox::new(EventStore::open_in_memory()?)?;
     let seed = SessionSeed::new(
         ProjectId::new("prj_rewind_selection").ok_or("project identity")?,
@@ -44,7 +44,7 @@ fn promote_with_delivery(
         text: suffix,
         delivery,
         resume: false,
-        created_ms: FixedClock.now().as_millis(),
+        created_ms: CLOCK.now().as_millis(),
     })?;
     inbox
         .promote_next(
@@ -55,7 +55,7 @@ fn promote_with_delivery(
                 grapt_session::inbox::PromoteScope::InputAtIdle
             },
             &mut || event(&format!("evt_rewind_{suffix}_promoted")),
-            FixedClock.now().as_millis(),
+            CLOCK.now().as_millis(),
         )?
         .ok_or("fixture input was not promoted")?;
     Ok(input)
@@ -73,7 +73,7 @@ fn rw_cut_preserves_prior_and_new_work_without_erasing_the_ledger(
     let removed = promote(&mut inbox, &session, "discarded")?;
     let selected = rewind::select(inbox.store(), &session, &removed)?;
     let ids = CountingIds::default();
-    let authorities = DeterministicAuthorities::new(&FixedClock, &ids);
+    let authorities = DeterministicAuthorities::new(&CLOCK, &ids);
     let seq = rewind::commit(
         inbox.store_mut(),
         &authorities,
@@ -129,7 +129,7 @@ fn rw_changed_tip_and_failed_projection_leave_no_cut() -> Result<(), Box<dyn std
     let stale = rewind::select(inbox.store(), &session, &first)?;
     promote(&mut inbox, &session, "second")?;
     let ids = CountingIds::default();
-    let authorities = DeterministicAuthorities::new(&FixedClock, &ids);
+    let authorities = DeterministicAuthorities::new(&CLOCK, &ids);
     assert!(matches!(
         rewind::commit(inbox.store_mut(), &authorities, &stale, &mut []),
         Err(RewindError::Stale)
@@ -160,11 +160,11 @@ fn rw_pending_input_and_unknown_projection_refuse_without_a_cut(
         text: "pending work",
         delivery: DeliveryMode::Queue,
         resume: false,
-        created_ms: FixedClock.now().as_millis(),
+        created_ms: CLOCK.now().as_millis(),
     })?;
     let selected = rewind::select(inbox.store(), &session, &first)?;
     let ids = CountingIds::default();
-    let authorities = DeterministicAuthorities::new(&FixedClock, &ids);
+    let authorities = DeterministicAuthorities::new(&CLOCK, &ids);
     assert!(matches!(
         rewind::commit(inbox.store_mut(), &authorities, &selected, &mut []),
         Err(RewindError::Pending)
@@ -188,7 +188,7 @@ fn rw_multiple_cuts_preserve_only_survivors_and_new_work() -> Result<(), Box<dyn
     let first = promote(&mut inbox, &session, "cut_one")?;
     let second = promote(&mut inbox, &session, "cut_two")?;
     let ids = CountingIds::default();
-    let authorities = DeterministicAuthorities::new(&FixedClock, &ids);
+    let authorities = DeterministicAuthorities::new(&CLOCK, &ids);
     let selected = rewind::select(inbox.store(), &session, &second)?;
     rewind::commit(inbox.store_mut(), &authorities, &selected, &mut [])?;
     let third = promote(&mut inbox, &session, "cut_three")?;
@@ -213,7 +213,7 @@ fn a_rewind_selection_is_bound_to_its_visible_prompt_and_session(
     let input = message("msg_rewind_selected");
     let admitted = event("evt_rewind_admitted");
     let text = "Explain the change to λ without editing files.";
-    let now = FixedClock.now().as_millis();
+    let now = CLOCK.now().as_millis();
     inbox.admit(grapt_session::inbox::AdmitRequest {
         event_id: &admitted,
         session: &session,
@@ -267,7 +267,7 @@ fn rw_steers_are_not_boundaries_but_a_new_execution_after_process_loss_is(
     let (mut inbox, [session, _]) = fixture()?;
     let initial = promote(&mut inbox, &session, "initial_execution")?;
     let ids = CountingIds(AtomicU64::new(1000));
-    let authorities = DeterministicAuthorities::new(&FixedClock, &ids);
+    let authorities = DeterministicAuthorities::new(&CLOCK, &ids);
     let execution = grapt_types::ExecutionId::new("execution-before-process-loss")
         .ok_or("execution identity")?;
     grapt_session::execution::begin(inbox.store_mut(), &authorities, &session, &execution)?;

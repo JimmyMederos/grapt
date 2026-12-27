@@ -6,18 +6,16 @@
 
 use super::*;
 use crate::selection::{select_agent, select_model, SelectionError};
+use crate::test_clock::FixedClock;
 use grapt_store::EventStore;
-use grapt_types::{ClockAuthority, IdAuthority, IdToken, Timestamp};
+use grapt_types::{IdAuthority, IdToken};
 use std::sync::atomic::{AtomicU64, Ordering};
-
-#[derive(Debug)]
-struct FrozenClock(i64);
 
 #[test]
 fn local_requested_session_id_is_exact_bounded_and_never_adopted(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut store = store();
-    let clock = FrozenClock(123);
+    let clock = FixedClock(123);
     let ids = CountingIds::default();
     let authorities = DeterministicAuthorities::new(&clock, &ids);
     let requested: SessionId = "ses_se00112233445566778899aabb".parse()?;
@@ -76,7 +74,7 @@ fn local_failed_requested_create_cannot_resurrect_its_claim(
         }
     }
     let mut store = store();
-    let clock = FrozenClock(123);
+    let clock = FixedClock(123);
     let ids = CountingIds::default();
     let authorities = DeterministicAuthorities::new(&clock, &ids);
     let seed = seed().with_requested_id("ses_se00112233445566778899aabb".parse()?)?;
@@ -109,7 +107,7 @@ fn local_failed_requested_create_cannot_resurrect_its_claim(
 fn selections_commit_to_the_same_session_and_model_retry_adds_no_event(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut store = EventStore::open_in_memory()?;
-    let clock = FrozenClock(123);
+    let clock = FixedClock(123);
     let ids = CountingIds::default();
     let authorities = DeterministicAuthorities::new(&clock, &ids);
     let mut projector = crate::SessionListProjector;
@@ -176,12 +174,6 @@ fn selections_commit_to_the_same_session_and_model_retry_adds_no_event(
         "refused selection wrote an event"
     );
     Ok(())
-}
-
-impl ClockAuthority for FrozenClock {
-    fn now(&self) -> Timestamp {
-        Timestamp::from_millis(self.0)
-    }
 }
 
 #[derive(Debug, Default)]
@@ -259,7 +251,7 @@ fn seed() -> SessionSeed {
 #[test]
 fn a_stated_launch_mode_is_written_with_the_seed_and_reads_back() {
     let mut store = store();
-    let clock = FrozenClock(1_784_090_756_114);
+    let clock = FixedClock(1_784_090_756_114);
     let ids = CountingIds::default();
     let authorities = DeterministicAuthorities::new(&clock, &ids);
     let seed = seed().with_launch(SessionLaunch::Headless);
@@ -283,7 +275,7 @@ fn a_stated_launch_mode_is_written_with_the_seed_and_reads_back() {
 #[test]
 fn an_unstated_launch_mode_records_no_fact() {
     let mut store = store();
-    let clock = FrozenClock(1_784_090_756_114);
+    let clock = FixedClock(1_784_090_756_114);
     let ids = CountingIds::default();
     let authorities = DeterministicAuthorities::new(&clock, &ids);
     let created = match create_session(&mut store, &authorities, &seed(), &mut []) {
@@ -301,7 +293,7 @@ fn an_unstated_launch_mode_records_no_fact() {
 #[test]
 fn create_seeds_the_aggregate_and_the_read_view_sees_it() {
     let mut store = store();
-    let clock = FrozenClock(1_784_090_756_114);
+    let clock = FixedClock(1_784_090_756_114);
     let ids = CountingIds::default();
     let authorities = DeterministicAuthorities::new(&clock, &ids);
     let created = match create_session(&mut store, &authorities, &seed(), &mut []) {
@@ -336,7 +328,7 @@ fn create_seeds_the_aggregate_and_the_read_view_sees_it() {
 #[test]
 fn a_repeated_identity_refuses_rather_than_adopting_the_existing_session() {
     let mut store = store();
-    let clock = FrozenClock(1_784_090_756_114);
+    let clock = FixedClock(1_784_090_756_114);
     let ids = RepeatingIds("df0fixed");
     let authorities = DeterministicAuthorities::new(&clock, &ids);
     let first = match create_session(&mut store, &authorities, &seed(), &mut []) {
@@ -367,7 +359,7 @@ fn a_repeated_identity_refuses_rather_than_adopting_the_existing_session() {
 #[test]
 fn an_unusable_identity_token_is_a_typed_refusal() {
     let mut store = store();
-    let clock = FrozenClock(1);
+    let clock = FixedClock(1);
     let ids = UnusableIds;
     let authorities = DeterministicAuthorities::new(&clock, &ids);
     match create_session(&mut store, &authorities, &seed(), &mut []) {
@@ -383,7 +375,7 @@ fn create_and_its_list_projection_commit_in_one_transaction() {
     // `open_in_memory` prepares the schema, so the projection table is
     // already there: this witness needs no migration step of its own.
     let mut store = store();
-    let clock = FrozenClock(1_784_090_756_114);
+    let clock = FixedClock(1_784_090_756_114);
     let ids = CountingIds::default();
     let authorities = DeterministicAuthorities::new(&clock, &ids);
     let mut projector = crate::list::SessionListProjector;
@@ -407,7 +399,7 @@ fn create_and_its_list_projection_commit_in_one_transaction() {
 #[test]
 fn optional_seed_coordinates_survive_and_a_non_object_model_refuses() {
     let mut store = store();
-    let clock = FrozenClock(7);
+    let clock = FixedClock(7);
     let ids = CountingIds::default();
     let authorities = DeterministicAuthorities::new(&clock, &ids);
     let parent = match create_session(&mut store, &authorities, &seed(), &mut []) {

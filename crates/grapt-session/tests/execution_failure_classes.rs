@@ -3,27 +3,10 @@
 //! write — a future name, a future wording — is still projected verbatim:
 //! the reader refuses structure, not vocabulary.
 
+use crate::test_authorities::Authorities;
 use grapt_session::{create_session, execution, SessionSeed};
 use grapt_store::EventStore;
-use grapt_types::{
-    ClockAuthority, DeterministicAuthorities, ExecutionId, IdAuthority, IdToken, Timestamp,
-};
-use std::cell::Cell;
-
-#[derive(Debug, Default)]
-struct Authorities(Cell<u64>);
-impl ClockAuthority for Authorities {
-    fn now(&self) -> Timestamp {
-        Timestamp::from_millis(1234)
-    }
-}
-impl IdAuthority for Authorities {
-    fn mint(&self) -> IdToken {
-        self.0.set(self.0.get() + 1);
-        IdToken::new(format!("executionfailureclass{}", self.0.get()))
-            .unwrap_or_else(|| panic!("fixture ID refused"))
-    }
-}
+use grapt_types::{DeterministicAuthorities, ExecutionId};
 
 fn assert_settled_failure_messages(
     settled: &[execution::Observation],
@@ -188,7 +171,7 @@ fn swr_typed_failure_classes_are_recorded_verbatim_and_validated_on_read(
         !path.exists(),
         "refusing to overwrite existing witness data"
     );
-    let source = Authorities::default();
+    let source = Authorities::new(1234, "executionfailureclass", 1);
     let authorities = DeterministicAuthorities::new(&source, &source);
     let mut store = EventStore::open(&path, "execution-failure-class-witness")?;
     let seed = SessionSeed::new(

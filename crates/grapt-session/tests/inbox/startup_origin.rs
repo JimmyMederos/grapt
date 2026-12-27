@@ -1,4 +1,5 @@
 //! Presentation provenance commits, retries and promotes under the existing owner.
+use crate::tmp_guard::Dir;
 use grapt_session::inbox::{AdmitOutcome, AdmitRequest, Inbox, PromoteScope, UserInputOrigin};
 use grapt_store::{AggregateId, EventStore};
 use grapt_types::{DeliveryMode, EventId, MessageId, SessionId};
@@ -87,19 +88,7 @@ fn lost_writer_refuses_the_origin_and_prompt_together() -> Result {
 
 #[test]
 fn committed_startup_survives_lost_reply_and_restart_without_becoming_human() -> Result {
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-    struct Scratch(std::path::PathBuf);
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            let _removed = std::fs::remove_dir_all(&self.0);
-        }
-    }
-    let root = Scratch(std::env::temp_dir().join(format!(
-        "grapt-startup-origin-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-    )));
-    std::fs::create_dir(&root.0)?;
+    let root = Dir::new("startup-origin")?;
     let path = root.0.join("inbox.sqlite");
     let session: SessionId = "ses_startup_restart".parse()?;
     let input: MessageId = "msg_startup_restart".parse()?;

@@ -1,5 +1,8 @@
 #![cfg(feature = "loopback-provider-testkit")]
 
+#[path = "../../../test-support/tmp_guard.rs"]
+mod tmp_guard;
+
 #[path = "headless/ask_user.rs"]
 mod ask_user;
 

@@ -5,22 +5,14 @@ use grapt_store::EventStore;
 use serde_json::json;
 
 use crate::application::session_config::tests::ingress::call;
+use crate::tmp_guard::Dir;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
-
-struct Root(std::path::PathBuf);
-impl Drop for Root {
-    fn drop(&mut self) {
-        let _removed = std::fs::remove_dir_all(&self.0);
-    }
-}
 
 #[tokio::test]
 async fn inline_images_cross_authenticated_ingress_without_widening_ordinary_requests() -> TestResult
 {
-    let root =
-        Root(std::env::temp_dir().join(format!("grapt-image-ingress-{}", std::process::id())));
-    std::fs::create_dir(&root.0)?;
+    let root = Dir::new("image-ingress")?;
     let (application, _driver) = crate::application::test_provider::open(
         &root.0,
         EventStore::open_in_memory()?,

@@ -236,6 +236,7 @@ fn linked(metadata: &fs::Metadata) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tmp_guard::Dir;
     #[tokio::test]
     async fn cancelled_observer_keeps_the_committed_file_notice(
     ) -> Result<(), Box<dyn std::error::Error>> {
@@ -316,9 +317,7 @@ mod tests {
     #[test]
     fn last_error_overwrites_with_exact_bound_and_private_permissions(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let root =
-            std::env::temp_dir().join(format!("grapt-provider-error-file-{}", std::process::id()));
-        fs::create_dir(&root)?;
+        let root = Dir::new("provider-error-file")?;
         let sink = FileSink {
             path: root.join(LOG),
         };
@@ -355,11 +354,7 @@ mod tests {
     #[test]
     fn linked_blocked_or_missing_destinations_fail_without_altering_other_files(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let root = std::env::temp_dir().join(format!(
-            "grapt-provider-error-refusal-{}",
-            std::process::id()
-        ));
-        fs::create_dir(&root)?;
+        let root = Dir::new("provider-error-refusal")?;
         let sink = FileSink {
             path: root.join(LOG),
         };

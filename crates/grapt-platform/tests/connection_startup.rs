@@ -1,27 +1,15 @@
 //! Published targets consume a complete connection generation, including trust.
+use crate::tmp_guard::Dir;
 use grapt_connections::store::{Connections, Store};
 use grapt_platform::{profile_configuration, PublishedConfig};
 use grapt_types::{AccountId, ProviderId};
 use serde_json::json;
-use std::path::PathBuf;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-struct Profile(PathBuf);
-impl Drop for Profile {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-fn profile(label: &str) -> TestResult<(Profile, Connections)> {
-    let path = std::env::temp_dir().join(format!(
-        "grapt-connection-startup-{label}-{}",
-        std::process::id()
-    ));
-    std::fs::create_dir(&path)?;
-    grapt_login::profile_security::protect_directory(&path)?;
-    let profile = Profile(std::fs::canonicalize(path)?);
+fn profile(label: &str) -> TestResult<(Dir, Connections)> {
+    let profile = Dir::new(&format!("connection-startup-{label}"))?.canonical()?;
+    grapt_login::profile_security::protect_directory(&profile)?;
     let mut store = Store::open(&profile.0)?;
     let mut records = store.migrate(
         json!({"provider":{

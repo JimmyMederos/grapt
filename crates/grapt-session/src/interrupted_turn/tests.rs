@@ -1,20 +1,12 @@
 //! The restart record is exactly what a later reader may continue, and a user's
 //! own stop is never one.
 use super::*;
+use crate::test_clock::FixedClock;
 use crate::{create_session, SessionSeed};
 use grapt_store::EventStore;
-use grapt_types::{ClockAuthority, IdAuthority, IdToken, ProjectId, Timestamp};
 use grapt_types::{DeterministicAuthorities, ExecutionId, MessageId, SessionId};
+use grapt_types::{IdAuthority, IdToken, ProjectId};
 use std::sync::atomic::{AtomicU64, Ordering};
-
-#[derive(Debug)]
-struct FrozenClock(i64);
-
-impl ClockAuthority for FrozenClock {
-    fn now(&self) -> Timestamp {
-        Timestamp::from_millis(self.0)
-    }
-}
 
 #[derive(Debug, Default)]
 struct CountingIds(AtomicU64);
@@ -58,7 +50,7 @@ fn interrupted(
 fn a_service_stop_is_pending_resume_and_a_uniquely_recorded_turn_is_not_duplicated(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut store = EventStore::open_in_memory().map_err(|error| error.to_string())?;
-    let clock = FrozenClock(42);
+    let clock = FixedClock(42);
     let ids = CountingIds::default();
     let authorities = DeterministicAuthorities::new(&clock, &ids);
     let mut projector = crate::SessionListProjector;
@@ -109,7 +101,7 @@ fn a_service_stop_is_pending_resume_and_a_uniquely_recorded_turn_is_not_duplicat
 fn an_unsupported_turn_is_announced_but_never_offered_for_continuation(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut store = EventStore::open_in_memory().map_err(|error| error.to_string())?;
-    let clock = FrozenClock(7);
+    let clock = FixedClock(7);
     let ids = CountingIds::default();
     let authorities = DeterministicAuthorities::new(&clock, &ids);
     let mut projector = crate::SessionListProjector;
@@ -142,7 +134,7 @@ fn an_unsupported_turn_is_announced_but_never_offered_for_continuation(
 fn a_record_without_a_committed_interruption_is_refused() -> Result<(), Box<dyn std::error::Error>>
 {
     let mut store = EventStore::open_in_memory().map_err(|error| error.to_string())?;
-    let clock = FrozenClock(11);
+    let clock = FixedClock(11);
     let ids = CountingIds::default();
     let authorities = DeterministicAuthorities::new(&clock, &ids);
     let mut projector = crate::SessionListProjector;
@@ -170,7 +162,7 @@ fn a_record_without_a_committed_interruption_is_refused() -> Result<(), Box<dyn 
 #[test]
 fn a_completed_successor_makes_the_stop_stale() -> Result<(), Box<dyn std::error::Error>> {
     let mut store = EventStore::open_in_memory().map_err(|error| error.to_string())?;
-    let clock = FrozenClock(31);
+    let clock = FixedClock(31);
     let ids = CountingIds::default();
     let authorities = DeterministicAuthorities::new(&clock, &ids);
     let mut projector = crate::SessionListProjector;

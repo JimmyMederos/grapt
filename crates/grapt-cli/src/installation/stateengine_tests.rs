@@ -3,7 +3,7 @@ use super::*;
 
 #[test]
 fn launcher_publication_retains_identity_and_rejects_content_or_mode_changes() -> Result {
-    let scratch = Scratch::new()?;
+    let scratch = Dir::new("install")?;
     let temporary = scratch.0.join("launcher.new");
     let published = scratch.0.join("launcher");
     std::fs::write(&temporary, b"verified launcher")?;
@@ -112,7 +112,7 @@ fn bundled_payload(root: &Path, count: usize, native: bool) -> Result {
 #[test]
 fn resources_install_and_revert_with_the_selected_package() -> Result {
     for native in [false, true] {
-        let scratch = Scratch::new()?;
+        let scratch = Dir::new("install")?;
         let source = fixture(&scratch.0, A)?;
         bundled_payload(&source, 8, native)?;
         let package = Package::verify(&source)?;
@@ -148,7 +148,7 @@ fn resource_corruption_missing_extra_link_and_manifest_disagreement_refuse() -> 
         for fault in [
             "corrupt", "missing", "extra", "link", "entry", "inner", "mode",
         ] {
-            let scratch = Scratch::new()?;
+            let scratch = Dir::new("install")?;
             let source = fixture(&scratch.0, A)?;
             bundled_payload(&source, 1, native)?;
             let manifest = source.join(if native {
@@ -184,7 +184,7 @@ fn resource_corruption_missing_extra_link_and_manifest_disagreement_refuse() -> 
 #[test]
 fn post_verification_resource_mutation_cannot_activate_a_copy() -> Result {
     for extra in [false, true] {
-        let scratch = Scratch::new()?;
+        let scratch = Dir::new("install")?;
         let source = fixture(&scratch.0, A)?;
         bundled(&source, 1)?;
         let package = Package::verify(&source)?;
@@ -207,7 +207,7 @@ fn post_verification_resource_mutation_cannot_activate_a_copy() -> Result {
 fn resource_verification_does_not_retain_one_descriptor_per_file() -> Result {
     const MARKER: &str = "GRAPT_TEST_LOW_DESCRIPTOR_CHILD";
     if std::env::var_os(MARKER).is_some() {
-        let scratch = Scratch::new()?;
+        let scratch = Dir::new("install")?;
         let source = fixture(&scratch.0, A)?;
         bundled(&source, 400)?;
         let package = Package::verify(&source)?;
@@ -240,7 +240,7 @@ fn resource_verification_does_not_retain_one_descriptor_per_file() -> Result {
 
 #[test]
 fn fixed_se_launcher_resolves_current_without_relying_on_the_selected_cli() -> Result {
-    let scratch = Scratch::new()?;
+    let scratch = Dir::new("install")?;
     let source = fixture(&scratch.0, A)?;
     bundled(&source, 1)?;
     let package = Package::verify(&source)?;
@@ -276,7 +276,7 @@ fn fixed_se_launcher_resolves_current_without_relying_on_the_selected_cli() -> R
 
 #[test]
 fn an_interrupted_linux_fixed_launcher_refresh_recovers_only_known_requested_bytes() -> Result {
-    let scratch = Scratch::new()?;
+    let scratch = Dir::new("install")?;
     let source_a = fixture(&scratch.0, A)?;
     bundled(&source_a, 1)?;
     let source_b = fixture(&scratch.0, B)?;
@@ -338,7 +338,7 @@ fn interface_start_prefers_the_bundled_stateengine_then_a_sibling() -> Result {
             .map_err(|reason| reason.to_string())?
             .map(|resolved| (resolved.binary.path, resolved.binary.source)))
     };
-    let scratch = Scratch::new()?;
+    let scratch = Dir::new("install")?;
     let source = fixture(&scratch.0, A)?;
     bundled(&source, 1)?;
     let prefix = scratch.0.join("installation");

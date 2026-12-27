@@ -1,9 +1,10 @@
 //! Real child recovery, reservation cancellation and replacement fencing.
 use super::super::*;
 use super::fixtures::*;
+use crate::tmp_guard::Dir;
 use grapt_types::{ClockAuthority, Timestamp};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicI64, Ordering};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -16,20 +17,14 @@ impl ClockAuthority for Clock {
 }
 
 struct Fixture {
-    root: PathBuf,
+    root: Dir,
     clock: Arc<Clock>,
     registry: McpRegistry,
     declared: BTreeMap<String, Declaration>,
 }
 impl Fixture {
     fn new() -> Result<Self, Box<dyn std::error::Error>> {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let root = std::env::temp_dir().join(format!(
-            "grapt-seat04-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::SeqCst)
-        ));
-        std::fs::create_dir(&root)?;
+        let root = Dir::new("seat04")?;
         let script = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../scripts/stateengine-native/fixture_server.py");
         assert!(script.is_file(), "native MCP fixture is absent");
@@ -73,11 +68,6 @@ impl Fixture {
         Ok(std::fs::read_to_string(self.root.join("starts"))?
             .trim()
             .parse()?)
-    }
-}
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.root);
     }
 }
 

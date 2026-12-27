@@ -8,6 +8,7 @@ pub(crate) mod hyper_peer;
 
 use crate::bridge::Bridge;
 use crate::config::Config;
+use crate::tmp_guard::Dir;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use grapt_api::{ProductHealth, PRODUCT_HEALTH_PATH};
 use grapt_client::{wire::session_id, Bounds, Connection, FramePoll, TransportError};
@@ -15,7 +16,6 @@ use std::{
     fs,
     io::{Read, Write},
     net::{TcpListener, TcpStream},
-    path::PathBuf,
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc, Arc,
@@ -67,7 +67,6 @@ pub(crate) fn slice(
 }
 
 pub(crate) type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
-static NEXT: AtomicUsize = AtomicUsize::new(0);
 
 /// The one open result-pane modal, as command results and Help open it.
 pub(crate) fn command(rows: Vec<String>) -> crate::ui::ActiveModal {
@@ -118,15 +117,10 @@ pub(crate) fn question(
     })
 }
 
-pub(crate) struct Profile(pub(crate) PathBuf);
+pub(crate) struct Profile(pub(crate) Dir);
 impl Profile {
     pub(crate) fn new() -> Result<Self> {
-        let path = std::env::temp_dir().join(format!(
-            "r-restart-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir(&path)?;
+        let path = Dir::new("r-restart")?;
         Ok(Self(path))
     }
     pub(crate) fn config(&self) -> Result<Config> {
@@ -167,11 +161,6 @@ impl Profile {
             }))?,
         )?;
         Ok(())
-    }
-}
-impl Drop for Profile {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 

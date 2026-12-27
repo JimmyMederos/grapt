@@ -1,13 +1,8 @@
 use super::*;
-use grapt_types::{IdAuthority, ProjectId};
+use crate::tmp_guard::Dir;
+use grapt_types::ProjectId;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
-struct Root(PathBuf);
-impl Drop for Root {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
 fn git(directory: &Path, args: &[&str]) -> TestResult {
     let output = std::process::Command::new("git")
         .arg("-C")
@@ -31,13 +26,12 @@ struct Fixture {
     query: ProjectCurrentLocationQueryDto,
     repo: PathBuf,
     source: PathBuf,
-    root: Root,
+    root: Dir,
 }
 
 /// A committed repository whose session starts in a nested source directory.
 fn fixture() -> Result<Fixture, Box<dyn std::error::Error>> {
-    let ids = grapt_store::OsRandomIds::seed()?;
-    let root = Root(std::env::temp_dir().join(format!("worktree-api-{}", ids.mint().as_str())));
+    let root = Dir::new("worktree-api")?;
     let repo = root.0.join("repo");
     let source = repo.join("nested");
     std::fs::create_dir_all(&source)?;

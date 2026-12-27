@@ -169,16 +169,12 @@ mod tests {
     const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 
     /// A directory with a fake binary, removed on drop.
-    struct Install(std::path::PathBuf);
+    struct Install(crate::tmp_guard::Dir);
 
     impl Install {
         fn new(case: &str) -> Self {
-            let path = std::env::temp_dir().join(format!(
-                "secode-build-identity-{case}-{}",
-                std::process::id()
-            ));
-            let _ = std::fs::remove_dir_all(&path);
-            std::fs::create_dir(&path).unwrap_or_else(|error| panic!("{error}"));
+            let path = crate::tmp_guard::Dir::new(&format!("build-identity-{case}"))
+                .unwrap_or_else(|error| panic!("{error}"));
             std::fs::write(path.join("grapt"), b"pretend executable bytes")
                 .unwrap_or_else(|error| panic!("{error}"));
             Self(path)
@@ -213,12 +209,6 @@ mod tests {
             });
             std::fs::write(self.0.join(MANIFEST), manifest.to_string())
                 .unwrap_or_else(|error| panic!("{error}"));
-        }
-    }
-
-    impl Drop for Install {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
         }
     }
 

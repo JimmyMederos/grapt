@@ -1,16 +1,11 @@
 //! An additional account whose sign-in cannot be renewed must not stop a
 //! start whose primary account is healthy; the primary's own failure still does.
 use super::*;
+use crate::test_clock::FixedClock;
 
 /// The startup clock two hours on: the `work` sign-in has expired, while the
 /// primary keeps more than the proactive renewal margin.
-#[derive(Debug)]
-struct Later;
-impl ClockAuthority for Later {
-    fn now(&self) -> Timestamp {
-        Timestamp::from_millis(NOW + 2 * HOUR)
-    }
-}
+const LATER: FixedClock = FixedClock(NOW + 2 * HOUR);
 
 /// A loopback token issuer that refuses every refresh grant as invalid.
 async fn refusing_issuer() -> TestResult<Issuer> {
@@ -36,7 +31,7 @@ async fn renew_at_later(
         None,
         &client,
         &issuer.base,
-        Arc::new(Later),
+        Arc::new(LATER),
     )
     .await)
 }
@@ -91,7 +86,7 @@ async fn a_repaired_secondary_does_not_inherit_startup_expiry() -> TestResult {
         &profile.0,
         &files,
         &tokens("account-a", "work-repaired", NOW + 72 * HOUR),
-        Later.now(),
+        LATER.now(),
     )
     .await?;
     let mut parts = PlatformOwner::prepare(&profile.0)?.into_provider_parts()?;

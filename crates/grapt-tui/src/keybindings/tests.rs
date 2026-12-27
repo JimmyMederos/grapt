@@ -1,32 +1,15 @@
 use super::*;
+use crate::tmp_guard::Dir;
 use crate::{
     backend::Command,
     ui::{ActiveModal, Ui},
 };
-use std::{
-    fs,
-    path::PathBuf,
-    sync::atomic::{AtomicU64, Ordering},
-};
+use std::fs;
 
-struct Root(PathBuf);
-impl Root {
-    fn new() -> Result<Self, String> {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let root = std::env::temp_dir().join(format!(
-            "grapt-keybindings-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir(&root).map_err(|e| e.to_string())?;
-        Ok(Self(root))
-    }
+fn root() -> Result<Dir, String> {
+    Dir::new("keybindings").map_err(|error| error.to_string())
 }
-impl Drop for Root {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
+
 fn event(code: KeyCode) -> KeyEvent {
     KeyEvent::new(code, KeyModifiers::NONE)
 }
@@ -38,7 +21,7 @@ use crate::test_support::backend;
 #[test]
 fn profile_overrides_rebind_disable_and_discover_real_actions_without_changing_the_draft(
 ) -> crate::test_support::Result {
-    let root = Root::new()?;
+    let root = root()?;
     fs::write(root.0.join("tui.json"), r#"{"keybindings":{"leader":"ctrl-b","bindings":{"palette":"ctrl-y","models":"leader m","help":false}}}"#).map_err(|e| e.to_string())?;
     let mut ui = Ui::new(false);
     ui.bindings = Bindings::load(&root.0)?;
@@ -191,7 +174,7 @@ fn expired_cancelled_and_context_changed_chords_do_not_execute_or_swallow_follow
 #[test]
 fn malformed_reserved_and_ambiguous_settings_fail_instead_of_falling_back(
 ) -> crate::test_support::Result {
-    let root = Root::new()?;
+    let root = root()?;
     assert_eq!(Bindings::load(&root.0)?.label(Action::Palette), "Ctrl+P");
     for text in [
         r#"{"keybindings":{"bindings":{"unknown":"f9"}}}"#,
@@ -224,7 +207,7 @@ fn malformed_reserved_and_ambiguous_settings_fail_instead_of_falling_back(
 #[test]
 fn terminal_function_keys_reach_configured_actions_without_touching_the_draft(
 ) -> crate::test_support::Result {
-    let root = Root::new()?;
+    let root = root()?;
     fs::write(
         root.0.join("tui.json"),
         r#"{"keybindings":{"bindings":{"models":["f9","ctrl-shift-f12","f24"]}}}"#,

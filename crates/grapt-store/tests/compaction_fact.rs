@@ -9,6 +9,7 @@
 //! validated coordinates and writes the watermark from the same fold that wrote
 //! the rows.
 
+use crate::tmp_guard::Dir;
 use grapt_store::{
     AggregateId, AppendInput, CompactionAttempt, CompactionError, CompactionOutcome, EventStore,
     Projector,
@@ -23,7 +24,7 @@ use serde_json::{json, Value};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-fn artifact(id: &str) -> Option<ArtifactRef> {
+pub(super) fn artifact(id: &str) -> Option<ArtifactRef> {
     Some(ArtifactRef::new(
         ArtifactId::new(id)?,
         7,
@@ -600,8 +601,7 @@ fn a_fork_before_a_compaction_reconstructs_only_pre_compaction_history() -> Test
 /// what the dropped transaction remembered.
 #[test]
 fn a_crash_before_commit_leaves_the_descriptor_absent_and_prior_truth_intact() -> TestResult {
-    let dir = std::env::temp_dir().join(format!("f4b1b-cut-{}", std::process::id()));
-    std::fs::create_dir_all(&dir)?;
+    let dir = Dir::new("f4b1b-cut")?;
     let db = dir.join("cut.sqlite");
     let _ = std::fs::remove_file(&db);
 

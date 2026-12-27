@@ -1,18 +1,12 @@
 use super::*;
+use crate::test_clock::FixedClock;
 use std::time::Duration;
 use tokio::io::AsyncReadExt;
 use tokio::sync::oneshot;
-#[derive(Debug)]
-struct FixedClock;
-impl grapt_types::ClockAuthority for FixedClock {
-    fn now(&self) -> grapt_types::Timestamp {
-        grapt_types::Timestamp::from_millis(1)
-    }
-}
 #[tokio::test]
 async fn stopped_diagnostics_cannot_delay_the_next_acp_reply(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let observer = super::super::timing::AcpTiming::bounded(Arc::new(FixedClock));
+    let observer = super::super::timing::AcpTiming::bounded(Arc::new(FixedClock(1)));
     let context = observer.context("ses_stopped_diagnostics".parse()?);
     let (outbound, inbound) = mpsc::channel(512);
     let (output, mut replies) = tokio::io::duplex(4096);

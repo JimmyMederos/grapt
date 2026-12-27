@@ -1,9 +1,9 @@
 //! Portable Windows installation never publishes account-level command exposure.
-use super::{fixture, system_root, transition, Result, Scratch, A, B};
+use super::{fixture, system_root, transition, Dir, Result, A, B};
 
 #[tokio::test]
 async fn portable_install_and_update_preserve_private_command_exposure() -> Result {
-    let root = Scratch::new()?;
+    let root = Dir::new("install")?;
     let Some(local) = std::env::var_os("GRAPT_PORTABLE_INSTALL_TEST") else {
         // A shared temporary directory can grant other accounts write access.
         // Protect only this freshly created fixture before its child installs.

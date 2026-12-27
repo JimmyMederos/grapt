@@ -1,4 +1,5 @@
 use super::*;
+use crate::test_clock::FixedClock;
 use grapt_store::{ReserveInput, TerminalCoordinates};
 use grapt_types::{
     AttemptOrdinal, BoundedAttemptId, BoundedSessionId, DurableAttemptReceipt, RequestSentMarker,
@@ -7,15 +8,6 @@ use grapt_types::{
 use std::num::NonZeroU32;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
-
-#[derive(Debug)]
-struct FixedClock(i64);
-
-impl ClockAuthority for FixedClock {
-    fn now(&self) -> Timestamp {
-        Timestamp::from_millis(self.0)
-    }
-}
 
 fn session(raw: &str) -> SessionId {
     match raw.parse() {

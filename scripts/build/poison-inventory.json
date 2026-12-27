@@ -165,7 +165,7 @@
   },
   {
    "file": "crates/grapt-api/src/wire/capture_tests.rs",
-   "line": 341,
+   "line": 333,
    "function": "push_page_committing",
    "guard": "self.script",
    "kind": "std-lock",
@@ -182,7 +182,7 @@
   },
   {
    "file": "crates/grapt-api/src/wire/capture_tests.rs",
-   "line": 352,
+   "line": 344,
    "function": "push_refusal",
    "guard": "self.script",
    "kind": "std-lock",
@@ -199,7 +199,7 @@
   },
   {
    "file": "crates/grapt-api/src/wire/capture_tests.rs",
-   "line": 360,
+   "line": 352,
    "function": "push_width",
    "guard": "self.widths",
    "kind": "std-lock",
@@ -216,7 +216,7 @@
   },
   {
    "file": "crates/grapt-api/src/wire/capture_tests.rs",
-   "line": 368,
+   "line": 360,
    "function": "push_width_refusal",
    "guard": "self.widths",
    "kind": "std-lock",
@@ -233,7 +233,7 @@
   },
   {
    "file": "crates/grapt-api/src/wire/capture_tests.rs",
-   "line": 375,
+   "line": 367,
    "function": "call_count",
    "guard": "self.calls",
    "kind": "std-lock",
@@ -250,7 +250,7 @@
   },
   {
    "file": "crates/grapt-api/src/wire/capture_tests.rs",
-   "line": 391,
+   "line": 383,
    "function": "capture_page",
    "guard": "self.calls",
    "kind": "std-lock",
@@ -267,7 +267,7 @@
   },
   {
    "file": "crates/grapt-api/src/wire/capture_tests.rs",
-   "line": 397,
+   "line": 389,
    "function": "capture_page",
    "guard": "self.hub",
    "kind": "std-lock",
@@ -284,7 +284,7 @@
   },
   {
    "file": "crates/grapt-api/src/wire/capture_tests.rs",
-   "line": 402,
+   "line": 394,
    "function": "capture_page",
    "guard": "self.script",
    "kind": "std-lock",
@@ -301,7 +301,7 @@
   },
   {
    "file": "crates/grapt-api/src/wire/capture_tests.rs",
-   "line": 450,
+   "line": 442,
    "function": "count_capture_aggregates",
    "guard": "self.widths",
    "kind": "std-lock",
@@ -692,7 +692,7 @@
   },
   {
    "file": "crates/grapt-cli/tests/login_chatgpt.rs",
-   "line": 157,
+   "line": 146,
    "function": "login_chatgpt_switches_an_existing_profile_to_another_account_in_place",
    "guard": "seen",
    "kind": "std-lock",
@@ -2456,7 +2456,7 @@
   },
   {
    "file": "crates/grapt-product/src/execution/credentials/tests.rs",
-   "line": 853,
+   "line": 838,
    "function": "current_runs_source_validation_on_a_blocking_thread",
    "guard": "source",
    "kind": "std-lock",
@@ -3129,7 +3129,7 @@
   },
   {
    "file": "crates/grapt-product/src/prompt_images/tests.rs",
-   "line": 52,
+   "line": 44,
    "function": "inline_images_cross_authenticated_ingress_without_widening_ordinary_requests",
    "guard": null,
    "kind": "unresolved",
@@ -4598,7 +4598,7 @@
   },
   {
    "file": "crates/grapt-runtime/src/supervisor/attempt_loop/tests.rs",
-   "line": 141,
+   "line": 142,
    "function": "run",
    "guard": "observed",
    "kind": "std-lock",
@@ -4615,7 +4615,7 @@
   },
   {
    "file": "crates/grapt-runtime/src/supervisor/attempt_loop/tests.rs",
-   "line": 206,
+   "line": 207,
    "function": "local_tool_receives_the_exact_bounded_provider_input",
    "guard": "observed",
    "kind": "std-lock",

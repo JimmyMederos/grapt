@@ -6,6 +6,7 @@
 //! so the counter counts the commits,
 //! and with them the journal and database syncs, this initialization pays.
 
+use crate::tmp_guard::Dir;
 use grapt_store::EventStore;
 use std::path::Path;
 
@@ -22,12 +23,7 @@ fn change_counter(database: &Path) -> TestResult<u32> {
 
 #[test]
 fn the_form_schema_is_created_in_one_commit_and_kept_in_none() -> TestResult {
-    let root =
-        std::env::temp_dir().join(format!("grapt-form-schema-commit-{}", std::process::id()));
-    if root.exists() {
-        std::fs::remove_dir_all(&root)?;
-    }
-    std::fs::create_dir_all(&root)?;
+    let root = Dir::new("form-schema-commit")?;
     let database = root.join("store.db");
     let mut store = EventStore::open(&database, "0.1.0")?;
     // This counter measures rollback-journal commits, not writes retained in WAL.

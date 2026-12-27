@@ -731,7 +731,7 @@ fn session_form_corruption_write_belongs_only_to_disposable_recovery_fixture() {
     );
     assert_eq!(autocommit_hits(witness), 1);
     assert!(read(&root.join("form.rs")).contains("#[cfg(test)]\n#[path = \"form_tests.rs\"]"));
-    assert!(witness.contains("let root = Root::new()?"));
+    assert!(witness.contains("let root = git_root(\"session-form-recovery\")?"));
     assert!(witness.contains("UPDATE form_request SET title='corrupt projection' WHERE id=?1"));
     assert!(witness.contains("Err(FormReplyApplicationError::InvalidRequest(_))"));
     assert!(witness.contains("Err(FormCancelApplicationError::InvalidRequest(_))"));

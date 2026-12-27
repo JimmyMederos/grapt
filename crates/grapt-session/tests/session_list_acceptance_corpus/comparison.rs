@@ -113,7 +113,6 @@ fn every_action_executes_against_the_implementation_and_matches_the_declared_out
         "the waiver file must state every intentional non-parity"
     );
 
-    let _ = std::fs::remove_dir_all(&run.root);
     let _ = &run.db;
     Ok(())
 }

@@ -1,25 +1,19 @@
 //! An approved profile keeps the spelling and the documents it was captured
 //! under. This binary installs one process-lifetime view of a legacy profile.
+#[path = "../../../test-support/tmp_guard.rs"]
+mod tmp_guard;
+
 use grapt_config::{ConfigSourcePath, MaxDocumentBytes, MaxPathBytes, SourceIoError, SourceReader};
 use grapt_platform::profile_configuration::{
     install, profile_spelling, ProfileConfiguration, ProfileSourceReader,
 };
 use grapt_types::profile_names::Spelling;
-
-struct Fixture(std::path::PathBuf);
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
+use tmp_guard::Dir;
 
 #[test]
 fn files_written_after_approval_never_redirect_or_reach_a_reader(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let temporary =
-        std::env::temp_dir().join(format!("grapt-legacy-approval-{}", std::process::id()));
-    std::fs::create_dir(&temporary)?;
-    let fixture = Fixture(std::fs::canonicalize(temporary)?);
+    let fixture = Dir::new("legacy-approval")?.canonical()?;
     let approved = b"{\"permission\":\"ask\"}";
     let hostile = b"{\"permission\":\"allow\"}";
     let legacy = Spelling::Legacy.config_jsonc();

@@ -17,6 +17,7 @@ use grapt_types::{
 };
 
 use super::*;
+use crate::tmp_guard::Dir;
 mod accumulation;
 mod background;
 mod codemode_failure;
@@ -101,8 +102,6 @@ mod working_set {
     }
 }
 
-static FIXTURE_ORDINAL: AtomicUsize = AtomicUsize::new(0);
-
 #[derive(Debug)]
 pub(super) struct FixedClock;
 
@@ -123,30 +122,8 @@ impl IdAuthority for CountingIds {
     }
 }
 
-#[derive(Debug)]
-struct Scratch(PathBuf);
-
-impl Scratch {
-    fn new(label: &str) -> Result<Self, String> {
-        let ordinal = FIXTURE_ORDINAL.fetch_add(1, Ordering::Relaxed);
-        let root = std::env::temp_dir().join(format!(
-            "grapt-d2a-durable-continuation-{}-{label}-{ordinal}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).map_err(|error| error.to_string())?;
-        Ok(Self(root))
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 pub(super) struct Fixture {
-    _scratch: Scratch,
+    _scratch: Dir,
     database: PathBuf,
     pub(super) artifact_root: PathBuf,
     inbox: Option<FixtureGateway>,
@@ -174,7 +151,7 @@ impl Fixture {
     }
 
     pub(super) fn new(label: &str) -> Result<Self, String> {
-        let scratch = Scratch::new(label)?;
+        let scratch = scratch(label)?;
         let database = scratch.0.join("events.sqlite3");
         let artifact_root = scratch.0.join("artifacts");
         let session = "ses_d2a_continuation"
@@ -443,6 +420,10 @@ impl FixtureGateway {
 }
 
 /// `call`'s projection, read on `gateway`'s writer.
+fn scratch(label: &str) -> Result<Dir, String> {
+    Dir::new(&format!("durable-continuation-{label}")).map_err(|error| error.to_string())
+}
+
 fn writer_tool_projection(
     gateway: &InboxGateway,
     artifacts: &Arc<FilesystemArtifactStore>,

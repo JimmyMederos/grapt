@@ -67,7 +67,9 @@ async fn a_refused_attempt_start_opens_zero_provider_streams() {
         &mut source,
         &mut history,
         Arc::new(InstantTools),
-        RejectingOwner::rejecting(|fact| matches!(fact, DurableFact::AttemptStarted { .. })),
+        RejectingOwner::rejecting_first_matching(|fact| {
+            matches!(fact, DurableFact::AttemptStarted { .. })
+        }),
         cancel,
     )
     .await;
