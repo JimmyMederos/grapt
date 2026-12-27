@@ -4,7 +4,7 @@
 // Public metadata: models.dev, MIT; see licenses/models-dev/.
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -116,6 +116,23 @@ impl Cached {
                 .iter()
                 .zip(&other.catalog)
                 .all(|((id, mine), (other_id, theirs))| id == other_id && mine.same_models(theirs))
+    }
+
+    /// The provider ids whose model records changed, including providers
+    /// gained or lost. This small set can outlive the previous cache.
+    pub fn changed_providers(&self, other: &Self) -> BTreeSet<String> {
+        let changed = self
+            .catalog
+            .iter()
+            .filter(|(id, before)| match other.catalog.get(*id) {
+                Some(after) => !before.same_models(after),
+                None => !before.models.is_empty(),
+            });
+        let new = other
+            .catalog
+            .iter()
+            .filter(|(id, after)| !after.models.is_empty() && !self.catalog.contains_key(*id));
+        changed.chain(new).map(|(id, _)| id.clone()).collect()
     }
 
     pub fn etag(&self) -> Option<&str> {

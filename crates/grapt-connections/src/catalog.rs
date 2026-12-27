@@ -192,6 +192,55 @@ impl<'a> Row<'a> {
 type Models<'a> = BTreeMap<String, &'a RawValue>;
 type Snapshot<'a> = BTreeMap<String, Row<'a>>;
 
+/// A profile uses the same strict decoder as the bundled index, but has its
+/// own shape diagnostics and does not implicitly include the supplement.
+/// Leave non-object roots and malformed rows intact for the caller.
+#[derive(Debug)]
+pub struct ProfileCatalog<'a> {
+    pub providers: Value,
+    pub models: BTreeMap<String, BTreeMap<String, &'a RawValue>>,
+}
+
+impl From<Value> for ProfileCatalog<'_> {
+    fn from(providers: Value) -> Self {
+        Self {
+            providers,
+            models: BTreeMap::new(),
+        }
+    }
+}
+
+impl<'a> ProfileCatalog<'a> {
+    pub fn parse(bytes: &'a [u8]) -> serde_json::Result<Self> {
+        decode::validate(bytes)?;
+        let mut models = BTreeMap::new();
+        let providers = match serde_json::from_slice::<Field<Snapshot>>(bytes)? {
+            Field::Other(value) => value,
+            Field::Object(rows) => {
+                let mut providers = Map::new();
+                for (id, row) in rows {
+                    let value = match row {
+                        Field::Other(value) => value,
+                        Field::Object(mut row) => {
+                            if let Some(records) = row.models {
+                                models.insert(id.clone(), records);
+                                // An empty object reserves space for additions and
+                                // distinguishes a valid map from a missing one.
+                                row.metadata
+                                    .insert("models".into(), Value::Object(Map::new()));
+                            }
+                            Value::Object(row.metadata)
+                        }
+                    };
+                    providers.insert(id, value);
+                }
+                Value::Object(providers)
+            }
+        };
+        Ok(Self { providers, models })
+    }
+}
+
 fn snapshot() -> Result<&'static Snapshot<'static>, CatalogError> {
     static SNAPSHOT: OnceLock<Result<Snapshot<'static>, CatalogError>> = OnceLock::new();
     SNAPSHOT

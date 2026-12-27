@@ -3,21 +3,6 @@ use super::*;
 
 mod endpoint_fields;
 
-/// A profile's `model-catalog.json`; an absent catalog is `None`.
-fn public_catalog(root: &Path) -> Result<Option<Value>, InventoryError> {
-    match std::fs::symlink_metadata(root.join("model-catalog.json")) {
-        Ok(metadata) if metadata.is_file() => read(root, "model-catalog.json").map(Some),
-        Ok(_) => Err(InventoryError::NotAFile {
-            name: "model-catalog.json".to_owned(),
-        }),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(InventoryError::Unreadable {
-            name: "model-catalog.json".to_owned(),
-            source: error,
-        }),
-    }
-}
-
 /// One model's record in a profile's `model-catalog.json`, read as the
 /// provider-listing inventory reads it: an absent catalog or model has no record.
 pub fn catalog_model(
@@ -25,16 +10,27 @@ pub fn catalog_model(
     provider: &str,
     model: &str,
 ) -> Result<Option<Value>, InventoryError> {
-    let Some(mut catalog) = public_catalog(root)? else {
+    let Some(bytes) = catalog::optional_bytes(root)? else {
         return Ok(None);
     };
-    let pointer = format!(
-        "/{}/models/{}",
-        provider.replace('~', "~0").replace('/', "~1"),
-        model.replace('~', "~0").replace('/', "~1")
-    );
-    let Some(record) = catalog.pointer_mut(&pointer).map(Value::take) else {
-        return Ok(None);
+    let mut catalog = catalog::parse(&bytes)?;
+    let record = if let Some(models) = catalog.models.get(provider) {
+        let Some(raw) = models.get(model) else {
+            return Ok(None);
+        };
+        catalog::record(raw)?
+    } else {
+        // This lookup historically also accepted numeric JSON pointers into
+        // arrays. Non-object fields are preserved by the profile decoder.
+        let pointer = format!(
+            "/{}/models/{}",
+            provider.replace('~', "~0").replace('/', "~1"),
+            model.replace('~', "~0").replace('/', "~1")
+        );
+        let Some(record) = catalog.providers.pointer_mut(&pointer).map(Value::take) else {
+            return Ok(None);
+        };
+        record
     };
     if record.get("id").and_then(Value::as_str) != Some(model) {
         return Err(InventoryError::CatalogModelIdentityDisagrees {
@@ -57,22 +53,13 @@ impl ModelInventory {
         replacement: Option<(&ProviderId, &[u8])>,
     ) -> Result<Self, InventoryError> {
         check_account_count(accounts.len())?;
-        let mut public = public_catalog(root)?.unwrap_or_else(|| serde_json::json!({}));
-        let providers = public
-            .as_object_mut()
-            .ok_or(InventoryError::CatalogNotObject)?;
-        for account in accounts {
-            let id = account.catalog_provider.as_str();
-            if id == "cloudflare-ai-gateway" && !providers.contains_key(id) {
-                providers.insert(
-                    id.into(),
-                    grapt_connections::catalog::cloudflare::metadata()?,
-                );
-            }
-            providers
-                .entry(id.to_owned())
-                .or_insert_with(|| serde_json::json!({"id":id,"name":id,"models":{}}));
-        }
+        let bytes = catalog::optional_bytes(root)?;
+        let public = catalog::for_listings(
+            bytes.as_deref(),
+            accounts
+                .iter()
+                .map(|account| account.catalog_provider.as_str()),
+        )?;
         let mut inventory = Self::load_with_public(root, public, accounts, window, replacement)?;
         if let Some(primary) = accounts.first() {
             for model in &mut inventory.available {

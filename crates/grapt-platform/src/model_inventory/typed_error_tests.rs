@@ -437,6 +437,30 @@ fn catalog_model_reads_keep_their_exact_diagnostics() -> Result<(), Box<dyn std:
         error.to_string(),
         "model catalog identity for openai/m1 disagrees with its listing key"
     );
+    let path = root.join("model-catalog.json");
+    std::fs::write(
+        &path,
+        br#"{"p/q":{"models":{"x~y":null,"x~y":{"id":"x~y"}}}}"#,
+    )?;
+    assert_eq!(
+        catalog_model(root, "p/q", "x~y")?,
+        Some(json!({"id":"x~y"}))
+    );
+    std::fs::write(&path, br#"{"p":{"models":[{"id":"0"}]}}"#)?;
+    assert_eq!(catalog_model(root, "p", "0")?, Some(json!({"id":"0"})));
+    let invalid = br#"{"p":{"models":{"x":{"id":"x"}}},"other":{"models":{"y":1e400}}}"#;
+    std::fs::write(&path, invalid)?;
+    let error = refusal(catalog_model(root, "p", "x"));
+    assert!(matches!(error, InventoryError::Malformed { .. }));
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "model-catalog.json is malformed: {}",
+            serde_json::from_slice::<Value>(invalid)
+                .err()
+                .ok_or("accepted invalid number")?
+        )
+    );
     Ok(())
 }
 
