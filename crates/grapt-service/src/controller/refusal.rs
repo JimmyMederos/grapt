@@ -8,7 +8,7 @@ use crate::store::StoreError;
 ///
 /// Attachment-level laws are carried through R4D-1's [`AttachmentRefusal`]
 /// verbatim rather than re-spelled, so this crate holds exactly one vocabulary
-/// per fact — the same rule `DifferentialRefusal` follows.
+/// per fact.
 #[derive(Debug, Error)]
 pub enum ControlRefusal {
     /// An R4D-1 attachment law. `Unattributed` here means the candidate's probe
