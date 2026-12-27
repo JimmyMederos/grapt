@@ -114,6 +114,28 @@ def test_a_release_key_has_one_spelling(tmp_path: Path, text: str) -> None:
         signing_check.linux_release(tmp_path, text)
 
 
+@pytest.mark.parametrize("answers, state, detail", [
+    ([(0, ""), (3, "code failed to satisfy specified code requirement(s)")],
+     "unsigned", "code failed to satisfy"),
+    ([(0, ""), (1, "errSecInternalComponent")],
+     "unverifiable", "exited 1 checking the publisher: errSecInternalComponent"),
+    ([(0, ""), (2, "invalid requirement")], "unverifiable", "exited 2 checking"),
+    ([(0, ""), (-9, "")], "unverifiable", "exited -9 checking"),
+    ([(0, ""), (0, ""), (1, "No such file or directory")],
+     "unverifiable", "exited 1 naming the publisher: No such file"),
+    ([(0, ""), (0, ""), (0, "Authority=Developer ID Application: Example")],
+     "signed", "Authority=Developer ID"),
+])
+def test_only_an_unmet_requirement_makes_an_intact_macos_file_unsigned(
+        tmp_path: Path, monkeypatch, answers, state, detail) -> None:
+    replies = iter(answers)
+    monkeypatch.setattr(signing_check, "codesign", lambda *_: next(replies))
+    observed = signing_check.macos_signature(tmp_path / "grapt")
+    assert observed["state"] == state
+    assert detail in observed["detail"]
+    assert next(replies, None) is None
+
+
 def test_rehearsals_allow_only_an_unsigned_package_to_be_unsigned(tmp_path: Path) -> None:
     assert "--allow-unsigned" in update_journey.update_command("grapt", tmp_path, "prefix")
     (tmp_path / signing_check.SIGNATURE).touch()

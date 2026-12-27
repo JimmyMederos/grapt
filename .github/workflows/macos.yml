@@ -7,6 +7,10 @@ on:
         description: Then build, exercise and upload the release tarball
         type: boolean
         default: false
+      release_version:
+        description: Release version of that tarball, such as 0.1.7 (empty for the packager's default)
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -59,7 +63,7 @@ jobs:
         run: |
           set -euo pipefail
           cargo check --locked --workspace --keep-going 2>&1 | tee "$RUNNER_TEMP/macos-results/check.log"
-          if grep -E '^warning: `grapt-[a-z-]+` .* generated' "$RUNNER_TEMP/macos-results/check.log"; then
+          if grep -E '^warning: `[^`]+` .* generated' "$RUNNER_TEMP/macos-results/check.log"; then
             echo 'Workspace crates must compile without warnings on macOS' >&2
             exit 1
           fi
@@ -294,28 +298,43 @@ jobs:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
           persist-credentials: false
-      - name: Build the shipped binaries
+      - name: Verify arm64 runner and pinned toolchain
         run: |
           set -euo pipefail
           test "$(uname -m)" = arm64
+          rustup show active-toolchain
+          rustc --version
+          cargo --version
+      - name: Build the shipped binaries
+        run: |
+          set -euo pipefail
           CARGO_TARGET_DIR="$RUNNER_TEMP/release-target" python3 scripts/release/build_artifacts.py \
             --target "$TARGET" --output "$RUNNER_TEMP/artifacts" --jobs 3
       - name: Fetch the pinned plugin runtime
         run: |
           set -euo pipefail
-          url=$(python3 -c 'import json, sys; print(json.load(open("packages/plugin-bridge/runtime-pins.json"))["targets"][sys.argv[1]]["source_url"])' "$TARGET")
+          pin() {
+            python3 -c 'import json, sys; print(json.load(open("packages/plugin-bridge/runtime-pins.json"))["targets"][sys.argv[1]][sys.argv[2]])' "$TARGET" "$1"
+          }
+          url=$(pin source_url)
+          sha256=$(pin source_sha256)
           mkdir "$RUNNER_TEMP/node"
-          # The packager checks the archive, executable and license against their pins.
           curl --fail --silent --show-error --location --retry 3 --output "$RUNNER_TEMP/node.tar.xz" "$url"
+          # Nothing is unpacked from an archive that is not the pinned one. The
+          # packager checks it again, with the executable and license inside it.
+          printf '%s  %s\n' "$sha256" "$RUNNER_TEMP/node.tar.xz" | shasum -a 256 --check -
           tar -xf "$RUNNER_TEMP/node.tar.xz" -C "$RUNNER_TEMP/node" --strip-components 1
       - name: Package, then exercise the unpacked tarball
+        env:
+          RELEASE_VERSION: ${{ inputs.release_version }}
         run: |
           set -euo pipefail
           package="$RUNNER_TEMP/package"
           python3 scripts/release/package.py --rust-root "$GITHUB_WORKSPACE" --target "$TARGET" \
             --artifacts "$RUNNER_TEMP/artifacts" --build-receipt "$RUNNER_TEMP/artifacts/build-receipt.json" \
             --output "$package" --require-plugin-runtime --plugin-runtime "$RUNNER_TEMP/node/bin/node" \
-            --plugin-runtime-archive "$RUNNER_TEMP/node.tar.xz" --plugin-runtime-license "$RUNNER_TEMP/node/LICENSE"
+            --plugin-runtime-archive "$RUNNER_TEMP/node.tar.xz" --plugin-runtime-license "$RUNNER_TEMP/node/LICENSE" \
+            ${RELEASE_VERSION:+"--release-version=$RELEASE_VERSION"}
           version=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["release_version"])' "$package/release-manifest.json")
           name="grapt-v$version-$TARGET"
           mkdir "$RUNNER_TEMP/release" "$RUNNER_TEMP/unpacked"
@@ -327,6 +346,23 @@ jobs:
           python3 scripts/release/signing_check.py --package "$RUNNER_TEMP/unpacked/$name" \
             --target "$TARGET" --receipt "$RUNNER_TEMP/release/signing.json"
           (cd "$RUNNER_TEMP/release" && shasum -a 256 "$name.tar.gz" | tee "$name.tar.gz.sha256")
+      - name: Smoke-test the tarball and gate its signatures
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/smoke"
+          tar -xzf "$RUNNER_TEMP"/release/grapt-v*.tar.gz -C "$RUNNER_TEMP/smoke" --strip-components 1
+          "$RUNNER_TEMP/smoke/grapt" --help > /dev/null
+          "$RUNNER_TEMP/smoke/grapt" --version | tee "$RUNNER_TEMP/version.txt"
+          grep -Eq '^grapt [0-9]' "$RUNNER_TEMP/version.txt"
+          grep -Fxq "build $(git rev-parse HEAD)" "$RUNNER_TEMP/version.txt"
+          # An unsigned preview may ship; a broken or unchecked signature may not.
+          python3 - "$RUNNER_TEMP/release/signing.json" <<'PY'
+          import json, sys
+          binaries = json.load(open(sys.argv[1], encoding="utf-8"))["binaries"]
+          refused = {name: row for name, row in binaries.items() if row["state"] not in ("signed", "unsigned")}
+          if refused or not binaries:
+              sys.exit(f"signature gate refused: {json.dumps(refused)}")
+          PY
       - name: Retain the release tarball and its receipts
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:

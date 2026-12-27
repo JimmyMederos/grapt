@@ -76,6 +76,7 @@ WINDOWS_TARGET = "x86_64-pc-windows-msvc"
 LINUX_TARGET = "x86_64-unknown-linux-gnu"
 MACOS_TARGET = "aarch64-apple-darwin"
 POWERSHELL_TIMEOUT = 120
+CODESIGN_UNMET_REQUIREMENT = 3
 CODESIGN_TIMEOUT = 120
 MAX_PUBLISHER_BYTES = 1024
 MANIFEST = "release-manifest.json"
@@ -287,10 +288,16 @@ def macos_signature(path: Path) -> dict:
         # them is known only when its certificate chain ends at Apple.
         anchored, detail = codesign(
             verified, "--verify", "--strict", "-R=anchor apple generic")
-        if anchored != 0:
+        if anchored == CODESIGN_UNMET_REQUIREMENT:
             return {**observed, "state": "unsigned",
                     "detail": f"ad hoc or untrusted signature names no publisher: {detail[:300]}"}
-        _code, signer = codesign(verified, "--display", "--verbose=2")
+        if anchored != 0:
+            return {**observed, "state": "unverifiable",
+                    "detail": f"codesign exited {anchored} checking the publisher: {detail[:300]}"}
+        displayed, signer = codesign(verified, "--display", "--verbose=2")
+        if displayed != 0:
+            return {**observed, "state": "unverifiable",
+                    "detail": f"codesign exited {displayed} naming the publisher: {signer[:300]}"}
     except (OSError, subprocess.TimeoutExpired) as error:
         return {**observed, "state": "unverifiable", "detail": str(error)}
     return {**observed, "state": "signed", "detail": signer[:300]}

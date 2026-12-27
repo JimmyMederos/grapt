@@ -12,7 +12,10 @@ a 50-minute job limit. Diagnostics and per-suite logs are retained for 14 days.
 Select `package_release` to also build the `aarch64-apple-darwin` release once
 those suites pass. That job packages the shipped binaries with the pinned Node
 runtime, exercises the unpacked tarball with no Rust toolchain on `PATH`, and
-retains the tarball, its SHA-256 and both receipts for 14 days. The tarball is
+retains the tarball, its SHA-256 and both receipts for 14 days. Before it is
+retained, `grapt` from the tarball must report the commit that was built, and no
+binary may carry a broken or uncheckable signature. `release_version` names the
+release; left empty, the packager's default applies. The tarball is
 not signed by a publisher or notarized, and its manifest says so. `grapt update`
 cannot install it yet; run it from the extracted directory.
 

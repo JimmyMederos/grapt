@@ -923,9 +923,12 @@ def test_stateengine_exit_with_live_stdout_descendant_is_reaped(tmp_path, monkey
     # A dead orphan can briefly remain a zombie until the host reaper joins it.
     deadline = time.monotonic() + 1
     while True:
-        # `ps` answers on Linux and macOS alike; it prints nothing for no process.
-        state = subprocess.run(['ps', '-o', 'stat=', '-p', str(pid)],
-                               capture_output=True, text=True, check=False).stdout.strip()
+        # On Linux and macOS alike, `ps` exits 1 and says nothing for no process.
+        listed = subprocess.run(['ps', '-o', 'stat=', '-p', str(pid)],
+                                capture_output=True, text=True, check=False)
+        state = listed.stdout.strip()
+        assert (listed.returncode, listed.stderr) in ((0, ''), (1, '')), listed
+        assert state or listed.returncode == 1, listed
         if not state or state.startswith('Z'):
             break
         assert time.monotonic() < deadline, 'owned descendant survived bounded teardown'
