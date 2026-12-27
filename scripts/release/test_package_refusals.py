@@ -30,10 +30,12 @@ and the refused one is the fact the guard names.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import os
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -41,6 +43,7 @@ import tarfile
 import time
 import zipfile
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -909,6 +912,33 @@ def test_stateengine_output_and_time_are_bounded(tmp_path, monkeypatch):
     monkeypatch.setattr(se_payload, 'SMOKE_SECONDS', .05)
     with pytest.raises(se_payload.PayloadError, match='bound'):
         se_payload.smoke(payload, document)
+
+
+@pytest.mark.parametrize('platform, after_reaping, raised, message, attempts', [
+    ('darwin', ProcessLookupError, se_payload.PayloadError, 'byte bound', 2),
+    ('darwin', PermissionError, PermissionError, 'refused', 2),
+    ('linux', ProcessLookupError, PermissionError, 'refused', 1),
+])
+def test_a_zombie_leader_on_macos_does_not_mask_the_refusal(
+        tmp_path, monkeypatch, platform, after_reaping, raised, message, attempts):
+    payload, _document = se_fixture(tmp_path)
+    (payload / 'se').write_text('#!/bin/sh\nprintf "%05000d" 0\n')
+    calls = []
+
+    def killpg(pid, number):
+        calls.append(number)
+        if len(calls) == 1:
+            raise PermissionError('refused')
+        # The leader must be gone, not merely exited, before the second attempt.
+        with pytest.raises(ProcessLookupError):
+            os.kill(pid, 0)
+        raise after_reaping('refused')
+
+    monkeypatch.setattr(se_payload, 'sys', SimpleNamespace(platform=platform))
+    monkeypatch.setattr(se_payload.os, 'killpg', killpg)
+    with pytest.raises(raised, match=message):
+        asyncio.run(se_payload.version_output(payload / 'se', dict(os.environ), payload))
+    assert calls == [signal.SIGKILL] * attempts
 
 
 def test_stateengine_exit_with_live_stdout_descendant_is_reaped(tmp_path, monkeypatch):
