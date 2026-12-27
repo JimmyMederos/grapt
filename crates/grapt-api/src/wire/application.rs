@@ -187,7 +187,9 @@ pub enum InstructionRequest {
 #[derive(Debug)]
 pub enum SessionRequest {
     List(SessionListQueryDto),
-    Active,
+    Active {
+        include_provider_waiting: bool,
+    },
     Create {
         request: SessionCreateRequestDto,
         /// The launch mode the creating client stated, if it stated one.

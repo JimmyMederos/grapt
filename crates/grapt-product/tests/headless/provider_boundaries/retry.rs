@@ -225,3 +225,91 @@ fn anthropic_missing_or_malformed_error_types_stay_terminal() {
 fn responses_unknown_failure_keeps_its_existing_retry_behavior() {
     recovers("responses-unknown-control", Route::Responses);
 }
+
+const OPENING: [(&str, &str); 4] = [
+    ("GRAPT_TESTKIT_QUIET_POLLS", "2"),
+    ("GRAPT_TESTKIT_NO_PROGRESS_MS", "1200"),
+    ("GRAPT_TESTKIT_STREAM_SILENCE_MS", "3600"),
+    // The final backoff alone exceeds the CLI quiet window.
+    ("GRAPT_RETRY_BASE_MS", "400"),
+];
+
+#[test]
+fn missing_response_heads_exhaust_provider_retries_before_the_cli() {
+    let outcome = run_scoped(
+        "no-head",
+        Route::Responses,
+        vec![Script::NoHead; 5],
+        &OPENING,
+        |_, _| (),
+    );
+    assert_eq!(outcome.calls, 5, "{}", outcome.printed);
+    assert!(
+        outcome.failed()
+            && outcome.printed.contains("execution failed")
+            && outcome
+                .printed
+                .contains("provider did not answer on attempt 5")
+            && outcome.printed.contains("no-progress timeout")
+            && !outcome.printed.contains("consecutive quiet polls"),
+        "{}",
+        outcome.printed
+    );
+}
+
+#[test]
+fn a_short_transport_deadline_reports_the_missing_response_head() {
+    let outcome = run_configured(
+        "short-head",
+        Route::Responses,
+        vec![Script::NoHead; 5],
+        &[("GRAPT_RETRY_BASE_MS", "10")],
+        |root| {
+            let path = root.join("service.conf");
+            let config = fs::read_to_string(&path).unwrap_or_default();
+            assert!(config.contains("provider_response_head_ms=30000"));
+            assert!(fs::write(
+                path,
+                config.replace(
+                    "provider_response_head_ms=30000",
+                    "provider_response_head_ms=500"
+                )
+            )
+            .is_ok());
+        },
+        |_, _| (),
+    );
+    assert_eq!(outcome.calls, 5, "{}", outcome.printed);
+    assert!(
+        outcome.failed()
+            && outcome
+                .printed
+                .contains("provider request failed on attempt 5")
+            && outcome
+                .printed
+                .contains("response-head deadline elapsed before the provider replied"),
+        "{}",
+        outcome.printed
+    );
+}
+
+#[test]
+fn a_late_response_head_succeeds_in_the_second_opening_window() {
+    let slow = Script::ForRequest(|_| {
+        thread::sleep(Duration::from_millis(1800));
+        Route::Responses.success()
+    });
+    let outcome = run_scoped(
+        "late-head",
+        Route::Responses,
+        vec![Script::NoHead, slow],
+        &OPENING,
+        |_, _| (),
+    );
+    assert_eq!(outcome.calls, 2, "{}", outcome.printed);
+    assert!(
+        outcome.completed() && outcome.printed.contains("ordinary answer"),
+        "{}",
+        outcome.printed
+    );
+}

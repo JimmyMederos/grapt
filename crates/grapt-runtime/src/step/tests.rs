@@ -18,6 +18,39 @@ fn ruled() -> StepPolicy {
     }
 }
 
+#[tokio::test(start_paused = true)]
+async fn dropping_a_pending_provider_read_clears_its_wait() {
+    use grapt_provider::ProviderActivity;
+    let waits = ProviderWaits::default();
+    let read = async {
+        let _wait = waits.begin();
+        assert!(waits.waiting());
+        waits.observe(ProviderActivity::WaitingForCooldown);
+        assert!(!waits.waiting());
+        waits.observe(ProviderActivity::CooldownFinished);
+        assert!(waits.waiting());
+        std::future::pending::<()>().await;
+    };
+    assert!(tokio::time::timeout(Duration::from_secs(1), read)
+        .await
+        .is_err());
+    assert!(!waits.waiting());
+}
+
+#[test]
+fn opening_grows_only_up_to_stream_silence() -> Result<(), PolicyError> {
+    let window = Duration::from_secs(60);
+    let flat = StepPolicy::new(test_version(), 5, Duration::ZERO, 1, window)?;
+    for (ordinal, seconds) in (0..=5).zip([60, 60, 120, 180, 180, 180]) {
+        assert_eq!(
+            ruled().opening_timeout_for_attempt(ordinal),
+            Duration::from_secs(seconds)
+        );
+        assert_eq!(flat.opening_timeout_for_attempt(ordinal), window);
+    }
+    Ok(())
+}
+
 #[test]
 fn backoff_doubles_from_the_base() {
     let policy = ruled();
@@ -55,11 +88,30 @@ fn testkit_waits_only_shorten_and_refuse_what_they_cannot_read() {
     let with = |name: &'static str, value: &'static str| {
         ruled().with_shorter_waits(|asked| (asked == name).then(|| value.into()))
     };
-    for name in ["GRAPT_TESTKIT_NO_OUTPUT_MS", "GRAPT_TESTKIT_ATTEMPT_MS"] {
+    for name in [
+        "GRAPT_TESTKIT_NO_OUTPUT_MS",
+        "GRAPT_TESTKIT_ATTEMPT_MS",
+        "GRAPT_TESTKIT_NO_PROGRESS_MS",
+        "GRAPT_TESTKIT_STREAM_SILENCE_MS",
+    ] {
         assert_eq!(with(name, "0"), Err(PolicyError::ZeroTimeout));
         assert_eq!(with(name, "99999999"), Ok(ruled()));
         let shorter = with(name, "4000");
-        assert!(shorter.is_ok() && shorter != Ok(ruled()));
+        assert!(
+            shorter.is_ok_and(|policy| policy.version() != ruled().version()
+                && policy.stream_silence() >= policy.no_progress_timeout())
+        );
+    }
+    for (silence, cap) in [("3000", 3000), ("500", 1000)] {
+        let policy = ruled().with_shorter_waits(|name| match name {
+            "GRAPT_TESTKIT_NO_PROGRESS_MS" => Some("1000".into()),
+            "GRAPT_TESTKIT_STREAM_SILENCE_MS" => Some(silence.into()),
+            _ => None,
+        });
+        assert!(
+            policy.is_ok_and(|p| p.no_progress_timeout() == Duration::from_secs(1)
+                && p.opening_timeout_for_attempt(5) == Duration::from_millis(cap))
+        );
     }
     for name in ["GRAPT_RETRY_BASE_MS", "GRAPT_TESTKIT_ATTEMPT_MS"] {
         for value in ["", "4s", "-1"] {

@@ -88,6 +88,7 @@ pub use status::{ContextPreparationStage, RetryNotice};
 
 use classification::{carried_up, classify};
 use compaction::compact_and_reload;
+pub use liveness::ProviderWaits;
 pub(crate) use liveness::{provider_activity, until_held_too_long, ProgressOwner};
 
 /// Rejected policy values. A policy permitting zero attempts or an unbounded
@@ -132,12 +133,12 @@ pub const MAX_RATE_LIMIT_WAITS: u32 = 12;
 /// this string is provenance, not decoration: it changes whenever the ruled
 /// constants below change, and a reader can tell one generation of defaults
 /// from the next. Configured policies supply their own version instead.
-pub const RULED_DEFAULT_POLICY_VERSION: &str = "secode-runtime/step-policy/ruled-default/4";
+pub const RULED_DEFAULT_POLICY_VERSION: &str = "secode-runtime/step-policy/ruled-default/5";
 
 /// Ruled silence allowed once a stream has sent content. Stopping there either
 /// ends the Step or discards a long generation, so it waits longer than the
 /// no-progress window that guards a stream which never started.
-const RULED_STREAM_SILENCE: Duration = Duration::from_secs(3 * 60);
+pub const RULED_STREAM_SILENCE: Duration = Duration::from_secs(3 * 60);
 
 /// Ruled time a provider may hold an attempt open without model output.
 /// Keep-alives extend the silence windows above, never this one, so a stream
@@ -180,9 +181,9 @@ impl StepPolicy {
     /// This crate's ruled default policy, carrying a NAMED version identity.
     ///
     /// The constants are the oracle's (one initial call plus four retries, a
-    /// two-second base backoff, one overflow rebuild, a sixty-second
-    /// no-progress budget), plus the three-minute stream-silence budget, the
-    /// fifteen-minute no-output budget and the one-hour attempt budget.
+    /// two-second base backoff, one overflow rebuild). The opening window
+    /// grows from one minute to two, then stays at the three-minute stream
+    /// silence limit. The no-output and attempt limits remain 15 and 60 minutes.
     /// The version is owned by this crate and changes when
     /// those constants change, so a `PolicyLimit` carrying it points at an
     /// exact policy rather than at an invented constant identity.
@@ -222,10 +223,8 @@ impl StepPolicy {
 
     /// Shorten the waits a loopback journey would otherwise sit through:
     /// `GRAPT_RETRY_BASE_MS` the base backoff (the ruled 2+4+8+16 s schedule
-    /// costs about 30 s per exhaustion case), `GRAPT_TESTKIT_NO_OUTPUT_MS` the
-    /// no-output bound and `GRAPT_TESTKIT_ATTEMPT_MS` the attempt bound. None
-    /// can grow and every other bound stays. A shorter backoff must not borrow
-    /// the ruled-default version.
+    /// costs about 30 s per exhaustion case) and the opening, stream silence,
+    /// no-output and attempt bounds. Shortened waits carry a testkit version.
     #[cfg(feature = "loopback-testkit")]
     fn with_shorter_waits(
         mut self,
@@ -239,12 +238,16 @@ impl StepPolicy {
             let millis = millis.ok_or(PolicyError::MalformedWait { name })?;
             Ok(Some(Duration::from_millis(millis)))
         };
+        let original = self.clone();
         if let Some(base) = wait("GRAPT_RETRY_BASE_MS")? {
-            self.version = PolicyVersion::new("secode-product/step-policy/testkit-backoff/1")
-                .ok_or(PolicyError::UnnamedPolicy)?;
             self.base_backoff = base.min(self.base_backoff);
         }
         for (name, bound) in [
+            (
+                "GRAPT_TESTKIT_NO_PROGRESS_MS",
+                &mut self.no_progress_timeout,
+            ),
+            ("GRAPT_TESTKIT_STREAM_SILENCE_MS", &mut self.stream_silence),
             ("GRAPT_TESTKIT_NO_OUTPUT_MS", &mut self.no_output_timeout),
             ("GRAPT_TESTKIT_ATTEMPT_MS", &mut self.attempt_timeout),
         ] {
@@ -253,6 +256,11 @@ impl StepPolicy {
                 Some(shorter) => *bound = shorter.min(*bound),
                 None => {}
             }
+        }
+        self.stream_silence = self.stream_silence.max(self.no_progress_timeout);
+        if self != original {
+            self.version = PolicyVersion::new("secode-product/step-policy/testkit/2")
+                .ok_or(PolicyError::UnnamedPolicy)?;
         }
         Ok(self)
     }
@@ -331,6 +339,13 @@ impl StepPolicy {
     }
     pub fn no_progress_timeout(&self) -> Duration {
         self.no_progress_timeout
+    }
+    /// Keep the first opening short, then give slow prompts more time on
+    /// each physical retry, up to the silence allowed after content starts.
+    pub fn opening_timeout_for_attempt(&self, ordinal: u32) -> Duration {
+        self.no_progress_timeout
+            .saturating_mul(ordinal.max(1))
+            .min(self.stream_silence)
     }
     pub fn stream_silence(&self) -> Duration {
         self.stream_silence
@@ -712,6 +727,11 @@ pub trait AttemptSource {
         &mut self,
         _policy: grapt_provider::fallback::FallbackPolicy,
     ) -> Option<grapt_provider::fallback::FallbackTrace> {
+        None
+    }
+
+    /// Live provider waits, if the source exposes them to a caller.
+    fn provider_waits(&self) -> Option<&ProviderWaits> {
         None
     }
 

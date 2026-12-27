@@ -53,6 +53,10 @@ impl RetryFeedback {
             provider,
         }
     }
+    pub(crate) fn provider_waits(&self) -> grapt_runtime::step::ProviderWaits {
+        self.active.provider_waits(&self.session, &self.execution)
+    }
+
     pub(crate) fn provider_slot(&self, position: Option<usize>) {
         let Some(emitter) = self.active.status_emitter() else {
             return;

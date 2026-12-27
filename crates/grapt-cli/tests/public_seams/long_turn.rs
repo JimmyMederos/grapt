@@ -17,6 +17,7 @@ const CONNECTED: &str =
     "event: message\ndata: {\"type\":\"server.connected\",\"id\":\"evt_connected\",\"data\":{}}\n\n";
 const PROMPT: &str = r#"{"data":{"admittedSeq":1,"id":"msg_user","sessionID":"ses_a","timeCreated":1.0,"type":"user","data":{"text":"hello"},"delivery":"queue"}}"#;
 const NO_PERMISSIONS: &str = r#"{"data":[],"hasMore":false}"#;
+const WAITING: &str = r#"{"data":{"ses_a":{"type":"running","providerWaiting":true}}}"#;
 const RUNNING: &str = r#"{"data":{"ses_a":{"type":"running"}}}"#;
 /// No turn runs; a command its last turn left running does.
 const PARKED: &str =
@@ -246,12 +247,9 @@ async fn a_long_text_turn_survives_stream_ends_and_renders_past_the_first_page()
 
 #[tokio::test]
 async fn a_server_that_stays_up_without_progress_is_still_refused() -> TestResult {
+    let hydrated_sse = hydrated_status();
     // The same durable page every cycle, plus hydrated busy/retry status frames
     // matching real SSE subscribe_window hydration: must still refuse without progress.
-    let hydrated_sse = format!(
-        "{CONNECTED}event: message\ndata: {{\"type\":\"session.status\",\"id\":\"evt_busy\",\"created\":1,\"data\":{{\"sessionID\":\"{SESSION}\",\"status\":{{\"type\":\"busy\"}}}}}}\n\n\
-event: message\ndata: {{\"type\":\"session.status\",\"id\":\"evt_retry\",\"created\":1,\"data\":{{\"sessionID\":\"{SESSION}\",\"status\":{{\"type\":\"retry\",\"attempt\":1,\"message\":\"wait\",\"next\":2}}}}}}\n\n"
-    );
     let mut scripts = Vec::new();
     for cycle_number in 1..=9 {
         let messages = format!("/api/session/{SESSION}/message");
@@ -386,13 +384,20 @@ fn impatient(endpoint: &str) -> TestResult<Runner> {
     Ok(Runner::new(client))
 }
 
+fn hydrated_status() -> String {
+    format!(
+        "{CONNECTED}event: message\ndata: {{\"type\":\"session.status\",\"id\":\"evt_busy\",\"created\":1,\"data\":{{\"sessionID\":\"{SESSION}\",\"status\":{{\"type\":\"busy\"}}}}}}\n\n\
+event: message\ndata: {{\"type\":\"session.status\",\"id\":\"evt_retry\",\"created\":1,\"data\":{{\"sessionID\":\"{SESSION}\",\"status\":{{\"type\":\"retry\",\"attempt\":1,\"message\":\"wait\",\"next\":2}}}}}}\n\n"
+    )
+}
+
 /// One event stream that stays open and silent over a history that never
 /// changes, and what each activity poll then finds.
 fn silent_turn(polls: &[&str]) -> Vec<Script> {
     let messages = format!("/api/session/{SESSION}/message");
     let permissions = format!("/api/session/{SESSION}/permission");
     let mut scripts = vec![
-        Script::sse_chunks_open("/api/event", vec![CONNECTED.to_owned()]),
+        Script::sse_chunks_open("/api/event", vec![hydrated_status()]),
         Script::json("GET", messages, 200, &page(1)),
         Script::json("GET", permissions.clone(), 200, NO_PERMISSIONS),
     ];
@@ -411,51 +416,61 @@ fn silent_turn(polls: &[&str]) -> Vec<Script> {
 
 #[tokio::test]
 async fn a_silent_command_outlasts_the_quiet_poll_bound_while_it_is_alive() -> TestResult {
-    let mut scripts = silent_turn(&[PARKED, PARKED, PARKED, PARKED, SETTLED]);
-    // The final durable read after terminal truth.
-    let messages = format!("/api/session/{SESSION}/message");
-    scripts.push(Script::json("GET", messages, 200, &page(1)));
-    let (endpoint, server) = spawn_server(scripts).await?;
-    let (result, _stdout) = run_with(impatient(&endpoint)?, OutputMode::Jsonl).await;
-    let receipt = result.map_err(|error| format!("a live command was refused: {error}"))?;
-    assert_eq!(receipt.exit, ExitClass::Success);
-    server.await??;
+    for live in [PARKED, WAITING] {
+        let mut scripts = silent_turn(&[live, live, live, live, SETTLED]);
+        // The final durable read after terminal truth.
+        let messages = format!("/api/session/{SESSION}/message");
+        scripts.push(Script::json("GET", messages, 200, &page(1)));
+        let (endpoint, server) = spawn_server(scripts).await?;
+        let (result, _stdout) = run_with(impatient(&endpoint)?, OutputMode::Jsonl).await;
+        let receipt = result.map_err(|error| format!("a live command was refused: {error}"))?;
+        assert_eq!(receipt.exit, ExitClass::Success);
+        server.await??;
+    }
     Ok(())
 }
 
-/// A live command counts as progress when an event stream ends, too: a run that
-/// waits for it outlives more of them than an unchanging turn may.
+/// Live command and provider waits also cover routine stream renewals.
 #[tokio::test]
-async fn a_live_command_outlasts_the_reconnect_bound() -> TestResult {
-    let mut scripts = Vec::new();
-    for stream in 1..=LONG_TURN_CYCLES {
-        let activity = match stream {
-            LONG_TURN_CYCLES => SETTLED,
-            _ => PARKED,
-        };
-        cycle(&mut scripts, 1, activity);
-        if stream == 1 {
-            admission(&mut scripts);
+async fn live_waits_outlast_the_reconnect_bound() -> TestResult {
+    for live in [PARKED, WAITING] {
+        let mut scripts = Vec::new();
+        for stream in 1..=LONG_TURN_CYCLES {
+            let activity = match stream {
+                LONG_TURN_CYCLES => SETTLED,
+                _ => live,
+            };
+            cycle(&mut scripts, 1, activity);
+            if stream == 1 {
+                admission(&mut scripts);
+            }
         }
+        // The final durable read after terminal truth.
+        let messages = format!("/api/session/{SESSION}/message");
+        scripts.push(Script::json("GET", messages, 200, &page(1)));
+        let (endpoint, server) = spawn_server(scripts).await?;
+        let (result, _stdout) = run(&endpoint).await;
+        let receipt = result.map_err(|error| format!("a live wait was refused: {error}"))?;
+        assert_eq!(receipt.exit, ExitClass::Success);
+        server.await??;
     }
-    // The final durable read after terminal truth.
-    let messages = format!("/api/session/{SESSION}/message");
-    scripts.push(Script::json("GET", messages, 200, &page(1)));
-    let (endpoint, server) = spawn_server(scripts).await?;
-    let (result, _stdout) = run(&endpoint).await;
-    let receipt = result.map_err(|error| format!("a live command was refused: {error}"))?;
-    assert_eq!(receipt.exit, ExitClass::Success);
-    server.await??;
     Ok(())
 }
 
 #[tokio::test]
 async fn a_silent_turn_without_a_live_command_still_trips_the_quiet_poll_bound() -> TestResult {
     // The command ended, and nothing has happened since.
-    let scripts = silent_turn(&[PARKED, RUNNING, RUNNING]);
+    let scripts = silent_turn(&[PARKED, RUNNING, RUNNING, RUNNING]);
     let (endpoint, server) = spawn_server(scripts).await?;
     match run_with(impatient(&endpoint)?, OutputMode::Jsonl).await.0 {
-        Err(RunError::TerminalTimeout { maximum, .. }) => assert_eq!(maximum, QUIET_POLLS),
+        Err(RunError::TerminalTimeout { maximum, pending }) => {
+            assert_eq!(maximum, QUIET_POLLS);
+            assert!(
+                pending.contains("provider was not answering")
+                    && pending.contains("attempt 1 (wait)"),
+                "{pending}"
+            );
+        }
         other => return Err(format!("a dead stall was not refused: {other:?}").into()),
     }
     server.await??;
@@ -466,19 +481,21 @@ async fn a_silent_turn_without_a_live_command_still_trips_the_quiet_poll_bound()
 #[tokio::test]
 async fn a_live_command_does_not_outlast_a_pending_permission() -> TestResult {
     let pending = r#"{"data":[{"id":"per_1","sessionID":"ses_a","action":"fs.modify","resources":["a.txt"],"status":"pending"}],"hasMore":false}"#;
-    let mut scripts = silent_turn(&[]);
-    for _ in 0..QUIET_POLLS {
-        let permissions = format!("/api/session/{SESSION}/permission");
-        scripts.push(Script::json("GET", permissions, 200, pending));
-        scripts.push(Script::json("GET", "/api/session/active", 200, PARKED));
-    }
-    let (endpoint, server) = spawn_server(scripts).await?;
-    match run_with(impatient(&endpoint)?, OutputMode::Jsonl).await.0 {
-        Err(RunError::TerminalTimeout { pending, .. }) => {
-            assert!(pending.contains("per_1: fs.modify on a.txt"), "{pending}");
+    for live in [PARKED, WAITING] {
+        let mut scripts = silent_turn(&[]);
+        for _ in 0..QUIET_POLLS {
+            let permissions = format!("/api/session/{SESSION}/permission");
+            scripts.push(Script::json("GET", permissions, 200, pending));
+            scripts.push(Script::json("GET", "/api/session/active", 200, live));
         }
-        other => return Err(format!("a waiting run was not refused: {other:?}").into()),
+        let (endpoint, server) = spawn_server(scripts).await?;
+        match run_with(impatient(&endpoint)?, OutputMode::Jsonl).await.0 {
+            Err(RunError::TerminalTimeout { pending, .. }) => {
+                assert!(pending.contains("per_1: fs.modify on a.txt"), "{pending}");
+            }
+            other => return Err(format!("a waiting run was not refused: {other:?}").into()),
+        }
+        server.await??;
     }
-    server.await??;
     Ok(())
 }

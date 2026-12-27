@@ -45,6 +45,7 @@ pub(crate) fn lookup(
 impl ApplicationRead<'_, '_> {
     pub(crate) fn active_session_response(
         &self,
+        include_provider_waiting: bool,
     ) -> Result<grapt_api::wire::SessionActiveResponseDto, SessionInfoError> {
         let (app, inbox) = (self.app(), self.inbox());
         let connection = inbox.store().connection();
@@ -56,9 +57,12 @@ impl ApplicationRead<'_, '_> {
             .active_executions()
             .iter()
             .map(|(session, execution)| {
-                let row = app
-                    .executor
-                    .active_state_row(connection, session, execution);
+                let row = app.executor.active_state_row(
+                    connection,
+                    session,
+                    execution,
+                    include_provider_waiting,
+                );
                 (session.as_str().to_owned(), row)
             })
             .collect();

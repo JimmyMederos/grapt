@@ -8,6 +8,20 @@ use crate::supervisor::{AttemptReport, StepOutcome};
 
 use super::{AttemptDecision, StepPolicy};
 
+impl StepOutcome {
+    /// Watchdog failures have a physical terminal even without a provider response.
+    pub(crate) fn provider_failure_class(&self) -> Option<TerminalClass> {
+        let Self::Failed { failure } = self else {
+            return None;
+        };
+        if let AttemptTerminalReason::ProviderFailure { class } = failure.reason() {
+            Some(*class)
+        } else {
+            None
+        }
+    }
+}
+
 /// The whole policy decision, as one pure function over the attempt's result.
 ///
 /// `attempts_used` is the 1-based ordinal of the attempt just finished, so the

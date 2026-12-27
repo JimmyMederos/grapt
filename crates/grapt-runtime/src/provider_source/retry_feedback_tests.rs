@@ -66,8 +66,11 @@ async fn actual_backoff_notifies_then_clears_before_the_next_attempt() {
         credential(),
     ));
     let harness = harness("ses_feedback_success", opener, plan);
+    let waits = harness.source.waits.clone();
+    assert!(!waits.waiting());
     let task = tokio::spawn(async move { run(harness, policy(Duration::from_secs(1))).await });
     ready.notified().await;
+    assert!(waits.waiting());
     let first = {
         let recorded = notices.lock().unwrap_or_else(|error| panic!("{error}"));
         assert_eq!(recorded.len(), 1);
@@ -96,6 +99,7 @@ async fn actual_backoff_notifies_then_clears_before_the_next_attempt() {
     tokio::time::advance(Duration::from_millis(50)).await;
     let (_, report) = task.await.unwrap_or_else(|error| panic!("{error}"));
     assert!(matches!(report.result, StepResult::Ended { .. }));
+    assert!(!waits.waiting());
     assert_eq!(report.receipts.len(), 2);
     assert_eq!(
         notices
@@ -120,12 +124,16 @@ async fn backoff_interrupt_clears_notice_without_opening_a_second_attempt() {
     ));
     let harness = harness("ses_feedback_cancel", opener, plan);
     let (interrupt, cancellation) = step_interrupt();
+    let waits = harness.source.waits.clone();
+    assert!(!waits.waiting());
     let task = tokio::spawn(async move {
         run_with(harness, policy(Duration::from_secs(10)), cancellation).await
     });
     ready.notified().await;
+    assert!(waits.waiting());
     interrupt.interrupt();
     let (_, report) = task.await.unwrap_or_else(|error| panic!("{error}"));
+    assert!(!waits.waiting());
     assert_eq!(report.receipts.len(), 1);
     assert!(matches!(report.result, StepResult::Failed { .. }));
     assert_eq!(

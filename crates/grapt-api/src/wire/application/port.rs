@@ -448,6 +448,7 @@ pub trait ApplicationPort:
     fn session_active(
         &self,
         principal: SealedPrincipal,
+        include_provider_waiting: bool,
     ) -> ApplicationFuture<SessionActiveResponseDto, SessionActiveApplicationError>;
 
     fn session_create(

@@ -511,6 +511,7 @@ impl ApplicationPort for NeverApplication {
     fn session_active(
         &self,
         _principal: SealedPrincipal,
+        _include_provider_waiting: bool,
     ) -> ApplicationFuture<SessionActiveResponseDto, SessionActiveApplicationError> {
         never!()
     }

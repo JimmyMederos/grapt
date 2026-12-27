@@ -91,9 +91,13 @@ mod state {
             connection: &rusqlite::Connection,
             session: &SessionId,
             execution: &ExecutionId,
+            include_provider_waiting: bool,
         ) -> Value {
             let mut fields =
                 session_status::state_fields(&self.active, connection, session, Some(execution));
+            if include_provider_waiting && self.active.provider_waiting(session, execution) {
+                fields.insert("providerWaiting".into(), Value::Bool(true));
+            }
             fields.insert("type".into(), serde_json::json!("running"));
             fields.insert("executionID".into(), serde_json::json!(execution.as_str()));
             Value::Object(fields)

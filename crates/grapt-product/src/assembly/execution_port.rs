@@ -222,8 +222,15 @@ impl ExecutionPort for LiveExecutor {
         connection: &rusqlite::Connection,
         session: &SessionId,
         execution: &ExecutionId,
+        include_provider_waiting: bool,
     ) -> Value {
-        LiveExecutor::active_state_row(self, connection, session, execution)
+        LiveExecutor::active_state_row(
+            self,
+            connection,
+            session,
+            execution,
+            include_provider_waiting,
+        )
     }
 
     fn transient_generate(

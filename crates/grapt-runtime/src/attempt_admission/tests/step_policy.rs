@@ -110,14 +110,19 @@ fn overflow() -> AttemptFragment {
 /// Yields a script, then either ends or stalls forever.
 struct Reader {
     fragments: std::vec::IntoIter<AttemptFragment>,
+    opening: Option<Duration>,
     stall_at_end: bool,
 }
 
 impl crate::ProviderReader for Reader {
     fn next(&mut self) -> impl std::future::Future<Output = Option<AttemptFragment>> + Send {
+        let opening = self.opening.take();
         let next = self.fragments.next();
         let stall = self.stall_at_end && next.is_none();
         async move {
+            if let Some(delay) = opening {
+                tokio::time::sleep(delay).await;
+            }
             if stall {
                 std::future::pending::<()>().await;
             }
@@ -129,6 +134,7 @@ impl crate::ProviderReader for Reader {
 /// Records what the driver asked for, and counts streams actually OPENED.
 struct ScriptSource {
     scripts: Vec<Vec<AttemptFragment>>,
+    opening: Option<Duration>,
     stall_at_end: bool,
     /// Identities minted — incremented in `open`.
     mints: Arc<AtomicUsize>,
@@ -142,6 +148,7 @@ impl ScriptSource {
     fn new(scripts: Vec<Vec<AttemptFragment>>) -> Self {
         Self {
             scripts,
+            opening: None,
             stall_at_end: false,
             mints: Arc::new(AtomicUsize::new(0)),
             opens: Arc::new(AtomicUsize::new(0)),
@@ -188,12 +195,14 @@ impl AttemptSource for ScriptSource {
             self.scripts[index].clone()
         };
         let opens = Arc::clone(&self.opens);
+        let opening = self.opening;
         let stall_at_end = self.stall_at_end;
         let unopened = UnopenedAttempt::new(attempt, move || {
             // Counted HERE: this is the moment provider I/O would begin.
             opens.fetch_add(1, Ordering::SeqCst);
             Reader {
                 fragments: script.into_iter(),
+                opening,
                 stall_at_end,
             }
         });

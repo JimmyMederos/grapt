@@ -159,6 +159,7 @@ pub(super) fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
 pub struct ProviderCompactionCall {
     pub(super) opener: Arc<AttemptOpener>,
     pub(super) error_observer: Option<Arc<dyn ProviderErrorObserver>>,
+    pub(super) waits: crate::step::ProviderWaits,
     pub(super) capacity_observer: Option<Arc<dyn Fn(Option<usize>) + Send + Sync>>,
     pub(super) child_capacity: Option<std::num::NonZeroUsize>,
     pub(super) gateway: InboxGateway,
@@ -344,6 +345,7 @@ impl ProviderCompactionCall {
             self.ceiling,
             SummaryPlan(Some(planned)),
         );
+        source.waits = self.waits.clone();
         source.error_observer = self.error_observer.clone();
         source.capacity_observer = self.capacity_observer.clone();
         source.child_capacity = self.child_capacity;

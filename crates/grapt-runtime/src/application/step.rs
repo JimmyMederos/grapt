@@ -206,7 +206,7 @@ impl<L: LocationRuntime> RuntimeDrain<L> {
             &mut chain.attempts,
             &session,
             index,
-            report.result,
+            report,
             reasoning_only,
             &mut chain.consecutive_reasoning_only_truncations,
         )
@@ -271,7 +271,7 @@ impl<L: LocationRuntime> RuntimeDrain<L> {
         attempts: &mut L::Attempts,
         session: &SessionId,
         index: u32,
-        result: StepResult,
+        report: crate::step::StepReport,
         reasoning_only: bool,
         consecutive_reasoning_only: &mut u32,
     ) -> Result<RunOutcome, CoordinatorError> {
@@ -279,6 +279,7 @@ impl<L: LocationRuntime> RuntimeDrain<L> {
             session: session.as_str().to_owned(),
             reason,
         };
+        let result = report.result;
         let reasoning_only_truncation = reasoning_only && is_truncated_step_result(&result);
         if !reasoning_only_truncation {
             // Any other outcome made progress or ended the chain; the
@@ -306,41 +307,7 @@ impl<L: LocationRuntime> RuntimeDrain<L> {
                 Ok(RunOutcome::Interrupted)
             }
             StepResult::Failed { failure: step } => {
-                let reason = format!(
-                    "step {index} failed: {:?}: {}",
-                    step.reason(),
-                    step.detail().as_str()
-                );
-                Err(match step.reason() {
-                    StepTerminalReason::ProviderFailure {
-                        class: grapt_types::ProviderFailureClass::Quota,
-                    } => CoordinatorError::ProviderLimit {
-                        session: session.clone(),
-                        reset: match step.diagnostic() {
-                            Some(grapt_types::failure_diagnostic::StepFailureDiagnostic::ProviderLimit { reset }) => reset,
-                            _ => None,
-                        },
-                    },
-                    // The detail names the status, the code and a redacted
-                    // excerpt, so it is quoted rather than flattened into an
-                    // opaque reason. Everything else keeps its existing path.
-                    StepTerminalReason::ProviderFailure { .. } => {
-                        CoordinatorError::ProviderFailed {
-                            session: session.clone(),
-                            summary: step.detail().as_str().to_owned(),
-                        }
-                    }
-                    StepTerminalReason::ContextFailure { failure: context } => {
-                        CoordinatorError::Context {
-                            session: session.clone(),
-                            failure: *context,
-                            continuity: None,
-                            trigger: step.compaction_trigger(),
-                            reason,
-                        }
-                    }
-                    _ => failure(reason),
-                })
+                Err(step_error(session, index, &step, &report.receipts))
             }
             // The store refused a fact. Nothing downstream may proceed on
             // unwritten state, and it must not be relabelled as a provider
@@ -461,6 +428,77 @@ impl<L: LocationRuntime> RuntimeDrain<L> {
 /// through. The third such Step ends the turn with a diagnostic instead of
 /// arming another zero-progress cue.
 pub(super) const MAX_CONSECUTIVE_REASONING_ONLY_TRUNCATIONS: u32 = 3;
+
+fn step_error(
+    session: &SessionId,
+    index: u32,
+    step: &crate::owner::StepFailure,
+    receipts: &[crate::step::AttemptReceipt],
+) -> CoordinatorError {
+    use grapt_types::ProviderFailureClass;
+
+    let reason = format!(
+        "step {index} failed: {:?}: {}",
+        step.reason(),
+        step.detail().as_str()
+    );
+    match step.reason() {
+        StepTerminalReason::ProviderFailure {
+            class: ProviderFailureClass::Quota,
+        } => CoordinatorError::ProviderLimit {
+            session: session.clone(),
+            reset: match step.diagnostic() {
+                Some(grapt_types::failure_diagnostic::StepFailureDiagnostic::ProviderLimit {
+                    reset,
+                }) => reset,
+                _ => None,
+            },
+        },
+        // Preserve the durable policy limit and the adapter's bounded
+        // diagnosis. A shorter HTTP deadline can expire before the watchdog.
+        StepTerminalReason::PolicyLimit { .. } => {
+            let summary = match receipts
+                .last()
+                .and_then(|r| r.outcome.provider_failure_class())
+            {
+                Some(ProviderFailureClass::NoProgressTimeout) => "The provider did not answer",
+                Some(ProviderFailureClass::Transport) => "The provider request failed",
+                _ => {
+                    return CoordinatorError::Run {
+                        session: session.as_str().to_owned(),
+                        reason,
+                    }
+                }
+            };
+            CoordinatorError::ProviderFailed {
+                session: session.clone(),
+                summary: format!(
+                    "{summary} on attempt {} ({}).",
+                    receipts.len(),
+                    step.detail().as_str()
+                ),
+            }
+        }
+        // The detail names the status, the code and a redacted
+        // excerpt, so it is quoted rather than flattened into an
+        // opaque reason. Everything else keeps its existing path.
+        StepTerminalReason::ProviderFailure { .. } => CoordinatorError::ProviderFailed {
+            session: session.clone(),
+            summary: step.detail().as_str().to_owned(),
+        },
+        StepTerminalReason::ContextFailure { failure: context } => CoordinatorError::Context {
+            session: session.clone(),
+            failure: *context,
+            continuity: None,
+            trigger: step.compaction_trigger(),
+            reason,
+        },
+        _ => CoordinatorError::Run {
+            session: session.as_str().to_owned(),
+            reason,
+        },
+    }
+}
 
 /// Whether a finished Step truncated with no visible text or tool calls.
 fn is_truncated_finish(finish: grapt_provider::FinishReason) -> bool {

@@ -28,6 +28,7 @@ type PromptHook = Box<dyn Fn(&mut MockState, usize) + Send>;
 struct MockState {
     active: bool,
     command_running: bool,
+    provider_waiting: bool,
     messages: String,
     permissions: String,
     sse_queue: VecDeque<(bool, String)>,
@@ -61,6 +62,7 @@ impl Default for MockState {
         Self {
             active: false,
             command_running: false,
+            provider_waiting: false,
             messages: r#"{"data":[],"cursor":{}}"#.to_owned(),
             permissions: r#"{"data":[],"hasMore":false}"#.to_owned(),
             sse_queue: VecDeque::new(),
@@ -274,8 +276,8 @@ async fn mock_api_reply(
                 guard.messages_503_hold = true;
             }
             let body = if guard.active {
-                let command = guard.command_running;
-                format!(r#"{{"data":{{"ses_1":{{"type":"running","commandRunning":{command}}}}}}}"#)
+                serde_json::json!({"data":{"ses_1":{"type":"running",
+                    "commandRunning":guard.command_running, "providerWaiting":guard.provider_waiting}}}).to_string()
             } else {
                 r#"{"data":{}}"#.to_owned()
             };
@@ -1247,45 +1249,144 @@ async fn slow_read_from_durable_event_does_not_trip_terminal_timeout() -> TestRe
     Ok(())
 }
 
-/// A command left running does not hide that the turn waits for a reply.
 #[tokio::test(start_paused = true)]
-async fn a_live_command_does_not_outlast_a_pending_permission() -> TestResult {
+async fn quiet_turns_require_a_live_wait_and_no_unanswered_permission() -> TestResult {
+    for (command_running, provider_waiting, asking, recovered) in [
+        (true, false, true, false),
+        (false, true, true, false),
+        (false, false, false, false),
+        (false, true, false, false),
+        (false, false, false, true),
+    ] {
+        let (events, live) = mpsc::unbounded_channel();
+        let completes = provider_waiting && !asking;
+        let state = Arc::new(Mutex::new(MockState {
+            command_running,
+            provider_waiting,
+            complete_after_active_polls: completes.then_some(1600),
+            sse_live: Some(live),
+            on_prompt: Some(Box::new(move |s, _| {
+                s.active = true;
+                if asking {
+                    s.permissions = pending_permission_page(true);
+                }
+                let retry = serde_json::json!({"type":"session.status","id":"evt_retry","created":1,
+                "data":{"sessionID":"ses_1","status":{"type":"retry","attempt":3,"message":"slow response","next":2}}});
+                let _ = events.send(format!("event: message\ndata: {retry}\n\n"));
+                if recovered {
+                    let delta = serde_json::json!({"type":"session.reasoning.delta","id":"evt_live","created":2,
+                        "data":{"sessionID":"ses_1","messageID":"msg_1","ordinal":0,"delta":"x"}});
+                    let _ = events.send(format!("event: message\ndata: {delta}\n\n"));
+                }
+            })),
+            ..MockState::default()
+        }));
+        let (endpoint, server) = spawn_mock(state).await?;
+        let (tx, rx) = mpsc::channel(8);
+        tx.send(StdinFrame::Line(
+            br#"{"type":"prompt","id":"p1","text":"ask"}"#.to_vec(),
+        ))
+        .await?;
+        let limits = CliLimits::production();
+        // One event stream lasts the whole wait, so only the quiet polls can end it.
+        let client = ApiClient::loopback_within(
+            ClientEndpoint::attributed_loopback(&endpoint)?,
+            None,
+            limits,
+            Duration::from_secs(30),
+            Duration::from_secs(600),
+        )?;
+        let runner = Runner::new(client).for_task();
+        let mut out = BoundedOutput::new(Vec::new(), Vec::new(), OutputMode::Jsonl, limits);
+        let run = run_with_frames(&runner, "ses_1".parse()?, rx, &mut out);
+        let close = async {
+            if completes {
+                tokio::time::sleep(Duration::from_secs(400)).await;
+                tx.send(StdinFrame::Line(br#"{"type":"close","id":"c1"}"#.to_vec()))
+                    .await?;
+            }
+            TestResult::Ok(())
+        };
+        let (ended, closed) =
+            tokio::join!(tokio::time::timeout(Duration::from_secs(900), run), close);
+        closed?;
+        let ended = ended?;
+        server.abort();
+        match ended {
+            Ok(()) if completes => assert_eq!(
+                turn_statuses(&parse_ndjson(&out.into_parts().0)?),
+                ["completed"]
+            ),
+            Err(RunError::TerminalTimeout { pending, .. }) if !completes => {
+                assert_eq!(
+                    pending.contains("per_1: fs.modify on a.txt"),
+                    asking,
+                    "{pending}"
+                );
+                for text in ["provider was not answering", "attempt 3 (slow response)"] {
+                    assert_eq!(pending.contains(text), !asking && !recovered, "{pending}");
+                }
+            }
+            other => return Err(format!("unexpected quiet turn result: {other:?}").into()),
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn rejected_reply_during_provider_poll_does_not_restart_the_watchdog() -> TestResult {
     let state = Arc::new(Mutex::new(MockState {
-        command_running: true,
+        provider_waiting: true,
+        permission_reply_status: 409,
         on_prompt: Some(Box::new(|s, _| {
             s.active = true;
-            s.permissions = pending_permission_page(true);
+            s.permissions = pending_permission_page(false);
         })),
         ..MockState::default()
     }));
-    let (endpoint, server) = spawn_mock(state).await?;
+    let (endpoint, server) = spawn_mock(Arc::clone(&state)).await?;
     let (tx, rx) = mpsc::channel(8);
     tx.send(StdinFrame::Line(
-        br#"{"type":"prompt","id":"p1","text":"ask"}"#.to_vec(),
+        br#"{"type":"prompt","text":"ask"}"#.to_vec(),
     ))
     .await?;
     let limits = CliLimits::production();
-    // One event stream lasts the whole wait, so only the quiet polls can end it.
-    let client = ApiClient::loopback_within(
+    let runner = Runner::new(ApiClient::loopback_within(
         ClientEndpoint::attributed_loopback(&endpoint)?,
         None,
         limits,
         Duration::from_secs(30),
         Duration::from_secs(600),
-    )?;
-    let runner = Runner::new(client).for_task();
+    )?)
+    .for_task();
     let mut out = BoundedOutput::new(Vec::new(), Vec::new(), OutputMode::Jsonl, limits);
+    let reject = async {
+        tokio::time::sleep(Duration::from_secs(150)).await;
+        let hold = Arc::new(tokio::sync::Notify::new());
+        state.lock().await.active_hold = Some(Arc::clone(&hold));
+        wait_mock(&state, |s| s.active_held_count > 0).await?;
+        tx.send(StdinFrame::Line(
+            br#"{"type":"permission","request_id":"per_1","decision":"once"}"#.to_vec(),
+        ))
+        .await?;
+        wait_mock(&state, |s| s.permission_reply_count > 0).await?;
+        state.lock().await.active_hold = None;
+        hold.notify_one();
+        TestResult::Ok(())
+    };
+    // Restarting the clock on that activity response would defer expiry to 450s.
     let run = run_with_frames(&runner, "ses_1".parse()?, rx, &mut out);
-    let ended = tokio::time::timeout(Duration::from_secs(900), run).await?;
+    let (ended, rejected) =
+        tokio::join!(tokio::time::timeout(Duration::from_secs(375), run), reject);
     server.abort();
-    drop(tx);
-    match ended {
-        Err(RunError::TerminalTimeout { pending, .. }) => {
-            assert!(pending.contains("per_1: fs.modify on a.txt"), "{pending}");
-            Ok(())
-        }
-        other => Err(format!("a waiting turn was not refused: {other:?}").into()),
-    }
+    rejected?;
+    assert!(
+        matches!(ended?, Err(RunError::TerminalTimeout { pending, .. }) if pending.contains("per_1"))
+    );
+    assert!(parse_ndjson(&out.into_parts().0)?
+        .iter()
+        .any(|f| f["code"] == "permission_rejected"));
+    Ok(())
 }
 
 async fn wait_mock(state: &Mutex<MockState>, ready: impl Fn(&MockState) -> bool) -> TestResult {

@@ -324,13 +324,13 @@ fn an_open_reply_that_only_pings_ends_at_the_no_output_bound() {
 }
 
 #[test]
-fn silence_and_other_comments_end_at_the_quiet_polls() {
-    let bounds = [(NO_OUTPUT, "60000"), (QUIET_POLLS, "6")];
+fn silence_and_other_comments_end_at_the_provider_bound() {
+    let bounds = [(NO_OUTPUT, "4000"), (QUIET_POLLS, "2")];
     for script in [
         Script::StreamWithMissingTerminal,
         Script::Forever("", ": still here\n\n"),
     ] {
-        never_answers(Route::Responses, script, bounds, "consecutive quiet polls");
+        never_answers(Route::Responses, script, bounds, "no model output");
     }
 }
 

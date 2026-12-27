@@ -1,5 +1,5 @@
 //! Bounded HTTP request/response helpers shared by the real-server journeys.
-use super::http_request::answer;
+use super::http_request::answer_with_headers;
 pub(super) use super::http_request::{
     json_with_read_timeout, percent_encode, request, request_with_read_timeout,
 };
@@ -53,13 +53,18 @@ pub(super) fn json(address: SocketAddr, method: &str, path: &str, body: &str) ->
     let body = fixture_body.as_deref().unwrap_or(body);
     let deadline = tokio::time::Instant::now() + TRANSIENT_READ_DEADLINE;
     loop {
-        let response = answer(
+        let response = answer_with_headers(
             address,
             method,
             path,
             body,
             Duration::from_secs(8),
             Some(AUTHORIZATION),
+            if path == "/api/session/active" {
+                "X-Grapt-Active-Capabilities: provider-waiting\r\n"
+            } else {
+                ""
+            },
         );
         let retryable = is_transient(response.status) && is_safe(method);
         if !retryable || tokio::time::Instant::now() >= deadline {

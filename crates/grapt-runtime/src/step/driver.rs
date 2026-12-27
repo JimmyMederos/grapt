@@ -422,10 +422,7 @@ impl<S: AttemptSource, H: HistorySource, T: ToolRunner> Driver<'_, S, H, T> {
             RetryNotice {
                 attempt: self.ordinal,
                 after,
-                class: report
-                    .provider_failure
-                    .as_ref()
-                    .map(|detail| detail.class.to_terminal()),
+                class: report.outcome.provider_failure_class(),
                 preparation_stage: None,
                 capacity_wait: None,
             },
@@ -442,7 +439,10 @@ impl<S: AttemptSource, H: HistorySource, T: ToolRunner> Driver<'_, S, H, T> {
         mut activity: watch::Receiver<Option<tokio::time::Instant>>,
     ) -> (O, AttemptReport, Option<AttemptCancelCause>) {
         let mut stalled = None;
-        let (opening, streaming) = (self.policy.no_progress_timeout, self.policy.stream_silence);
+        let (opening, streaming) = (
+            self.policy.opening_timeout_for_attempt(self.ordinal),
+            self.policy.stream_silence,
+        );
         let window = || {
             if content_started.load(Ordering::Relaxed) {
                 streaming

@@ -154,7 +154,7 @@ def prepare(root: Path, inputs: Path, binary: Path, window_ms: int) -> dict:
         f"serve_window_ms={window_ms}\n"
         "provider_mode=production\n"
         "provider_connect_ms=10000\n"
-        "provider_response_head_ms=60000\n"
+        "provider_response_head_ms=180000\n"
         "provider_active_attempts=4\n",
         encoding="utf-8",
     )

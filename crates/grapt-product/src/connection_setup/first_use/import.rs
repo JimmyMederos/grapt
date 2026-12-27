@@ -13,6 +13,10 @@ mod staging;
 
 use error::{ImportError, ProfileImportError};
 
+// Let the Step watchdog govern the opening schedule, including its
+// longest retry. Explicit limits in existing profiles remain authoritative.
+const SERVICE_CONFIG: &[u8] = b"slot=product\ninstance=terminal\nenvironment=local\nversion=0.1.0\nserve_window_ms=86400000\nprovider_mode=production\nprovider_connect_ms=10000\nprovider_response_head_ms=180000\nprovider_active_attempts=64\n";
+
 fn capture(path: &Path, maximum: usize) -> Result<Vec<u8>, ImportError> {
     grapt_connections::setup::first_use::capture_input(path, maximum).map_err(ImportError::from)
 }
@@ -35,7 +39,7 @@ pub(crate) fn initialize_empty(requested: &Path) -> Result<String, ProfileImport
             &root.join("grapt.jsonc"),
             &serde_json::to_vec_pretty(&config).map_err(ImportError::EncodeEmptyConfig)?,
         )?;
-        super::write_new(&root.join("service.conf"), b"slot=product\ninstance=terminal\nenvironment=local\nversion=0.1.0\nserve_window_ms=86400000\nprovider_mode=production\nprovider_connect_ms=10000\nprovider_response_head_ms=60000\nprovider_active_attempts=64\n")?;
+        super::write_new(&root.join("service.conf"), SERVICE_CONFIG)?;
         let ids = grapt_store::OsRandomIds::seed().map_err(ImportError::AuthenticationSeed)?;
         let authentication = format!("terminal:{}{}", ids.mint().as_str(), ids.mint().as_str());
         super::write_new(&root.join("basic.credential"), authentication.as_bytes())?;
@@ -95,7 +99,7 @@ pub(crate) fn initialize(requested: &Path, source: &Path) -> Result<String, Prof
         if let Some(tokens) = &sign_in {
             grapt_login::chatgpt::save(root, tokens).map_err(ImportError::SaveSignIn)?;
         }
-        super::write_new(&root.join("service.conf"), b"slot=product\ninstance=terminal\nenvironment=local\nversion=0.1.0\nserve_window_ms=86400000\nprovider_mode=production\nprovider_connect_ms=10000\nprovider_response_head_ms=60000\nprovider_active_attempts=64\n")?;
+        super::write_new(&root.join("service.conf"), SERVICE_CONFIG)?;
         let ids = grapt_store::OsRandomIds::seed().map_err(ImportError::AuthenticationSeed)?;
         let authentication = format!("terminal:{}{}", ids.mint().as_str(), ids.mint().as_str());
         super::write_new(&root.join("basic.credential"), authentication.as_bytes())?;
@@ -209,6 +213,14 @@ mod tests {
         let receipt: serde_json::Value = serde_json::from_str(&initialize(&target, &source)?)
             .map_err(|error| error.to_string())?;
         assert_eq!(receipt["provider_calls"], 0);
+        let config = crate::input::read_config(&target.join("service.conf"), "test")
+            .map_err(|error| error.to_string())?;
+        let policy =
+            grapt_runtime::StepPolicy::ruled_default().map_err(|error| error.to_string())?;
+        assert_eq!(
+            u128::from(config.provider_response_head_ms),
+            policy.stream_silence().as_millis()
+        );
         assert!(!source.join("database.sqlite3").exists());
         #[cfg(unix)]
         {

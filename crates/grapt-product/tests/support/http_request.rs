@@ -45,6 +45,18 @@ pub(super) fn answer(
     read_timeout: Duration,
     authorization: Option<&str>,
 ) -> Answer {
+    answer_with_headers(address, method, path, body, read_timeout, authorization, "")
+}
+
+pub(super) fn answer_with_headers(
+    address: SocketAddr,
+    method: &str,
+    path: &str,
+    body: &str,
+    read_timeout: Duration,
+    authorization: Option<&str>,
+    extra: &str,
+) -> Answer {
     let mut stream = TcpStream::connect(address)
         .unwrap_or_else(|error| panic!("connect {path} failed: {error}"));
     stream
@@ -54,7 +66,7 @@ pub(super) fn answer(
         .map(|token| format!("Authorization: {token}\r\nContent-Type: application/json\r\n"))
         .unwrap_or_default();
     let request = format!(
-        "{method} {path} HTTP/1.1\r\nHost: {address}\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        "{method} {path} HTTP/1.1\r\nHost: {address}\r\n{headers}{extra}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     );
     stream
