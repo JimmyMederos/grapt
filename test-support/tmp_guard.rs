@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// The number the next directory takes in its name.
-pub static NEXT: AtomicUsize = AtomicUsize::new(0);
+static NEXT: AtomicUsize = AtomicUsize::new(0);
 
 /// Owns the cleanup of the directory it names. `Dir(path)` takes over a path
 /// something else creates.
@@ -31,9 +31,14 @@ impl Dir {
     /// Creates `grapt-<label>-<pid>-<n>` under `base`, passing over names a
     /// recycled process id left behind.
     pub fn new_in(base: &Path, label: &str) -> io::Result<Dir> {
+        Self::new_from(base, label, &NEXT)
+    }
+
+    /// `new_in` numbered by the caller, so a test can stage a taken name.
+    pub fn new_from(base: &Path, label: &str, next: &AtomicUsize) -> io::Result<Dir> {
         let pid = std::process::id();
         loop {
-            let next = NEXT.fetch_add(1, Ordering::Relaxed);
+            let next = next.fetch_add(1, Ordering::Relaxed);
             let path = base.join(format!("grapt-{label}-{pid}-{next}"));
             match std::fs::create_dir(&path) {
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
@@ -47,6 +52,11 @@ impl Dir {
         self.0 = std::fs::canonicalize(&self.0)?;
         Ok(self)
     }
+}
+
+/// Whether dropped directories are kept for inspection.
+pub fn kept() -> bool {
+    std::env::var_os("GRAPT_KEEP_TMP").is_some()
 }
 
 impl std::ops::Deref for Dir {
@@ -69,7 +79,7 @@ where
 impl Drop for Dir {
     fn drop(&mut self) {
         let path = self.0.display();
-        if std::env::var_os("GRAPT_KEEP_TMP").is_some() {
+        if kept() {
             eprintln!("grapt test scratch kept for inspection: {path}");
         } else if let Err(error) = std::fs::remove_dir_all(&self.0) {
             if error.kind() != io::ErrorKind::NotFound {

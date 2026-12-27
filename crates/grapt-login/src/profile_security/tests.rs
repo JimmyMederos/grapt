@@ -114,21 +114,27 @@ fn a_sealed_credential_waits_for_its_keystore() -> io::Result<()> {
 
 #[test]
 fn scratch_dir_never_deletes_preexisting_directory() -> io::Result<()> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
     let parent = Dir::new("login-scratch-parent")?;
-    let next = crate::tmp_guard::NEXT.load(std::sync::atomic::Ordering::Relaxed);
+    let next = AtomicUsize::new(0);
     let preexisting = parent
         .0
-        .join(format!("grapt-sentinel-{}-{next}", std::process::id()));
+        .join(format!("grapt-sentinel-{}-0", std::process::id()));
     std::fs::create_dir(&preexisting)?;
     let sentinel = preexisting.join("keep.txt");
     std::fs::write(&sentinel, b"untouched")?;
 
-    let claimed = Dir::new_in(&parent.0, "sentinel")?;
+    let claimed = Dir::new_from(&parent.0, "sentinel", &next)?;
+    assert_eq!(
+        next.load(Ordering::Relaxed),
+        2,
+        "the taken name was tried first"
+    );
     assert_ne!(claimed.0, preexisting);
     assert_eq!(std::fs::read(&sentinel)?, b"untouched");
     let claimed_path = claimed.0.clone();
     drop(claimed);
-    assert!(!claimed_path.exists());
+    assert_eq!(claimed_path.exists(), crate::tmp_guard::kept());
     assert_eq!(std::fs::read(&sentinel)?, b"untouched");
     Ok(())
 }

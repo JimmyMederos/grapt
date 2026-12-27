@@ -41,24 +41,29 @@ pub(crate) fn write_executable(path: &Path, contents: &[u8]) -> std::io::Result<
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tmp_guard::NEXT;
-    use std::sync::atomic::Ordering;
+    use crate::tmp_guard::kept;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[test]
     fn scratch_dir_never_deletes_preexisting_directory() -> std::io::Result<()> {
         let parent = ScratchDir::new("scratch-parent")?;
-        let next = NEXT.load(Ordering::Relaxed);
-        let preexisting = parent.join(format!("grapt-sentinel-{}-{next}", std::process::id()));
+        let next = AtomicUsize::new(0);
+        let preexisting = parent.join(format!("grapt-sentinel-{}-0", std::process::id()));
         std::fs::create_dir(&preexisting)?;
         let sentinel = preexisting.join("keep.txt");
         std::fs::write(&sentinel, b"untouched")?;
 
-        let claimed = ScratchDir::new_in(&parent, "sentinel")?;
+        let claimed = ScratchDir::new_from(&parent, "sentinel", &next)?;
+        assert_eq!(
+            next.load(Ordering::Relaxed),
+            2,
+            "the taken name was tried first"
+        );
         assert_ne!(claimed.as_ref() as &Path, preexisting.as_path());
         assert_eq!(std::fs::read(&sentinel)?, b"untouched");
         let claimed_path = claimed.to_path_buf();
         drop(claimed);
-        assert!(!claimed_path.exists());
+        assert_eq!(claimed_path.exists(), kept());
         assert_eq!(std::fs::read(&sentinel)?, b"untouched");
         Ok(())
     }
