@@ -1,6 +1,6 @@
 //! MCP forms retain their location owner; no Session coordinate is invented.
 use super::*;
-use crate::wire::{FormLocation, FormOwner, FormRow, FormState, FormValue, FormWireId};
+use crate::wire::{FormLocation, FormOwner, FormRow, FormValue, FormWireId};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Default)]
@@ -129,44 +129,6 @@ impl<C: Connection> Client<C> {
         self.authority.settle_location_form(form);
     }
 
-    pub fn location_form(
-        &mut self,
-        location: &FormLocation,
-        form: &FormWireId,
-    ) -> Result<FormRow, ClientError> {
-        let bytes = self.ingest(
-            Operation::Form(FormOperation::GlobalGet),
-            None,
-            Some(form),
-            None,
-            Some(&location.directory),
-            None,
-        )?;
-        let row = crate::wire::decode_form(&bytes)?;
-        if row.id != *form || row.owner != FormOwner::Global {
-            return Err(crate::wire::WireError::Invalid {
-                what: "location form owner",
-                value: "response does not identify the requested global form".into(),
-            }
-            .into());
-        }
-        Ok(row)
-    }
-    pub fn location_form_state(
-        &mut self,
-        location: &FormLocation,
-        form: &FormWireId,
-    ) -> Result<FormState, ClientError> {
-        let bytes = self.ingest(
-            Operation::Form(FormOperation::GlobalState),
-            None,
-            Some(form),
-            None,
-            Some(&location.directory),
-            None,
-        )?;
-        Ok(crate::wire::decode_form_state(&bytes)?)
-    }
     pub fn answer_location_form(
         &mut self,
         location: &FormLocation,
@@ -179,22 +141,6 @@ impl<C: Connection> Client<C> {
             None,
             Some(form),
             Some(body),
-            Some(&location.directory),
-            None,
-        )?;
-        self.settled_location_form(form);
-        self.refresh_location_forms()
-    }
-    pub fn cancel_location_form(
-        &mut self,
-        location: &FormLocation,
-        form: &FormWireId,
-    ) -> Result<(), ClientError> {
-        self.ingest(
-            Operation::Form(FormOperation::GlobalCancel),
-            None,
-            Some(form),
-            None,
             Some(&location.directory),
             None,
         )?;

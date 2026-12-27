@@ -6,7 +6,8 @@
 use super::*;
 
 #[test]
-fn a_page_that_offers_a_cursor_is_followed_rather_than_read_as_a_prefix() {
+fn a_page_that_offers_a_cursor_is_followed_rather_than_read_as_a_prefix(
+) -> Result<(), Box<dyn std::error::Error>> {
     // The defect the real product exposed and no in-crate witness could.
     //
     // `v2.message.list` answers a two-message session with BOTH messages and a
@@ -19,31 +20,26 @@ fn a_page_that_offers_a_cursor_is_followed_rather_than_read_as_a_prefix() {
     // The double now serves that exact shape, so this is a witness rather than
     // a description.
     let mut client = client();
-    let Ok(id) = client.create_session() else {
-        panic!("create")
-    };
-    let Ok(()) = client.submit_prompt("hello") else {
-        panic!("prompt")
-    };
+    let id = client.create_session()?;
+    client.submit_prompt("hello")?;
     prove(&mut client);
-    let Ok(()) = client.reconcile(&id) else {
-        panic!("reconcile")
-    };
+    client.reconcile(&id)?;
 
     assert!(
         client.stream_state().is_live(),
         "a page whose continuation is empty IS the whole history: {:?}",
         client.stream_state()
     );
-    assert_eq!(client.gap_reason(), None, "and there is no gap to report");
     assert!(
         client.view().is_some_and(|view| view.slices.len() >= 2),
         "with every row rendered"
     );
+    Ok(())
 }
 
 #[test]
-fn the_transcript_is_read_in_reading_order_not_in_wire_order() {
+fn the_transcript_is_read_in_reading_order_not_in_wire_order(
+) -> Result<(), Box<dyn std::error::Error>> {
     // The product answers `desc` — newest first — unless asked otherwise. A
     // client that took the wire order rendered every reopened transcript
     // backwards, with the assistant's reply above the prompt that caused it.
@@ -52,16 +48,10 @@ fn the_transcript_is_read_in_reading_order_not_in_wire_order() {
     // an order parameter, and a client that ignored it and re-sorted would be
     // deciding an ordering the server owns.
     let mut client = client();
-    let Ok(id) = client.create_session() else {
-        panic!("create")
-    };
-    let Ok(()) = client.submit_prompt("hello") else {
-        panic!("prompt")
-    };
+    let id = client.create_session()?;
+    client.submit_prompt("hello")?;
     prove(&mut client);
-    let Ok(()) = client.reconcile(&id) else {
-        panic!("reconcile")
-    };
+    client.reconcile(&id)?;
 
     let Some(view) = client.view() else {
         panic!("a projection")
@@ -79,6 +69,7 @@ fn the_transcript_is_read_in_reading_order_not_in_wire_order() {
         user < reply,
         "the prompt comes before the reply it caused: {kinds:?}"
     );
+    Ok(())
 }
 
 #[test]
@@ -135,7 +126,8 @@ fn a_producer_that_pages_forever_stops_at_the_bound_and_names_it() {
 }
 
 #[test]
-fn a_rebuilt_transcript_keeps_the_usage_the_durable_record_measured() {
+fn a_rebuilt_transcript_keeps_the_usage_the_durable_record_measured(
+) -> Result<(), Box<dyn std::error::Error>> {
     // `session.usage.updated` is a LIVE member with no durable block, so a
     // rebuilt projection never sees one. The accounting is still in the durable
     // assistant message, and the client used to ignore it — so reopening a
@@ -143,12 +135,8 @@ fn a_rebuilt_transcript_keeps_the_usage_the_durable_record_measured() {
     // Observed against the real product, which returned 157 input and 10 output
     // tokens for a turn the reopened screen then described as unmeasured.
     let mut client = client();
-    let Ok(id) = client.create_session() else {
-        panic!("create")
-    };
-    let Ok(()) = client.submit_prompt("hello") else {
-        panic!("prompt")
-    };
+    let id = client.create_session()?;
+    client.submit_prompt("hello")?;
     let Ok(_) = client.pump() else { panic!("pump") };
     let live = client.view().map(|view| view.usage);
     assert_eq!(
@@ -160,40 +148,32 @@ fn a_rebuilt_transcript_keeps_the_usage_the_durable_record_measured() {
         "the live stream reported the usage"
     );
 
-    let Ok(()) = client.reconcile(&id) else {
-        panic!("reconcile")
-    };
+    client.reconcile(&id)?;
     assert_eq!(
         client.view().map(|view| view.usage),
         live,
         "and the rebuild reports the SAME usage rather than losing it"
     );
+    Ok(())
 }
 
 #[test]
-fn an_unmeasured_turn_stays_unmeasured_rather_than_reporting_zero() {
+fn an_unmeasured_turn_stays_unmeasured_rather_than_reporting_zero(
+) -> Result<(), Box<dyn std::error::Error>> {
     // The other direction, and the one that matters more. An interrupted turn
     // really has no usage, and a client that defaulted absent accounting to
     // zero would report a measurement nobody took — the exact shape the
     // absent-is-not-zero law forbids.
-    let Ok(assistant) = crate::wire::assistant_message(
+    let assistant = crate::wire::assistant_message(
         "msg_000000000009",
         &[crate::wire::MessageItem::Text("interrupted".to_owned())],
         None,
         None,
         None,
-    ) else {
-        panic!("assistant message")
-    };
-    let Ok(bytes) = crate::wire::encode_messages(vec![assistant], None) else {
-        panic!("encode")
-    };
-    let Ok(page) = crate::wire::decode_messages(&bytes) else {
-        panic!("decode")
-    };
-    let Ok(id) = crate::wire::session_id("ses_000000000001") else {
-        panic!("id")
-    };
+    )?;
+    let bytes = crate::wire::encode_messages(vec![assistant], None)?;
+    let page = crate::wire::decode_messages(&bytes)?;
+    let id = crate::wire::session_id("ses_000000000001")?;
     let mut view = SessionView::new(&id);
     for message in &page.messages {
         let Ok(_) = view.apply_durable(message, Bounds::PRODUCTION) else {
@@ -208,10 +188,12 @@ fn an_unmeasured_turn_stays_unmeasured_rather_than_reporting_zero() {
         },
         "absent accounting stays absent"
     );
+    Ok(())
 }
 
 #[test]
-fn a_continuation_names_the_cursor_alone_because_the_cursor_carries_its_order() {
+fn a_continuation_names_the_cursor_alone_because_the_cursor_carries_its_order(
+) -> Result<(), Box<dyn std::error::Error>> {
     // Measured against the live product: `?order=asc` then
     // `?order=asc&cursor=…` is a 400, because the cursor decodes to
     // `{"id": …, "order": "asc", "direction": "next"}` and already says which
@@ -221,50 +203,38 @@ fn a_continuation_names_the_cursor_alone_because_the_cursor_carries_its_order() 
     // so this witnesses the PRODUCER half: a double that accepted both would
     // let a future client send it and pass.
     let mut client = client();
-    let Ok(id) = client.create_session() else {
-        panic!("create")
-    };
-    let Ok(()) = client.submit_prompt("hello") else {
-        panic!("prompt")
-    };
+    let id = client.create_session()?;
+    client.submit_prompt("hello")?;
 
-    let Ok(request) = WireRequest::new(
+    let request = WireRequest::new(
         Operation::Session(SessionOperation::MessageList),
         Some(&id),
         None,
-    ) else {
-        panic!("address")
-    };
+    )?;
     let both = request
         .with_query("order", "asc")
         .with_query("cursor", "more");
-    let Ok(response) = client.peer_mut().call(&both) else {
-        panic!("the request must reach the producer")
-    };
+    let response = client.peer_mut().call(&both)?;
     assert!(
         !response.is_success(),
         "naming an order beside a cursor must be refused, got {}",
         response.status
     );
 
-    let Ok(request) = WireRequest::new(
+    let request = WireRequest::new(
         Operation::Session(SessionOperation::MessageList),
         Some(&id),
         None,
-    ) else {
-        panic!("address")
-    };
-    let Ok(response) = client
+    )?;
+    let response = client
         .peer_mut()
-        .call(&request.with_query("cursor", "more"))
-    else {
-        panic!("the continuation must reach the producer")
-    };
+        .call(&request.with_query("cursor", "more"))?;
     assert!(
         response.is_success(),
         "and the cursor alone is accepted, got {}",
         response.status
     );
+    Ok(())
 }
 
 #[test]

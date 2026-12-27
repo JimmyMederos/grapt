@@ -50,21 +50,15 @@ fn a_prompt_turn_renders_reasoning_text_usage_and_a_terminal() {
 }
 
 #[test]
-fn reconciling_converges_to_durable_truth() {
+fn reconciling_converges_to_durable_truth() -> Result<(), Box<dyn std::error::Error>> {
     // THE invariant. After a pump the client has reconciled from the real
     // re-list, so its view must equal the one built from durable truth alone.
     let mut client = client();
-    let Ok(id) = client.create_session() else {
-        panic!("create");
-    };
-    let Ok(()) = client.submit_prompt("hello") else {
-        panic!("prompt");
-    };
+    let id = client.create_session()?;
+    client.submit_prompt("hello")?;
     let Ok(_) = client.pump() else { panic!("pump") };
     // Reconcile explicitly so both sides are the durable projection.
-    let Ok(()) = client.reconcile(&id) else {
-        panic!("reconcile")
-    };
+    client.reconcile(&id)?;
 
     let lived = match client.view() {
         Some(view) => view.clone(),
@@ -75,39 +69,29 @@ fn reconciling_converges_to_durable_truth() {
         lived.slices, reference.slices,
         "the reconciled transcript equals durable truth exactly"
     );
+    Ok(())
 }
 
 #[test]
-fn a_closed_stream_reconciles_without_duplicating_the_transcript() {
+fn a_closed_stream_reconciles_without_duplicating_the_transcript(
+) -> Result<(), Box<dyn std::error::Error>> {
     // The reconnect law. The dangerous failure is not losing content — it is
     // re-rendering content the user already saw.
     let mut client = client();
-    let Ok(_) = client.create_session() else {
-        panic!("create");
-    };
-    let Ok(()) = client.submit_prompt("hello") else {
-        panic!("prompt");
-    };
+    client.create_session()?;
+    client.submit_prompt("hello")?;
     let Ok(_) = client.pump() else { panic!("pump") };
-    let Ok(id) = client.selected().cloned().ok_or(()) else {
-        panic!("a session is selected")
-    };
-    let Ok(()) = client.reconcile(&id) else {
-        panic!("baseline reconcile")
-    };
+    let id = client.selected().cloned().ok_or("a session is selected")?;
+    client.reconcile(&id)?;
     let before = match client.view() {
         Some(view) => view.clone(),
         None => panic!("a view exists"),
     };
 
     client.peer_mut().set_fault(Fault::CloseStream);
-    let Ok(_) = client.pump() else {
-        panic!("pump after close")
-    };
+    client.pump()?;
     // The new stream proves its mode before the snapshot is read again.
-    let Ok(_) = client.pump() else {
-        panic!("pump after reconnect")
-    };
+    client.pump()?;
 
     let after = match client.view() {
         Some(view) => view.clone(),
@@ -129,23 +113,19 @@ fn a_closed_stream_reconciles_without_duplicating_the_transcript() {
         client.stream_state().is_live(),
         "the client is live again after reconciling"
     );
+    Ok(())
 }
 
 #[test]
-fn a_stream_resync_rereads_the_session_without_duplicating_it() {
+fn a_stream_resync_rereads_the_session_without_duplicating_it(
+) -> Result<(), Box<dyn std::error::Error>> {
     // A reconcile boundary: the queued frames drain, the positions stream is
     // told to re-read, and it ends. The re-read must not repeat the turn.
     let mut client = client();
-    let Ok(id) = client.create_session() else {
-        panic!("create");
-    };
-    let Ok(()) = client.submit_prompt("hello") else {
-        panic!("prompt");
-    };
+    let id = client.create_session()?;
+    client.submit_prompt("hello")?;
     let Ok(_) = client.pump() else { panic!("pump") };
-    let Ok(()) = client.reconcile(&id) else {
-        panic!("baseline reconcile")
-    };
+    client.reconcile(&id)?;
     let before = client.view().map(|view| view.slices.clone());
     let reconciliations = client.diagnostics().reconciliations;
     let gaps = client.diagnostics().gaps_observed;
@@ -172,31 +152,24 @@ fn a_stream_resync_rereads_the_session_without_duplicating_it() {
         "{:?}",
         client.stream_state()
     );
+    Ok(())
 }
 
 #[test]
-fn a_restart_replays_the_same_session_truth() {
+fn a_restart_replays_the_same_session_truth() -> Result<(), Box<dyn std::error::Error>> {
     // The restart law. Live state is gone; durable truth is not.
     let mut client = client();
-    let Ok(id) = client.create_session() else {
-        panic!("create");
-    };
-    let Ok(()) = client.submit_prompt("hello") else {
-        panic!("prompt");
-    };
+    let id = client.create_session()?;
+    client.submit_prompt("hello")?;
     let Ok(_) = client.pump() else { panic!("pump") };
-    let Ok(()) = client.reconcile(&id) else {
-        panic!("baseline reconcile")
-    };
+    client.reconcile(&id)?;
     let before = match client.view() {
         Some(view) => view.clone(),
         None => panic!("a view exists"),
     };
 
     client.peer_mut().restart();
-    let Ok(_) = client.pump() else {
-        panic!("pump after restart")
-    };
+    client.pump()?;
 
     let after = match client.view_of(&id) {
         Some(view) => view.clone(),
@@ -213,24 +186,20 @@ fn a_restart_replays_the_same_session_truth() {
         shape(&before),
         "the same session truth after a restart"
     );
+    Ok(())
 }
 
 #[test]
-fn a_live_interrupt_is_kept_as_a_named_observation_not_as_the_outcome() {
+fn a_live_interrupt_is_kept_as_a_named_observation_not_as_the_outcome(
+) -> Result<(), Box<dyn std::error::Error>> {
     // The terminal refresh reads the committed aborted error. The named
     // live observation survives beside that durable outcome, rather than
     // overriding a newer execution's outcome on a later refresh.
     let mut client = client();
-    let Ok(id) = client.create_session() else {
-        panic!("create");
-    };
-    let Ok(()) = client.submit_prompt("hello") else {
-        panic!("prompt");
-    };
+    let id = client.create_session()?;
+    client.submit_prompt("hello")?;
     let Ok(_) = client.pump() else { panic!("pump") };
-    let Ok(()) = client.interrupt() else {
-        panic!("interrupt")
-    };
+    client.interrupt()?;
     let Ok(_) = client.pump() else { panic!("pump") };
 
     let Some(view) = client.view() else {
@@ -263,10 +232,12 @@ fn a_live_interrupt_is_kept_as_a_named_observation_not_as_the_outcome() {
         Some(&interrupted),
         "the client still knows what it saw"
     );
+    Ok(())
 }
 
 #[test]
-fn a_stale_interrupt_never_resurrects_over_a_later_terminal() {
+fn a_stale_interrupt_never_resurrects_over_a_later_terminal(
+) -> Result<(), Box<dyn std::error::Error>> {
     // THE MUTANT THIS EXISTS TO KILL.
     //
     // An earlier revision copied an observed interrupt into the rebuilt view
@@ -281,16 +252,10 @@ fn a_stale_interrupt_never_resurrects_over_a_later_terminal() {
     // establish sameness, and the protocol offers no way to correlate a live
     // execution with a rebuilt terminal.
     let mut client = client();
-    let Ok(id) = client.create_session() else {
-        panic!("create");
-    };
-    let Ok(()) = client.submit_prompt("hello") else {
-        panic!("prompt");
-    };
+    let id = client.create_session()?;
+    client.submit_prompt("hello")?;
     let Ok(_) = client.pump() else { panic!("pump") };
-    let Ok(()) = client.interrupt() else {
-        panic!("interrupt")
-    };
+    client.interrupt()?;
     let Ok(_) = client.pump() else { panic!("pump") };
     assert!(client
         .view()
@@ -299,9 +264,7 @@ fn a_stale_interrupt_never_resurrects_over_a_later_terminal() {
 
     // A later turn settles in durable truth, as one completed through another
     // client during a disconnect would.
-    let Ok(()) = client.submit_prompt("and again") else {
-        panic!("second prompt");
-    };
+    client.submit_prompt("and again")?;
     let Ok(_) = client.pump() else { panic!("pump") };
     if let Err(error) = client.reconcile(&id) {
         panic!("reconcile: {error}");
@@ -321,6 +284,7 @@ fn a_stale_interrupt_never_resurrects_over_a_later_terminal() {
         "a stale interrupt must not become the outcome of a later execution: {:?}",
         view.execution
     );
+    Ok(())
 }
 
 #[test]
@@ -362,27 +326,20 @@ fn a_skipped_durable_sequence_is_not_treated_as_loss() {
 }
 
 #[test]
-fn duplicate_durable_frames_are_ignored_rather_than_re_rendered() {
+fn duplicate_durable_frames_are_ignored_rather_than_re_rendered(
+) -> Result<(), Box<dyn std::error::Error>> {
     let mut client = client();
-    let Ok(id) = client.create_session() else {
-        panic!("create");
-    };
-    let Ok(()) = client.submit_prompt("hello") else {
-        panic!("prompt");
-    };
+    let id = client.create_session()?;
+    client.submit_prompt("hello")?;
     let Ok(_) = client.pump() else { panic!("pump") };
-    let Ok(()) = client.reconcile(&id) else {
-        panic!("baseline reconcile")
-    };
+    client.reconcile(&id)?;
     let before = match client.view() {
         Some(view) => view.clone(),
         None => panic!("a view exists"),
     };
 
     // Reconcile again by hand. Every durable row is one the client has seen.
-    let Ok(()) = client.reconcile(&id) else {
-        panic!("reconcile")
-    };
+    client.reconcile(&id)?;
     let after = match client.view() {
         Some(view) => view.clone(),
         None => panic!("a view exists"),
@@ -391,6 +348,7 @@ fn duplicate_durable_frames_are_ignored_rather_than_re_rendered() {
         after.slices, before.slices,
         "re-reading durable truth cannot grow or change the transcript"
     );
+    Ok(())
 }
 
 #[test]
@@ -421,7 +379,8 @@ fn interrupting_settles_the_execution_as_interrupted() {
 }
 
 #[test]
-fn an_interrupted_turn_then_a_successful_one_survives_a_restart_without_resurrecting_it() {
+fn an_interrupted_turn_then_a_successful_one_survives_a_restart_without_resurrecting_it(
+) -> Result<(), Box<dyn std::error::Error>> {
     // THE END-TO-END SHAPE, which the rebuild-level witnesses do not reach.
     //
     // `an_interrupted_turn_is_not_resurrected_over_a_later_successful_one`
@@ -437,23 +396,13 @@ fn an_interrupted_turn_then_a_successful_one_survives_a_restart_without_resurrec
     // observation that survived into that rebuild would repaint a finished
     // session as interrupted.
     let mut client = client();
-    let Ok(id) = client.create_session() else {
-        panic!("create")
-    };
+    let id = client.create_session()?;
 
     // A: interrupted.
-    let Ok(()) = client.submit_prompt("first") else {
-        panic!("prompt A")
-    };
-    let Ok(_) = client.pump() else {
-        panic!("pump A")
-    };
-    let Ok(()) = client.interrupt() else {
-        panic!("interrupt A")
-    };
-    let Ok(_) = client.pump() else {
-        panic!("pump after interrupt")
-    };
+    client.submit_prompt("first")?;
+    client.pump()?;
+    client.interrupt()?;
+    client.pump()?;
     assert!(
         matches!(
             client.view().map(|view| &view.execution),
@@ -467,26 +416,16 @@ fn an_interrupted_turn_then_a_successful_one_survives_a_restart_without_resurrec
     );
 
     // B: succeeds.
-    let Ok(()) = client.submit_prompt("second") else {
-        panic!("prompt B")
-    };
-    let Ok(_) = client.pump() else {
-        panic!("pump B")
-    };
-    let Ok(()) = client.reconcile(&id) else {
-        panic!("reconcile")
-    };
+    client.submit_prompt("second")?;
+    client.pump()?;
+    client.reconcile(&id)?;
     let before = client.view().cloned().unwrap_or_else(|| panic!("a view"));
 
     // The restart: live state dies, durable truth does not.
     client.peer_mut().restart();
-    let Ok(_) = client.pump() else {
-        panic!("pump after restart")
-    };
+    client.pump()?;
     client.peer_mut().resubscribe();
-    let Ok(()) = client.reconcile(&id) else {
-        panic!("reconcile after restart")
-    };
+    client.reconcile(&id)?;
 
     let after = client
         .view_of(&id)
@@ -522,6 +461,7 @@ fn an_interrupted_turn_then_a_successful_one_survives_a_restart_without_resurrec
         shape(&before),
         "the restart replayed the same transcript, not a doubled one"
     );
+    Ok(())
 }
 
 #[test]
@@ -639,7 +579,8 @@ impl Connection for StatusPeer {
 }
 
 #[test]
-fn a_stream_cut_returns_the_quiescence_fact_to_unreported() {
+fn a_stream_cut_returns_the_quiescence_fact_to_unreported() -> Result<(), Box<dyn std::error::Error>>
+{
     // the reviewer SQ-H3: the same client across
     // a server restart must not keep the idle it observed on the dead
     // connection: without a fresh status the footer returns to the honest
@@ -649,18 +590,14 @@ fn a_stream_cut_returns_the_quiescence_fact_to_unreported() {
     if let Err(error) = client.select_first_offer() {
         panic!("the double must offer a selection: {error}");
     }
-    let Ok(session) = client.create_session() else {
-        panic!("create")
-    };
+    let session = client.create_session()?;
     prove(&mut client);
 
     // The live idle edge the connection carried.
     client
         .connection
         .status(session.as_inner().as_str(), "idle", 1_000);
-    let Ok(_) = client.pump() else {
-        panic!("pump the idle edge")
-    };
+    client.pump()?;
     assert_eq!(
         client.view().map(|view| view.idle),
         Some(Some(true)),
@@ -669,9 +606,7 @@ fn a_stream_cut_returns_the_quiescence_fact_to_unreported() {
 
     // The server restarts: the subscription dies with it.
     client.connection.frames.push_back(FramePoll::Closed);
-    let Ok(_) = client.pump() else {
-        panic!("pump the cut")
-    };
+    client.pump()?;
     assert_eq!(
         client.view().and_then(|view| view.idle),
         None,
@@ -679,9 +614,7 @@ fn a_stream_cut_returns_the_quiescence_fact_to_unreported() {
     );
     // The reconnect's snapshot reports the state at its own position.
     prove(&mut client);
-    let Ok(_) = client.pump() else {
-        panic!("pump the snapshot")
-    };
+    client.pump()?;
     assert!(
         client.stream_state().is_live(),
         "the reconnect re-established the stream"
@@ -691,14 +624,13 @@ fn a_stream_cut_returns_the_quiescence_fact_to_unreported() {
     client
         .connection
         .status(session.as_inner().as_str(), "busy", 1_001);
-    let Ok(_) = client.pump() else {
-        panic!("pump the fresh edge")
-    };
+    client.pump()?;
     assert_eq!(
         client.view().map(|view| view.idle),
         Some(Some(false)),
         "a fresh edge after the reconnect must be reported"
     );
+    Ok(())
 }
 
 #[test]

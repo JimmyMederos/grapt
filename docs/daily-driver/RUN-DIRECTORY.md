@@ -11,7 +11,7 @@ The omitted location dates to Rust `bb23e526`. The frozen oracle selects local
 cwd in `packages/cli/src/run/run.ts:73-88`, resolves it with `localDirectory`,
 and passes it to `resolveSessionTarget`. Its run command has no `--dir` flag
 (`packages/cli/src/commands/commands.ts:189`). The native TUI already sends
-`location.directory` in `wire/sessions.rs::encode_session_create`.
+`location.directory` in `wire/sessions.rs::encode_session_create_choice`.
 
 The CLI sends that location through its existing `create_session_at` method.
 Unreadable, non-UTF-8 or oversized cwd is a refusal before session creation.

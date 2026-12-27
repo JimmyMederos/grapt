@@ -122,13 +122,6 @@ fn form_row(info: &grapt_api::wire::FormInfoDto) -> Result<FormRow, WireError> {
     })
 }
 
-/// Decode a real `FormListResponseDto` — pending forms across sessions.
-pub fn decode_form_requests(bytes: &[u8]) -> Result<Vec<FormRow>, WireError> {
-    use grapt_api::wire::FormListResponseDto;
-    let dto: FormListResponseDto = decode_page(bytes, limits()?)?;
-    dto.data().get().as_slice().iter().map(form_row).collect()
-}
-
 pub fn decode_location_forms(bytes: &[u8]) -> Result<(FormLocation, Vec<FormRow>), WireError> {
     use grapt_api::wire::FormListResponseDto;
     let dto: FormListResponseDto = decode_page(bytes, limits()?)?;

@@ -50,7 +50,7 @@ fn an_uncertain_queued_followup_retries_once_without_clearing_equal_human_text()
         .connection
         .set_fault(Fault::PromptReplyLostUnconfirmed);
     assert_eq!(
-        client.submit_queued_prompt("next task", &[]),
+        client.submit_with_origin("next task", &[], crate::wire::SubmissionOrigin::Followup),
         Err(ClientError::Unconfirmed)
     );
     assert_eq!(client.retry_prompt("next task"), Ok(false));

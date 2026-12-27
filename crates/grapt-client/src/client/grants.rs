@@ -7,19 +7,13 @@ use grapt_api::wire::{
 };
 use std::sync::Arc;
 
-/// Why the service's sandbox grants could not be read or revoked.
+/// Why the service's sandbox grants could not be read.
 #[derive(Debug, Error)]
 pub enum GrantError {
-    #[error("Choose a session before inspecting permissions")]
-    NoSessionToInspect,
-    #[error("Choose a session before revoking a grant")]
-    NoSessionToRevoke,
     #[error("{0}")]
     Client(#[from] ClientError),
     #[error("{0}")]
     ListBody(#[source] serde_json::Error),
-    #[error("{0}")]
-    EncodeRevocation(#[source] serde_json::Error),
 }
 
 /// The grant revocation route refused the request or response JSON.
@@ -81,22 +75,6 @@ impl<C: Connection> Client<C> {
         self.authority.grants_for(self.selected.as_ref())
     }
 
-    pub fn refresh_sandbox_grants(&mut self) -> Result<(), Arc<GrantError>> {
-        let session = self
-            .selected
-            .clone()
-            .ok_or(GrantError::NoSessionToInspect)?;
-        let result = self.ingest(
-            Operation::Permission(PermissionOperation::SandboxGrantList),
-            Some(&session),
-            None,
-            None,
-            None,
-            None,
-        );
-        self.install_grants(session, result)
-    }
-
     /// Re-read the selected Session's grants off the loop.
     pub fn prepare_grants_refresh(&mut self) -> Result<PreparedCall, ClientError> {
         let session = self.selected.clone().ok_or(ClientError::NoSelection)?;
@@ -137,33 +115,6 @@ impl<C: Connection> Client<C> {
             })
             .map(|response| response.data().get().as_slice().to_vec());
         self.authority.set_grants(session, result.map_err(Arc::new))
-    }
-
-    pub fn revoke_sandbox_grant(&mut self, grant: &SandboxGrantDto) -> Result<String, GrantError> {
-        let session = self.selected.clone().ok_or(GrantError::NoSessionToRevoke)?;
-        let body = serde_json::to_vec(grant).map_err(GrantError::EncodeRevocation)?;
-        let mut message = String::new();
-        // Each server request is bounded; large legacy rules may require more
-        // than one event. Never report completion from a pending response.
-        for _ in 0..REVOKE_ROUNDS {
-            let bytes = self.ingest(
-                Operation::Permission(PermissionOperation::SandboxGrantRevoke),
-                Some(&session),
-                None,
-                Some(body.clone()),
-                None,
-                None,
-            )?;
-            let complete;
-            (message, complete) = revoked(&bytes)?;
-            if complete {
-                break;
-            }
-        }
-        match self.refresh_sandbox_grants() {
-            Ok(()) => Ok(message),
-            Err(error) => Ok(format!("{message} Grant list refresh failed: {error}")),
-        }
     }
 
     /// Revoke off the loop: each round is one step, until the service says

@@ -166,7 +166,7 @@ fn with_tool(rows: &mut Vec<grapt_api::wire::SessionMessageInfoDto>) -> Result {
             "msg_boundary_tool",
             "shell",
             "call_boundary_tool",
-            grapt_client::wire::ToolStateDouble::Completed {
+            grapt_client::wire::DurableToolState::Completed {
                 input: "{}".into(),
                 output: "fixture tool result".into(),
             },

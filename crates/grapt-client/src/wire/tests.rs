@@ -19,7 +19,7 @@ fn mixed_files_keep_order_without_inlining_bytes_or_paths() -> Result<(), Box<dy
         "msg_000000000001",
         "execute",
         "call_000000000001",
-        ToolStateDouble::Completed {
+        DurableToolState::Completed {
             input: "{}".to_owned(),
             output: "BEFORE".to_owned(),
         },
@@ -49,7 +49,14 @@ fn mixed_files_keep_order_without_inlining_bytes_or_paths() -> Result<(), Box<dy
 #[test]
 fn codemode_progress_survives_history_and_refuses_malformed_rows(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let row = assistant_tool_message("msg_000000000001", "execute")?;
+    let row = assistant_tool_message_in(
+        "msg_000000000001",
+        "execute",
+        "call_000000000001",
+        DurableToolState::Running {
+            input: "{}".to_owned(),
+        },
+    )?;
     let page = String::from_utf8(encode_messages(vec![row], None)?)?;
     let target = "\"metadata\":{}";
     assert_eq!(page.matches(target).count(), 1);
@@ -206,22 +213,17 @@ fn mutant_a_prompt_using_the_wrong_key_is_refused_at_the_client() {
 }
 
 #[test]
-fn an_interrupt_and_a_session_create_validate_as_contract_objects() {
+fn an_interrupt_and_a_session_create_validate_as_contract_objects(
+) -> Result<(), Box<dyn std::error::Error>> {
     // The session-create half now carries the SELECTION, because a create
     // request without one is a session created against the server's defaults.
     // The all-absent shape it used to assert is exactly what this client must
     // no longer send, so the witness follows the contract rather than being
     // kept alive against it.
-    let Ok(agent) = agent_id("agent-build") else {
-        panic!("agent id")
-    };
-    let Ok(model) = model_id("model-fast") else {
-        panic!("model id")
-    };
-    let Ok(provider) = provider_id("double") else {
-        panic!("provider id")
-    };
-    let create = encode_session_create(&agent, &model, &provider, "/work/project-a");
+    let agent = agent_id("agent-build")?;
+    let model = model_id("model-fast")?;
+    let provider = provider_id("double")?;
+    let create = encode_session_create_choice(&agent, &model, &provider, "/work/project-a", None);
     for encoded in [
         encode_interrupt(),
         encode_interrupt_and_resume(None),
@@ -236,6 +238,7 @@ fn an_interrupt_and_a_session_create_validate_as_contract_objects() {
             "a contract request encodes as an object: {text}"
         );
     }
+    Ok(())
 }
 
 #[test]
@@ -676,7 +679,8 @@ fn a_tool_permission_names_the_call_it_holds() {
 }
 
 #[test]
-fn a_permission_subtitle_names_the_tool_and_what_will_happen() {
+fn a_permission_subtitle_names_the_tool_and_what_will_happen(
+) -> Result<(), Box<dyn std::error::Error>> {
     let page = |metadata: serde_json::Value| {
         let mut row = serde_json::json!({
             "id": "per_sub",
@@ -735,14 +739,10 @@ fn a_permission_subtitle_names_the_tool_and_what_will_happen() {
         {"action": "sandbox.msys_unconfined", "resource": executable},
         {"action": "shell", "resource": command}
     ]});
-    let Ok(mut request) = serde_json::from_str::<serde_json::Value>(&page(msys)) else {
-        panic!("MSYS permission fixture was not JSON");
-    };
+    let mut request = serde_json::from_str::<serde_json::Value>(&page(msys))?;
     request["data"][0]["action"] = serde_json::json!("sandbox.msys_unconfined");
     request["data"][0]["resources"] = serde_json::json!([executable, command]);
-    let Ok(warning) = decode_permissions(request.to_string().as_bytes()) else {
-        panic!("MSYS permission was not decoded");
-    };
+    let warning = decode_permissions(request.to_string().as_bytes())?;
     assert!(warning[0]
         .subtitle
         .contains("without OS containment (including all children)"));
@@ -756,9 +756,7 @@ fn a_permission_subtitle_names_the_tool_and_what_will_happen() {
     request["data"][0]["resources"] = serde_json::json!([command, "windows-session-command-trees"]);
     request["data"][0]["metadata"]["request"] =
         serde_json::json!({"sandboxDegradation":{"advice":"Update Git."}});
-    let Ok(scoped) = decode_permissions(request.to_string().as_bytes()) else {
-        panic!("Session command-tree permission was not decoded");
-    };
+    let scoped = decode_permissions(request.to_string().as_bytes())?;
     assert!(scoped[0]
         .subtitle
         .contains("all Windows shell commands and their children"));
@@ -769,6 +767,7 @@ fn a_permission_subtitle_names_the_tool_and_what_will_happen() {
         panic!("unclassified ask refused: {plain:?}");
     };
     assert_eq!(plain[0].subtitle, "tool patch");
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -909,7 +908,7 @@ fn startup_origin_survives_the_wire_and_reconciliation_never_changes_it(
     let id =
         grapt_api::wire::WireId::<grapt_types::MessageId>::parse("msg_startup_origin".to_owned())
             .ok_or("message id")?;
-    let encoded = encode_seat_startup("packet", &id)?;
+    let encoded = encode_submission("packet", &id, &[], SubmissionOrigin::SeatStartup)?;
     let value: serde_json::Value = serde_json::from_slice(&encoded)?;
     assert_eq!(
         value["metadata"],

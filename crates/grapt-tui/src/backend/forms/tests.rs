@@ -533,8 +533,10 @@ fn global_reads_refuse_scope_and_owner_changes_and_fresh_schema_changes_block_wr
         actual.owner = grapt_client::wire::FormOwner::Unattributed("unknown".into());
     }
     assert!(client.refresh_location_forms().is_err());
-    assert!(client.location_form(&location, &row.id).is_err());
-    assert!(execute(&mut client, request.clone()).state.is_none());
+    let refused = execute(&mut client, request.clone());
+    assert!(refused.state.is_none());
+    assert!(refused.note.starts_with("Question unreadable"));
+    assert!(refused.note.contains("location form owner"));
     if let Some((_, actual, _)) = client.peer_mut().global.as_mut() {
         actual.owner = grapt_client::wire::FormOwner::Global;
         actual.fields[0].title = Some("Changed meaning".into());

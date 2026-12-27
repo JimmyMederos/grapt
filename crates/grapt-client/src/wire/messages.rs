@@ -14,9 +14,7 @@ pub use switched::model_switched_message;
 mod footer;
 pub use footer::AssistantFooter;
 mod assistant_build;
-pub use assistant_build::{
-    assistant_message, assistant_tool_message, assistant_tool_message_in, ToolStateDouble,
-};
+pub use assistant_build::{assistant_message, assistant_tool_message_in};
 mod page;
 pub use page::{decode_messages, MessagePage};
 

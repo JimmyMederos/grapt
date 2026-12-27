@@ -118,12 +118,6 @@ impl Connection {
     pub fn streaming(&self) -> bool {
         matches!(self, Self::Live)
     }
-
-    /// Whether recovery has work to do.
-    #[must_use]
-    pub fn recovering(&self) -> bool {
-        !matches!(self, Self::Live)
-    }
 }
 
 #[cfg(test)]

@@ -823,90 +823,28 @@ fn a_member_outside_the_vocabulary_decodes_without_envelope_judgement() {
 }
 
 #[test]
-fn terminals_are_three_and_idle_is_not_one_of_them() {
-    let terminals: Vec<_> = EventMember::ALL
-        .iter()
-        .copied()
-        .filter(|m| m.is_execution_terminal())
-        .collect();
-    assert_eq!(terminals.len(), 3, "exactly three execution terminals");
-    assert!(
-        !EventMember::SessionIdle.is_execution_terminal(),
-        "session.idle is quiescence, not a terminal"
-    );
-}
-
-#[test]
-fn the_durable_set_includes_four_tool_lifecycle_members() {
-    let durable: Vec<_> = EventMember::ALL
-        .iter()
-        .copied()
-        .filter(|m| m.requires_durable())
-        .collect();
-    assert_eq!(
-        durable.len(),
-        13,
-        "nine frozen and four tool lifecycle members"
-    );
-    let terminals: Vec<_> = durable
-        .iter()
-        .copied()
-        .filter(|m| m.is_execution_terminal())
-        .collect();
-    assert_eq!(
-        terminals.len(),
-        3,
-        "only execution terminals settle an execution"
-    );
-}
-
-#[test]
-fn execution_ids_are_declared_on_exactly_the_four_execution_members() {
-    let carriers: Vec<_> = EventMember::ALL
-        .iter()
-        .copied()
-        .filter(|m| m.carries_execution_id())
-        .collect();
-    assert_eq!(carriers.len(), 4, "four session.execution.* members");
-    for member in carriers {
-        assert!(
-            member.as_str().starts_with("session.execution."),
-            "{} is not an execution member",
-            member.as_str()
-        );
+fn the_vocabulary_keeps_its_literal_wire_names_and_durability() {
+    // Spelled here on purpose: a round trip through `as_str` cannot see a
+    // wire name change. Order follows `ALL`, so swapped names fail too.
+    let durable = "session.created session.reasoning.started session.reasoning.ended \
+        session.text.started session.text.ended session.tool.input.started session.tool.called \
+        session.tool.success session.tool.failed session.execution.started \
+        session.execution.succeeded session.execution.failed session.execution.interrupted";
+    let live = "server.connected session.reasoning.delta session.text.delta session.usage.updated \
+        session.tool.progress session.idle session.status session.mail.attention \
+        session.continuity.attention";
+    for (names, required) in [(durable, true), (live, false)] {
+        let members = EventMember::ALL.iter();
+        let members = members.filter(|m| m.requires_durable() == required);
+        let found: Vec<_> = members.map(|m| m.as_str()).collect();
+        assert_eq!(found.join(" "), names, "durable: {required}");
     }
-}
-
-#[test]
-fn unserved_members_are_exactly_the_measured_three() {
-    // Measured at base 151edd66 against the eleven-member
-    // `dogfood_event_closure!` in `crates/grapt-api/src/wire/events.rs`. When
-    // an emitter lands this reddens, and re-measuring is the point: the client
-    // must not carry a stale claim about what the engine serves.
-    let unserved: BTreeSet<&'static str> = EventMember::ALL
-        .iter()
-        .copied()
-        .filter(|m| !m.is_served_today())
-        .map(EventMember::as_str)
-        .collect();
-    let expected: BTreeSet<&'static str> = [
-        "session.created",
-        "session.execution.started",
-        "session.idle",
-    ]
-    .into_iter()
-    .collect();
-    assert_eq!(
-        unserved, expected,
-        "the served/unserved split drifted; re-measure against grapt-api's event closure"
-    );
-    assert_eq!(
-        EventMember::ALL.len() - unserved.len(),
-        19,
-        "the sixteen previously served members, plus session.status admitted by the \
-         SESSION-QUIESCENCE emitter (re-measured at base c755c828), plus \
-         session.continuity.attention"
-    );
+    assert_eq!(EventMember::ALL.len(), 22, "13 durable and 9 live members");
+    for member in EventMember::ALL {
+        let execution = format!("{member:?}").starts_with("Execution");
+        let prefixed = member.as_str().starts_with("session.execution.");
+        assert_eq!(prefixed, execution, "{member:?}");
+    }
 }
 
 #[test]

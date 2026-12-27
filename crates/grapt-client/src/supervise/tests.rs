@@ -152,7 +152,6 @@ fn a_closed_or_unverified_service_refuses_commands() {
                 !next.accepts_commands(),
                 "{state:?} on {event:?} -> {next:?}"
             );
-            assert!(next.recovering(), "{state:?} on {event:?} -> {next:?}");
         }
     }
 }
@@ -164,7 +163,6 @@ fn only_a_verified_replacement_restores_everything() {
         let next = state.next(Event::Attached, at);
         assert_eq!(next, Connection::Live, "{state:?}");
         assert!(next.accepts_commands() && next.accepts_incremental() && next.streaming());
-        assert!(!next.recovering());
     }
 }
 

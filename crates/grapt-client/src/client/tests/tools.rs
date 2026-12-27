@@ -280,9 +280,7 @@ fn codemode_settled_tool_cannot_be_reopened_by_stale_progress(
         duration_ms: None,
         id: crate::wire::tool_call_id("call_000000000001")?,
         name: "execute".to_owned(),
-        state: crate::wire::DurableToolState::Running {
-            input: "{}".to_owned(),
-        },
+        state: running(),
         progress: vec![ToolProgressEntry::new(
             "fixture.add",
             ToolProgressStatus::Running,
@@ -317,7 +315,7 @@ fn a_completed_tool_shows_what_ran_and_what_it_produced() {
         "msg_000000000001",
         "read",
         "call_000000000001",
-        crate::wire::ToolStateDouble::Completed {
+        crate::wire::DurableToolState::Completed {
             input: "{\"path\":\"j03.txt\"}".to_owned(),
             output: "ALPHAMARKER".to_owned(),
         },
@@ -351,10 +349,13 @@ fn a_failed_tool_keeps_the_products_own_account_of_the_failure() {
         "msg_000000000001",
         "shell",
         "call_000000000002",
-        crate::wire::ToolStateDouble::Error {
+        crate::wire::DurableToolState::Error {
             input: "{\"command\":\"false\"}".to_owned(),
-            kind: "tool.failed".to_owned(),
-            message: "the command exited non-zero".to_owned(),
+            error: crate::wire::DurableError {
+                kind: "tool.failed".to_owned(),
+                message: "the command exited non-zero".to_owned(),
+            },
+            output: None,
         },
     )]);
     let slices = tool_slices(&view);
@@ -374,7 +375,7 @@ fn a_running_tool_is_not_dressed_as_a_finished_one() {
         "msg_000000000001",
         "shell",
         "call_000000000003",
-        crate::wire::ToolStateDouble::Running,
+        running(),
     )]);
     let slices = tool_slices(&view);
     assert_eq!(slices.len(), 1);
@@ -400,17 +401,12 @@ fn re_listing_the_same_call_updates_one_row_rather_than_appending_a_second() {
     // The two rows here are the SAME call seen at two stages, which is exactly
     // what a reconnect mid-call produces.
     let view = rebuilt_tools(vec![
-        (
-            "msg_000000000001",
-            "read",
-            "call_000000000001",
-            crate::wire::ToolStateDouble::Running,
-        ),
+        ("msg_000000000001", "read", "call_000000000001", running()),
         (
             "msg_000000000002",
             "read",
             "call_000000000001",
-            crate::wire::ToolStateDouble::Completed {
+            crate::wire::DurableToolState::Completed {
                 input: "{\"path\":\"j03.txt\"}".to_owned(),
                 output: "ALPHAMARKER".to_owned(),
             },
@@ -438,18 +434,8 @@ fn two_different_calls_are_two_rows() {
     // The other side of deduplication: identity distinguishes, so distinct
     // invocations must not collapse into one.
     let view = rebuilt_tools(vec![
-        (
-            "msg_000000000001",
-            "read",
-            "call_000000000001",
-            crate::wire::ToolStateDouble::Running,
-        ),
-        (
-            "msg_000000000002",
-            "shell",
-            "call_000000000002",
-            crate::wire::ToolStateDouble::Running,
-        ),
+        ("msg_000000000001", "read", "call_000000000001", running()),
+        ("msg_000000000002", "shell", "call_000000000002", running()),
     ]);
     assert_eq!(tool_slices(&view).len(), 2, "two calls, two rows");
 }
@@ -601,7 +587,7 @@ fn an_edit_shows_what_changed_rather_than_its_serialisation() {
         "msg_000000000001",
         "edit",
         "call_000000000003",
-        crate::wire::ToolStateDouble::Completed {
+        crate::wire::DurableToolState::Completed {
             input: "{\"filePath\":\"j03.txt\",\"oldString\":\"ALPHAMARKER\",\"newString\":\"BETAMARKER\"}"
                 .to_owned(),
             output: "1 replacement".to_owned(),
@@ -655,7 +641,7 @@ fn a_tool_with_no_arguments_still_says_so() {
         "msg_000000000001",
         "shell",
         "call_000000000004",
-        crate::wire::ToolStateDouble::Completed {
+        crate::wire::DurableToolState::Completed {
             input: "{}".to_owned(),
             output: "done".to_owned(),
         },

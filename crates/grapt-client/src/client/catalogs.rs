@@ -310,24 +310,8 @@ impl<C: Connection> Client<C> {
         self.accept_directory(&bytes, directory)
     }
 
-    /// Validate an explicit directory against the canonical saved Session.
-    pub fn offer_saved_directory(
-        &mut self,
-        session: &SessionWireId,
-        directory: &str,
-    ) -> Result<(), ClientError> {
-        let bytes = self.ingest(
-            Operation::Catalog(CatalogOperation::ProjectCurrent),
-            Some(session),
-            None,
-            None,
-            Some(directory),
-            None,
-        )?;
-        self.accept_directory(&bytes, directory)
-    }
-
-    /// Build `offer_saved_directory` as a prepared step.
+    /// Build the check of an explicit directory against the canonical saved
+    /// Session as a prepared step.
     pub fn prepare_saved_directory(
         &mut self,
         session: &SessionWireId,
