@@ -73,6 +73,42 @@ pub(super) struct CommittedCompaction {
     data: Option<String>,
 }
 
+impl CommittedCompaction {
+    fn descriptor(
+        &self,
+        session: &SessionId,
+    ) -> Result<grapt_types::CompactionDescriptor, CompactionHistoryError> {
+        let data = self
+            .data
+            .as_deref()
+            .ok_or(CompactionHistoryError::DescriptorTooLarge)?;
+        let value: serde_json::Value = serde_json::from_str(data)?;
+        let descriptor = grapt_store::event::session_compaction::decode(&value)
+            .map_err(CompactionHistoryError::DescriptorUnreadable)?;
+        if descriptor.source_session() != session {
+            return Err(CompactionHistoryError::WrongSession);
+        }
+        Ok(descriptor)
+    }
+
+    // Inspect the descriptor only. Actual artifact and descriptor errors
+    // still belong to the renderer when its row is reached.
+    pub(super) fn summary_exceeds_wire_limit(&self, session: &SessionId) -> bool {
+        self.descriptor(session)
+            .is_ok_and(|descriptor| match descriptor.summary() {
+                CompactionSummary::ClientReadable { artifact } => {
+                    summary_too_long(artifact.length())
+                }
+                CompactionSummary::ProviderBound { .. } => false,
+            })
+    }
+}
+
+fn summary_too_long(bytes: u64) -> bool {
+    let prefix = crate::continuation::se_summary_notice("").len();
+    bytes > grapt_types::protocol::MAX_DTO_STRING_BYTES.saturating_sub(prefix) as u64
+}
+
 /// One selected descriptor, independent of the number of prior compactions.
 pub(super) fn compaction_at(
     application: &crate::application::application_read::ApplicationRead<'_, '_>,
@@ -139,16 +175,7 @@ pub(super) fn compaction_json(
 ) -> Result<String, CompactionHistoryError> {
     crate::history_json::rendered_row();
     let created = committed.created;
-    let data = committed
-        .data
-        .as_deref()
-        .ok_or(CompactionHistoryError::DescriptorTooLarge)?;
-    let value: serde_json::Value = serde_json::from_str(data)?;
-    let descriptor = grapt_store::event::session_compaction::decode(&value)
-        .map_err(CompactionHistoryError::DescriptorUnreadable)?;
-    if descriptor.source_session() != session {
-        return Err(CompactionHistoryError::WrongSession);
-    }
+    let descriptor = committed.descriptor(session)?;
     // A provider compaction has no readable text: its row states the
     // fact and its counts, never a silent gap.
     let summary = match descriptor.summary() {
@@ -454,4 +481,14 @@ fn record_lineage_step(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod summary_bounds {
+    #[test]
+    fn history_summary_includes_the_public_notice_in_the_string_limit() {
+        assert!(!super::summary_too_long(262_112));
+        assert!(super::summary_too_long(262_113));
+        assert!(super::summary_too_long(262_144));
+    }
 }

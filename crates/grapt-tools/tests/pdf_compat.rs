@@ -3,6 +3,9 @@ use flate2::{write::ZlibEncoder, Compression};
 use grapt_tools::pdf::{read_page_report, read_pages, PageRange, PdfError};
 use std::io::Write;
 
+#[path = "pdf_compat/metrics.rs"]
+mod metrics;
+
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 const CATALOG: &[u8] = b"<< /Type /Catalog /Pages 2 0 R >>";
 const PAGES: &[u8] = b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 100 100] >>";
@@ -468,9 +471,10 @@ fn encrypted_form_reuses_object_keys_and_bounds_string_work() -> TestResult {
     );
     let form =
         b"\x85\x11\x23\xa8\x18\xca\xcf\x53\x47\xdf\xb7\x84\x36\x91\x18\xb4\x36\xb3\x89\xca\x76";
+    let catalog = b"<< /Type /Catalog /Pages 2 0 R /Extra [(a)] >>";
     let build = |strings: &str| {
         classic(&[
-        CATALOG, PAGES, PAGE, &draws, FONT,
+        catalog, PAGES, PAGE, &draws, FONT,
         &stream(&format!("/Subtype /Form /Strings [{strings}]"), form),
         b"<< /Filter /Standard /V 1 /R 3 /P -4
             /O <000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f>
@@ -480,6 +484,10 @@ fn encrypted_form_reuses_object_keys_and_bounds_string_work() -> TestResult {
     let range = PageRange::parse("1")?;
     let open = build(&"()".repeat(10000))?;
     assert_eq!(read_pages(&open, &range)?[0].text, ["Z"; 64].join("\n"));
+    // 64 calls spend exactly the render allowance. The string in the
+    // catalog belongs to the independent structure allowance.
+    let full = build(&"(a)".repeat(4096))?;
+    assert_eq!(read_pages(&full, &range)?[0].text, ["Z"; 64].join("\n"));
     let costly = build(&"(a)".repeat(5000))?;
     assert!(matches!(
         read_pages(&costly, &range),
@@ -503,6 +511,13 @@ fn only_range_ends_are_clamped() -> TestResult {
     )?;
     let report = read_page_report(&pdf, &PageRange::parse("1-3")?)?;
     assert_eq!(report.clamped_to, Some(2));
+    assert!(matches!(
+        read_pages(&pdf, &PageRange::parse("1-3")?),
+        Err(PdfError::PageOutOfBounds {
+            requested: 3,
+            available: 2
+        })
+    ));
     assert_eq!(report.pages.len(), 2);
     for invalid in ["3-4", "1,3", "1-3,3"] {
         assert!(matches!(
@@ -580,5 +595,106 @@ fn descendant_default_array_and_range_widths_measure_cids() -> TestResult {
         b"<< /Subtype /CIDFontType2 /DW 500 /W [1 [300] 2 2 400] >>",
     ],"")?;
     assert_eq!(read_pages(&pdf, &PageRange::parse("1")?)?[0].text, "ABCA B");
+    Ok(())
+}
+
+#[test]
+fn stale_count_does_not_erase_a_completed_selection() -> TestResult {
+    let content = stream("", b"BT /F 10 Tf (found) Tj ET");
+    let pdf = classic(
+        &[
+            CATALOG,
+            b"<< /Type /Pages /Kids [3 0 R] /Count 2 >>",
+            PAGE,
+            &content,
+            FONT,
+        ],
+        "",
+    )?;
+    assert_eq!(read_pages(&pdf, &PageRange::parse("1")?)?[0].text, "found");
+    // The indirect count on the first subtree is needed to continue the walk.
+    let pdf = classic(
+        &[
+            CATALOG,
+            b"<< /Type /Pages /Kids [6 0 R 3 0 R] /Count 2 >>",
+            PAGE,
+            &content,
+            FONT,
+            b"<< /Type /Pages /Kids [7 0 R] /Count 8 0 R >>",
+            b"<< /Type /Page /Parent 6 0 R >>",
+            b"1",
+        ],
+        "",
+    )?;
+    assert_eq!(read_pages(&pdf, &PageRange::parse("2")?)?[0].text, "found");
+    Ok(())
+}
+
+#[test]
+fn spacing_operators_require_one_number() -> TestResult {
+    for op in ["Tc", "Tw", "Tz", "TL"] {
+        let content = stream("", format!("BT 1 2 {op} ET").as_bytes());
+        let pdf = classic(&[CATALOG, PAGES, PAGE, &content], "")?;
+        assert!(matches!(
+            read_pages(&pdf, &PageRange::parse("1")?),
+            Err(PdfError::Malformed(_))
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn page_tree_and_font_use_separate_compressed_member_allowances() -> TestResult {
+    // Fill the structure pass's object stream with a catalog and unreferenced
+    // members. The font needed by the render pass lives in a different stream.
+    let mut header = b"1 0 ".to_vec();
+    let mut members = CATALOG.to_vec();
+    members.push(b' ');
+    for id in 9..(9 + 65535) {
+        write!(header, "{id} {} ", members.len())?;
+        members.extend_from_slice(b"0 ");
+    }
+    let params = format!("/Type /ObjStm /N 65536 /First {}", header.len());
+    header.extend_from_slice(&members);
+    let mut pdf = b"%PDF-1.7\n".to_vec();
+    let pages = append(&mut pdf, 2, PAGES)?;
+    let page = append(&mut pdf, 3, PAGE)?;
+    let content = append(&mut pdf, 4, &stream("", b"BT /F 10 Tf (ok) Tj ET"))?;
+    let catalog = append(&mut pdf, 6, &stream(&params, &header))?;
+    let font = append(
+        &mut pdf,
+        7,
+        &stream(
+            "/Type /ObjStm /N 1 /First 4",
+            &[b"5 0 ".as_slice(), FONT].concat(),
+        ),
+    )?;
+    let xref = pdf.len();
+    let mut data = Vec::new();
+    for (kind, offset) in [
+        (0, 0),
+        (2, 6),
+        (1, pages),
+        (1, page),
+        (1, content),
+        (2, 7),
+        (1, catalog),
+        (1, font),
+        (1, xref),
+    ] {
+        data.push(kind);
+        data.extend_from_slice(&u32::try_from(offset)?.to_be_bytes());
+        data.push(0);
+    }
+    append(
+        &mut pdf,
+        8,
+        &stream(
+            "/Type /XRef /Root 1 0 R /Size 65544 /Index [0 9] /W [1 4 1]",
+            &data,
+        ),
+    )?;
+    writeln!(pdf, "startxref\n{xref}\n%%EOF")?;
+    assert_eq!(read_pages(&pdf, &PageRange::parse("1")?)?[0].text, "ok");
     Ok(())
 }

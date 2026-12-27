@@ -1,5 +1,5 @@
 use std::cell::Cell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use super::font::Encoding;
@@ -11,10 +11,17 @@ const MAX_OPERANDS: usize = 64;
 const MAX_GRAPHICS_DEPTH: usize = 32;
 
 type Font = Rc<Encoding>;
-type Draw<'a> = dyn Fn(&[u8], Style, usize) -> Result<String, PdfError> + 'a;
+type Draw<'a> = dyn Fn(&[u8], Style, usize) -> Result<Rendered, PdfError> + 'a;
+
+#[derive(Default)]
+pub(super) struct Rendered {
+    pub text: String,
+    pub unmapped: BTreeSet<String>,
+}
 
 #[derive(Default)]
 pub(super) struct Text {
+    unmapped: BTreeSet<String>,
     output: String,
     limit: usize,
     line_break: bool,
@@ -67,11 +74,25 @@ impl Text {
         Ok(())
     }
 
-    pub fn finish(self) -> Result<String, PdfError> {
+    pub fn finish(self) -> Result<Rendered, PdfError> {
         if self.in_text || !self.graphics.is_empty() {
             return Err(PdfError::Malformed("unclosed text or graphics state"));
         }
-        Ok(self.output)
+        Ok(Rendered {
+            text: self.output,
+            unmapped: self.unmapped,
+        })
+    }
+
+    fn note_unmapped(&mut self, name: &str) {
+        if self.unmapped.contains(name) {
+            return;
+        }
+        if self.unmapped.len() < 16 {
+            self.unmapped.insert(name.to_owned());
+        } else {
+            self.unmapped.insert("(additional fonts)".into());
+        }
     }
 
     fn operator(
@@ -95,7 +116,7 @@ impl Text {
             (b"Tj", [Value::String(text)]) if self.in_text => self.show(text)?,
             (b"TJ", [Value::Array(parts)]) if self.in_text => self.show_array(parts)?,
             (b"'", [Value::String(text)]) if self.in_text => {
-                self.next_line();
+                self.next_line()?;
                 self.show(text)?;
             }
             (b"\"", [word, character, Value::String(text)])
@@ -105,20 +126,20 @@ impl Text {
             {
                 self.style.word = numeric(word)?;
                 self.style.character = numeric(character)?;
-                self.next_line();
+                self.next_line()?;
                 self.show(text)?;
             }
             (b"Tc", [value]) => self.style.character = numeric(value)?,
             (b"Tw", [value]) => self.style.word = numeric(value)?,
             (b"Tz", [value]) => self.style.scale = numeric(value)? / 100.,
             (b"TL", [value]) => self.style.leading = numeric(value)?,
-            (b"T*", []) if self.in_text => self.next_line(),
+            (b"T*", []) if self.in_text => self.next_line()?,
             (b"Td" | b"TD", [x, y]) if self.in_text => {
                 let y = numeric(y)?;
                 if operator == b"TD" {
                     self.style.leading = -y;
                 }
-                self.cursor.translate(numeric(x)?, y);
+                self.cursor.translate(numeric(x)?, y)?;
             }
             (b"Tm", [a, b, c, d, x, y]) if self.in_text => {
                 self.cursor.place([
@@ -132,11 +153,14 @@ impl Text {
             }
             (b"Do", [Value::Name(name)]) => {
                 let remaining = self.limit.saturating_sub(self.output.len());
-                let text = draw(
+                let Rendered { text, unmapped } = draw(
                     name,
                     self.style.clone(),
                     remaining.saturating_sub(usize::from(!self.output.is_empty())),
                 )?;
+                for name in unmapped {
+                    self.note_unmapped(&name);
+                }
                 if !text.is_empty() {
                     if !self.output.is_empty() {
                         self.output.push('\n');
@@ -163,7 +187,7 @@ impl Text {
 
             (
                 b"BT" | b"ET" | b"Tf" | b"Tj" | b"TJ" | b"'" | b"\"" | b"T*" | b"Td" | b"TD"
-                | b"Tm" | b"Do" | b"q" | b"Q",
+                | b"Tm" | b"Do" | b"q" | b"Q" | b"Tc" | b"Tw" | b"Tz" | b"TL",
                 _,
             ) => {
                 return Err(PdfError::Malformed(
@@ -192,16 +216,17 @@ impl Text {
         Ok(())
     }
 
-    fn next_line(&mut self) {
-        self.cursor.translate(0., -self.style.leading);
+    fn next_line(&mut self) -> Result<(), PdfError> {
+        self.cursor.translate(0., -self.style.leading)?;
         self.line_break = true;
+        Ok(())
     }
 
     fn show_array(&mut self, parts: &[Value]) -> Result<(), PdfError> {
         for part in parts {
             match part {
                 Value::String(text) => self.show(text)?,
-                shift => self.cursor.adjust(numeric(shift)?, &self.style),
+                shift => self.cursor.adjust(numeric(shift)?, &self.style)?,
             }
         }
         Ok(())
@@ -214,15 +239,18 @@ impl Text {
         let encoding = self
             .style
             .encoding
-            .as_ref()
+            .clone()
             .ok_or(PdfError::Malformed("text shown without a font"))?;
         let separator = if self.line_break {
             Some('\n')
         } else {
-            self.cursor.separator(&self.style, encoding.space_width())
+            self.cursor.separator(&self.style, encoding.space_width())?
         };
         let start = self.output.len();
         let advance = encoding.show(text, &mut self.output, self.limit)?;
+        if self.output[start..].contains(char::REPLACEMENT_CHARACTER) {
+            self.note_unmapped(&encoding.name);
+        }
         if let Some(separator) = separator.filter(|_| start > 0) {
             let before = &self.output[..start];
             let after = &self.output[start..];
@@ -239,8 +267,7 @@ impl Text {
             }
         }
         self.line_break = false;
-        self.cursor.advance(advance, &self.style);
-        Ok(())
+        self.cursor.advance(advance, &self.style)
     }
 }
 
@@ -308,10 +335,6 @@ fn non_text_operator(word: &[u8]) -> bool {
             | b"EMC"
             | b"BX"
             | b"EX"
-            | b"Tc"
-            | b"Tw"
-            | b"Tz"
-            | b"TL"
             | b"Tr"
             | b"Ts"
             | b"d0"
@@ -415,14 +438,20 @@ mod tests {
             &|name, _, limit| {
                 if name == b"First" {
                     assert_eq!(limit, 10);
-                    Ok("first".into())
+                    Ok(Rendered {
+                        text: "first".into(),
+                        ..Rendered::default()
+                    })
                 } else {
                     assert_eq!(limit, 4);
-                    Ok("next".into())
+                    Ok(Rendered {
+                        text: "next".into(),
+                        ..Rendered::default()
+                    })
                 }
             },
         )?;
-        assert_eq!(text.finish()?, "first\nnext");
+        assert_eq!(text.finish()?.text, "first\nnext");
         Ok(())
     }
 }

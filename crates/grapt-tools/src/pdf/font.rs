@@ -20,6 +20,7 @@ enum Base {
 #[derive(Default)]
 pub(super) struct Encoding {
     base: Base,
+    pub name: String,
     composite: bool,
     differences: BTreeMap<u8, String>,
     map: CMap,
@@ -38,29 +39,57 @@ impl Encoding {
             Some(b"Type1" | b"TrueType" | b"MMType1" | b"Type3") => false,
             _ => return Err(PdfError::Unsupported("font subtype")),
         };
+        // PDF names may contain escaped control bytes. Limit diagnostics to
+        // a short printable identifier even for adversarial font dictionaries.
+        let name = font
+            .get(b"BaseFont".as_slice())
+            .or_else(|| font.get(b"Name".as_slice()))
+            .and_then(Value::name)
+            .filter(|name| !name.is_empty())
+            .unwrap_or(b"unnamed");
         let mut result = Self {
+            name: name
+                .iter()
+                .take(64)
+                .map(|&b| {
+                    if b.is_ascii_graphic() {
+                        char::from(b)
+                    } else {
+                        '?'
+                    }
+                })
+                .collect(),
             composite,
             ..Self::default()
         };
+        // Simple fonts use an encoding dictionary. A composite font may
+        // instead reference a CMap stream, whose dictionary has a different role.
+        let resolved;
+        let (encoding, stream) = match font.get(b"Encoding".as_slice()) {
+            Some(Value::Ref(id)) => {
+                resolved = doc.object(*id)?;
+                (Some(&resolved.value), resolved.stream.is_some())
+            }
+            value => (value, false),
+        };
+        match encoding {
+            None | Some(Value::Name(_) | Value::Null) => {}
+            Some(Value::Dict(_)) if composite == stream => {}
+            _ => return Err(PdfError::Unsupported("font encoding")),
+        }
         if let Some(bytes) = map {
             result.map = CMap::read(bytes, budget)?;
         }
         if composite {
-            // CIDs identify glyphs, not Unicode scalar values.
-            if result.map.is_empty() {
-                return Err(PdfError::Unsupported("font encoding"));
+            // Only Identity maps guarantee that a character code is a CID.
+            if matches!(
+                encoding.and_then(Value::name),
+                Some(b"Identity-H" | b"Identity-V")
+            ) {
+                result.widths = Widths::identity(doc, font, budget)?;
             }
-            result.widths = Widths::read(doc, font, true, budget)?;
             return Ok(result);
         }
-        let resolved;
-        let encoding = match font.get(b"Encoding".as_slice()) {
-            Some(Value::Ref(id)) => {
-                resolved = doc.object(*id)?;
-                Some(&resolved.value)
-            }
-            value => value,
-        };
         let base = match encoding {
             Some(Value::Dict(dict)) => {
                 if let Some(value) = dict.get(b"Differences".as_slice()) {
@@ -75,23 +104,26 @@ impl Encoding {
             Some(Value::Name(name)) if name == b"WinAnsiEncoding" => Base::WinAnsi,
             Some(Value::Name(name)) if name == b"PDFDocEncoding" => Base::PdfDoc,
             Some(Value::Name(name)) if name == b"StandardEncoding" => Base::Standard,
-            None | Some(Value::Null)
-                if font
-                    .get(b"BaseFont".as_slice())
-                    .and_then(Value::name)
-                    .is_some_and(standard_font) =>
-            {
-                Base::Standard
+            None | Some(Value::Null) if !result.differences.is_empty() => Base::Unknown,
+            None | Some(Value::Null) if matches!(encoding, None | Some(Value::Null)) => {
+                if standard_encoding(doc, font)? {
+                    Base::Standard
+                } else {
+                    Base::Unknown
+                }
             }
-            _ if !result.map.is_empty() => Base::Unknown,
+            Some(Value::Name(_) | Value::Null) | None if !result.map.is_empty() => Base::Unknown,
             _ => return Err(PdfError::Unsupported("font encoding")),
         };
-        result.widths = Widths::read(doc, font, false, budget)?;
+        result.widths = Widths::simple(doc, font, budget)?;
         Ok(result)
     }
 
     pub fn space_width(&self) -> Option<f64> {
-        self.widths.get(32).filter(|&w| w > 0.0).map(|w| w / 1000.0)
+        if self.composite {
+            return None;
+        }
+        self.widths.get(32).filter(|&w| w > 0.0)
     }
 
     fn apply_differences(&mut self, items: &[Value], budget: &Cell<usize>) -> Result<(), PdfError> {
@@ -132,10 +164,34 @@ impl Encoding {
             if out.len() > limit {
                 return Err(PdfError::StructureLimit("extracted text"));
             }
-            self.widths.measure(&bytes[..width], &mut advance);
+            self.widths.measure(&bytes[..width], &mut advance)?;
             bytes = &bytes[width..];
         }
         Ok(advance)
+    }
+}
+
+fn standard_encoding(doc: &Document<'_>, font: &Dict) -> Result<bool, PdfError> {
+    if !font
+        .get(b"BaseFont".as_slice())
+        .and_then(Value::name)
+        .is_some_and(standard_font)
+    {
+        return Ok(false);
+    }
+    match font.get(b"FontDescriptor".as_slice()) {
+        None | Some(Value::Null) => Ok(true),
+        Some(value) => doc.with_dict(value, |descriptor| {
+            let flags = descriptor
+                .get(b"Flags".as_slice())
+                .and_then(Value::as_uint)
+                .unwrap_or(0);
+            let embedded = [b"FontFile".as_slice(), b"FontFile2", b"FontFile3"]
+                .iter()
+                .any(|key| !matches!(descriptor.get(*key), None | Some(Value::Null)));
+            // An embedded program may supply its own symbolic encoding.
+            Ok(flags & 4 == 0 && (!embedded || flags & 32 != 0))
+        }),
     }
 }
 

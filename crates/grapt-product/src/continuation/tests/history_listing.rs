@@ -89,3 +89,45 @@ async fn read_history_matches_public_metadata_across_rewind() -> Result<(), Stri
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn read_history_checks_compaction_size_before_loading_the_summary() -> Result<(), String> {
+    let (mut fixture, app, _driver) = long_session("listing-summary-size").await?;
+    bind_artifacts(&mut fixture, &app)?;
+    compact(&fixture, 1)?;
+    let conn = rusqlite::Connection::open(&fixture.database).map_err(|e| e.to_string())?;
+    // The stored length fits the DTO by itself. The public notice takes it one byte over.
+    let changed = conn
+        .execute(
+            "UPDATE event SET data=json_set(data,'$.summary.artifact.length',262113)
+         WHERE aggregate_id=?1 AND type='session.compaction.ended.2'",
+            [fixture.session.as_str()],
+        )
+        .map_err(|e| e.to_string())?;
+    assert_eq!(changed, 1);
+    let bytes = read(
+        &app,
+        &fixture.session,
+        Request::List {
+            cursor: None,
+            max_bytes: None,
+        },
+    )
+    .map_err(|e| e.to_string())?;
+    let listing: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    let header = &listing["messages"][0];
+    assert_eq!(header["type"], "system");
+    assert_eq!(header["time"], json!({"created":0.0}));
+    let id = header["id"]
+        .as_str()
+        .ok_or("missing id")?
+        .parse::<MessageId>()
+        .map_err(|e| e.to_string())?;
+    let raw = message_json(&app, &fixture.session, &id)?.ok_or("missing compaction")?;
+    let public: Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+    assert_eq!(public["data"]["metadata"]["unreadableMessage"], true);
+    for key in ["type", "id", "time"] {
+        assert_eq!(header[key], public["data"][key]);
+    }
+    Ok(())
+}

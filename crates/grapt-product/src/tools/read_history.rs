@@ -294,13 +294,25 @@ mod tests {
                 ],
             )?;
         }
+        for (index, metadata) in [(13, "[]"), (12, "42"), (11, "{}"), (10, "null")] {
+            conn.execute(
+                "UPDATE session_message SET type='synthetic',metadata_json=?1 WHERE id=?2",
+                (metadata, format!("msg_listing_{index}")),
+            )?;
+        }
         let page = list(Value::Null, None)?;
         assert_eq!(page["messages"].as_array().ok_or("messages")?.len(), 16);
         assert_eq!(
             page["messages"][0],
             json!({"type":"system","id":"msg_listing_17","time":{"created":0.0}})
         );
-        for header in [&page["messages"][0], &page["messages"][3]] {
+        for index in [4, 5, 7] {
+            assert_eq!(page["messages"][index]["type"], "system");
+            assert_eq!(page["messages"][index]["time"], json!({"created":0.0}));
+        }
+        assert_eq!(page["messages"][6]["type"], "synthetic");
+        for index in [0, 3, 4, 5, 6, 7] {
+            let header = &page["messages"][index];
             let message = Request::Message {
                 id: header["id"].as_str().ok_or("id")?.parse()?,
                 offset: 0,

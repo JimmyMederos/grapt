@@ -12,6 +12,8 @@ use super::{
 pub(crate) enum HistoryIndexError {
     #[error("{0}")]
     Query(#[from] rusqlite::Error),
+    #[error("public message sequence exceeds SQLite range")]
+    SequenceOverflow(#[from] std::num::TryFromIntError),
     #[error("two public messages claim the same identity")]
     DuplicateIdentity,
     #[error("{0}")]
@@ -261,30 +263,11 @@ impl History<'_, '_> {
                     .get(&id)
                     .ok_or(HistoryIndexError::MissingInputCoordinates)?
                     .created_ms;
-                let seq = i64::try_from(row.seq).map_err(|error| error.to_string())?;
-                let (kind, oversized): (String, bool) = self
-                    .application
-                    .inbox()
-                    .store()
-                    .connection()
-                    .query_row(
-                        "SELECT type, length(CAST(text AS BLOB)) > ?4 OR
-                         (type='synthetic' AND coalesce(length(CAST(description AS BLOB)),0) > ?4)
-                         FROM session_message WHERE session_id=?1 AND id=?2
-                         AND seq=?3 AND type IN ('user','synthetic')",
-                        (
-                            session.as_str(),
-                            &row.id,
-                            seq,
-                            grapt_types::protocol::MAX_DTO_STRING_BYTES as i64,
-                        ),
-                        |row| Ok((row.get(0)?, row.get(1)?)),
-                    )
-                    .map_err(HistoryIndexError::from)?;
-                messages.push(if oversized {
-                    unreadable_summary(&row.id, row.seq)?
-                } else {
-                    json!({"id":row.id,"type":kind,"time":{"created":created as f64}})
+                messages.push(match self.input_kind(session, &row)? {
+                    Some(kind) => {
+                        json!({"id":row.id,"type":kind,"time":{"created":created as f64}})
+                    }
+                    None => unreadable_summary(&row.id, row.seq)?,
                 });
             } else if matches!(row.source, IndexSource::Shell) {
                 let record = self.shell_record(session, &row)?;
@@ -444,13 +427,50 @@ impl History<'_, '_> {
         Ok(inputs.into_iter().zip(coordinates).collect())
     }
 
+    // Use the same classification for a header and a full fetch. Only
+    // synthetic inputs expose stored metadata, and only an object can be
+    // projected (including the public over-budget metadata fallback).
+    fn input_kind(
+        &self,
+        session: &SessionId,
+        row: &PublicRow,
+    ) -> Result<Option<String>, HistoryIndexError> {
+        let seq = i64::try_from(row.seq)?;
+        let kind = self.application.inbox().store().connection().query_row(
+            "SELECT CASE
+               WHEN length(CAST(text AS BLOB)) > ?4 THEN NULL
+               WHEN type = 'user' THEN type
+               WHEN length(CAST(description AS BLOB)) > ?4 THEN NULL
+               WHEN metadata_json IS NULL THEN type
+               WHEN NOT json_valid(metadata_json) THEN NULL
+               WHEN json_type(metadata_json) = 'object' THEN type
+             END
+             FROM session_message WHERE session_id=?1 AND id=?2
+             AND seq=?3 AND type IN ('user','synthetic')",
+            (
+                session.as_str(),
+                &row.id,
+                seq,
+                grapt_types::protocol::MAX_DTO_STRING_BYTES as i64,
+            ),
+            |row| row.get(0),
+        )?;
+        Ok(kind)
+    }
+
     fn public_row(
         &self,
         session: &SessionId,
         row: PublicRow,
         coordinates: &BTreeMap<MessageId, grapt_session::inbox::AdmissionCoordinates>,
     ) -> Result<IndexedRow, HistoryIndexError> {
+        let unreadable = || {
+            let raw = unreadable_message_row(&row.id, row.seq)
+                .map_err(HistoryIndexError::UnreadableGapRow)?;
+            Ok::<_, HistoryIndexError>(IndexedRow::rendered(row.seq, row.id.clone(), raw))
+        };
         let loaded = match row.source {
+            IndexSource::Input if self.input_kind(session, &row)?.is_none() => unreadable()?,
             IndexSource::Input => self
                 .promoted_user_row_at(
                     session,
@@ -470,14 +490,7 @@ impl History<'_, '_> {
                     // still has something to show: a gap row keeps the position
                     // and says the message could not be read, instead of
                     // refusing every other message on the page.
-                    Ok(None) => IndexedRow {
-                        seq: row.seq,
-                        id: row.id.clone(),
-                        source: RowSource::Rendered(
-                            unreadable_message_row(&row.id, row.seq)
-                                .map_err(HistoryIndexError::UnreadableGapRow)?,
-                        ),
-                    },
+                    Ok(None) => unreadable()?,
                     Ok(Some(message)) => IndexedRow {
                         seq: row.seq,
                         id: message.message.as_str().into(),
@@ -494,10 +507,17 @@ impl History<'_, '_> {
             IndexSource::Compaction => {
                 let committed = compaction_at(&self.application, session, row.seq)?
                     .ok_or(HistoryIndexError::MissingCompaction)?;
-                IndexedRow {
-                    seq: committed.seq,
-                    id: committed.id.clone(),
-                    source: RowSource::Compaction(committed),
+                if committed.summary_exceeds_wire_limit(session) {
+                    if committed.seq != row.seq || committed.id != row.id {
+                        return Err(HistoryIndexError::IdentityChanged);
+                    }
+                    unreadable()?
+                } else {
+                    IndexedRow {
+                        seq: committed.seq,
+                        id: committed.id.clone(),
+                        source: RowSource::Compaction(committed),
+                    }
                 }
             }
             IndexSource::Failure => {

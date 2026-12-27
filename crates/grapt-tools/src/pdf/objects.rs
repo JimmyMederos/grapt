@@ -20,7 +20,7 @@ pub(super) struct Document<'a> {
 
 pub(super) struct Object<'a> {
     pub value: Value,
-    stream: Option<&'a [u8]>,
+    pub(super) stream: Option<&'a [u8]>,
     id: ObjectId,
 }
 
@@ -60,6 +60,10 @@ impl<'a> Document<'a> {
     pub fn begin_render(&mut self) {
         self.decoded_bytes.set(MAX_DECODED_BYTES);
         self.object_bytes.set(2 * MAX_PDF_BYTES);
+        self.members_left.set(MAX_XREF_ENTRIES);
+        if let Some(security) = &mut self.security {
+            security.begin_render();
+        }
     }
 
     pub fn with_array<T>(

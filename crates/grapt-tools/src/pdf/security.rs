@@ -7,6 +7,8 @@ use super::PdfError;
 use std::cell::{Cell, RefCell};
 use std::collections::{btree_map::Entry, BTreeMap};
 
+const MAX_STRINGS_PER_PASS: usize = 262_144;
+
 const PADDING: [u8; 32] = [
     0x28, 0xbf, 0x4e, 0x5e, 0x4e, 0x75, 0x8a, 0x41, 0x64, 0, 0x4e, 0x56, 0xff, 0xfa, 1, 8, 0x2e,
     0x2e, 0, 0xb6, 0xd0, 0x68, 0x3e, 0x80, 0x2f, 0x0c, 0xa9, 0xfe, 0x64, 0x53, 0x69, 0x7a,
@@ -128,12 +130,16 @@ impl Security {
         };
         Ok(Self {
             schedules: RefCell::default(),
-            strings_left: Cell::new(262_144),
+            strings_left: Cell::new(MAX_STRINGS_PER_PASS),
             key,
             strings,
             streams,
             metadata,
         })
+    }
+
+    pub fn begin_render(&mut self) {
+        self.strings_left.set(MAX_STRINGS_PER_PASS);
     }
 
     fn decrypt(&self, id: ObjectId, method: Method, data: &mut Vec<u8>) -> Result<(), PdfError> {

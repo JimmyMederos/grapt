@@ -271,6 +271,9 @@ pub(super) fn run_document(
             for (number, reason) in pages.unreadable {
                 rendered.push_str(&format!("Warning: page {number} unreadable ({reason})\n"));
             }
+            for (number, warning) in pages.warnings {
+                rendered.push_str(&format!("Warning: page {number}: {warning}\n"));
+            }
             for page in pages.pages {
                 rendered.push_str(&format!("--- page {} ---\n{}\n", page.number, page.text));
                 if rendered.len() > RENDERED_BYTES {

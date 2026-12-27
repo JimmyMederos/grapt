@@ -112,15 +112,30 @@ pub struct PageReport {
     pub clamped_to: Option<usize>,
     pub pages: Vec<PdfPage>,
     pub unreadable: Vec<(usize, PdfError)>,
+    /// Recoverable text mapping issues on readable pages.
+    pub warnings: Vec<(usize, String)>,
 }
 
-/// Explicit numbers and range starts must exist. Trailing ends clamp to the last page.
+/// Return every requested page or an error. Callers able to display partial
+/// results and clamping notices can use [read_page_report] instead.
 pub fn read_pages(bytes: &[u8], selection: &PageRange) -> Result<Vec<PdfPage>, PdfError> {
-    let report = read_page_report(bytes, selection)?;
-    if let Some((_, error)) = report.unreadable.into_iter().next() {
-        return Err(error);
+    read_page_report(bytes, selection)?.into_pages()
+}
+
+impl PageReport {
+    /// Require a complete selection for consumers with a fixed page-array contract.
+    pub fn into_pages(self) -> Result<Vec<PdfPage>, PdfError> {
+        if let Some((_, error)) = self.unreadable.into_iter().next() {
+            return Err(error);
+        }
+        if let Some(available) = self.clamped_to {
+            return Err(PdfError::PageOutOfBounds {
+                requested: available + 1,
+                available,
+            });
+        }
+        Ok(self.pages)
     }
-    Ok(report.pages)
 }
 
 /// Recover independent pages, retaining the original error if none can be read.

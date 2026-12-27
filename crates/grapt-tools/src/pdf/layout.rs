@@ -1,6 +1,7 @@
 //! Position text runs without sorting them out of content stream order.
 use super::font::Encoding;
 use super::widths::Advance;
+use super::PdfError;
 use std::rc::Rc;
 
 #[derive(Clone)]
@@ -34,6 +35,7 @@ pub(super) struct Cursor {
     last_end: Option<(f64, f64)>,
     repositioned: bool,
     estimated: bool,
+    last_start: (f64, f64),
 }
 
 impl Default for Cursor {
@@ -44,6 +46,7 @@ impl Default for Cursor {
             last_end: None,
             repositioned: false,
             estimated: false,
+            last_start: (0., 0.),
         }
     }
 }
@@ -55,53 +58,87 @@ impl Cursor {
         self.repositioned = true;
     }
 
-    pub fn translate(&mut self, x: f64, y: f64) {
+    pub fn translate(&mut self, x: f64, y: f64) -> Result<(), PdfError> {
         let [a, b, c, d, e, f] = self.line;
-        self.place([a, b, c, d, e + a * x + c * y, f + b * x + d * y]);
+        self.place([
+            a,
+            b,
+            c,
+            d,
+            finite(e + a * x + c * y)?,
+            finite(f + b * x + d * y)?,
+        ]);
+        Ok(())
     }
 
-    fn position(&self) -> (f64, f64) {
+    fn position(&self) -> Result<(f64, f64), PdfError> {
         let [a, b, _, _, x, y] = self.line;
-        (x + a * self.distance, y + b * self.distance)
+        Ok((
+            finite(x + a * self.distance)?,
+            finite(y + b * self.distance)?,
+        ))
     }
 
-    pub fn adjust(&mut self, shift: f64, style: &Style) {
-        self.distance -= shift * style.size * style.scale / 1000.;
+    pub fn adjust(&mut self, shift: f64, style: &Style) -> Result<(), PdfError> {
+        self.distance = finite(self.distance - shift * style.size * style.scale / 1000.)?;
+        Ok(())
     }
 
-    pub fn advance(&mut self, run: Advance, style: &Style) {
-        self.distance += style.scale
-            * (run.units * style.size / 1000.
+    pub fn advance(&mut self, run: Advance, style: &Style) -> Result<(), PdfError> {
+        self.last_start = self.position()?;
+        let advance = style.scale
+            * (run.ems * style.size
                 + run.glyphs as f64 * style.character
                 + run.spaces as f64 * style.word);
+        self.distance = finite(self.distance + advance)?;
         self.estimated = run.missing || (!self.repositioned && self.estimated);
         self.repositioned = false;
-        self.last_end = Some(self.position());
+        self.last_end = Some(self.position()?);
+        Ok(())
     }
 
-    pub fn separator(&self, style: &Style, space: Option<f64>) -> Option<char> {
-        let (last_x, last_y) = self.last_end?;
-        let (x, y) = self.position();
+    pub fn separator(&self, style: &Style, space: Option<f64>) -> Result<Option<char>, PdfError> {
+        let Some((last_x, last_y)) = self.last_end else {
+            return Ok(None);
+        };
+        let (x, y) = self.position()?;
         let [a, b, ..] = self.line;
-        let (dx, dy) = (x - last_x, y - last_y);
-        let norm = a.hypot(b);
-        let em = style.size * style.scale * norm;
-        if !em.is_finite() || em.abs() < 1e-8 {
-            return self.repositioned.then_some(' ');
+        let (dx, dy) = (finite(x - last_x)?, finite(y - last_y)?);
+        let norm = finite(a.hypot(b))?;
+        let em = finite(style.size * style.scale * norm)?;
+        if em.abs() < 1e-8 {
+            return Ok(self.repositioned.then_some(' '));
         }
         // Project onto the current baseline, including rotated or scaled Tm.
-        if (a * dy - b * dx).abs() / norm > 0.01 {
-            return Some('\n');
+        if finite((a * dy - b * dx) / norm)?.abs() > 0.01 {
+            return Ok(Some('\n'));
         }
-        let gap = (a * dx + b * dy) / norm / em;
-        let word = space.map_or(0.18, |w| (0.4 * w).clamp(0.08, 0.18));
-        let column = space.map_or(0.8, |w| (1.5 * w).clamp(0.4, 0.8));
+        let gap = finite((a * dx + b * dy) / norm / em)?;
+        // Explicit positions are stronger evidence of a break than kerning
+        // inside TJ. Keep the latter tolerant of small spacing adjustments.
+        let word = if self.repositioned { 0.10 } else { 0.18 };
+        let column = space.map_or(0.9, |w| (1.8 * w).clamp(0.45, 0.9));
         if gap >= column {
-            Some('\t')
-        } else if gap >= word || (self.repositioned && (self.estimated || gap < -0.1)) {
-            Some(' ')
-        } else {
-            None
+            return Ok(Some('\t'));
         }
+        if self.estimated && self.repositioned {
+            // An estimated half-em advance can overshoot narrow glyphs.
+            // Distinguish short forward steps from actual backward jumps.
+            let (sx, sy) = self.last_start;
+            let step = finite((a * (x - sx) + b * (y - sy)) / norm / em)?;
+            if step > 0. && step <= 0.65 {
+                return Ok(None);
+            }
+            return Ok(Some(' '));
+        }
+        Ok((gap >= word || (self.repositioned && gap < -0.1)).then_some(' '))
+    }
+}
+
+fn finite(number: f64) -> Result<f64, PdfError> {
+    if number.is_finite() {
+        Ok(number)
+    } else {
+        Err(PdfError::Malformed("non-finite text position"))
     }
 }

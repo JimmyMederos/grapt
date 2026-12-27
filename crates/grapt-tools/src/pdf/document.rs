@@ -1,4 +1,4 @@
-use super::content::Text;
+use super::content::{Rendered, Text};
 use super::filters::take_budget;
 use super::font::Encoding;
 use super::layout::Style;
@@ -33,7 +33,6 @@ impl Default for Extraction {
 struct Pages {
     visited: BTreeSet<ObjectId>,
     count: usize,
-    stopped: bool,
     selected: Vec<Selected>,
 }
 
@@ -76,6 +75,7 @@ impl Document<'_> {
             clamped_to: clamped.then_some(pages.count),
             pages: Vec::new(),
             unreadable: Vec::new(),
+            warnings: Vec::new(),
         };
         for page in pages.selected {
             let number = page.number;
@@ -84,7 +84,25 @@ impl Document<'_> {
                 page.resources.as_deref(),
                 &extraction,
             ) {
-                Ok(text) => {
+                Ok(Rendered { text, unmapped }) => {
+                    // Decide after all nested forms have contributed. Blank
+                    // pages remain readable, replacement-only pages do not.
+                    if !unmapped.is_empty()
+                        && !text
+                            .chars()
+                            .any(|c| c != char::REPLACEMENT_CHARACTER && !c.is_whitespace())
+                    {
+                        report
+                            .unreadable
+                            .push((number, PdfError::Unsupported("font encoding")));
+                        continue;
+                    }
+                    for name in unmapped {
+                        report.warnings.push((
+                            number,
+                            format!("font {name} lacks a Unicode mapping for some glyphs. Replaced them with U+FFFD."),
+                        ));
+                    }
                     take_budget(
                         &extraction.text,
                         text.len(),
@@ -142,7 +160,6 @@ impl Document<'_> {
                 self.with_array(kids, |children| {
                     for child in children {
                         if pages.selected.len() == selection.pages.len() {
-                            pages.stopped = true;
                             return Ok(());
                         }
                         let child = child
@@ -150,11 +167,16 @@ impl Document<'_> {
                             .ok_or(PdfError::Malformed("invalid page tree child"))?;
                         self.walk(child, resources, depth + 1, selection, pages)?;
                     }
-                    if !pages.stopped
-                        && node.get(b"Count".as_slice()).and_then(Value::as_uint)
-                            != Some(pages.count - before)
-                    {
-                        return Err(PdfError::Malformed("incorrect page tree count"));
+                    // Once the selection is complete no ancestor's Count is
+                    // needed. Writers sometimes leave stale counts behind.
+                    if pages.selected.len() < selection.pages.len() {
+                        let count = match node.get(b"Count".as_slice()) {
+                            Some(Value::Ref(id)) => self.object(*id)?.value.as_uint(),
+                            value => value.and_then(Value::as_uint),
+                        };
+                        if count != Some(pages.count - before) {
+                            return Err(PdfError::Malformed("incorrect page tree count"));
+                        }
                     }
                     Ok(())
                 })?;
@@ -179,7 +201,7 @@ impl Document<'_> {
         contents: Option<&Value>,
         resources: Option<&Value>,
         extraction: &Extraction,
-    ) -> Result<String, PdfError> {
+    ) -> Result<Rendered, PdfError> {
         let mut bytes = Vec::new();
         match contents {
             None | Some(Value::Null) => {}
@@ -232,7 +254,7 @@ impl Document<'_> {
         style: Style,
         stack: &[ObjectId],
         limit: usize,
-    ) -> Result<String, PdfError> {
+    ) -> Result<Rendered, PdfError> {
         let mut text = Text::new(style, limit);
         text.read(
             bytes,
@@ -257,7 +279,7 @@ impl Document<'_> {
                     .dict()
                     .ok_or(PdfError::Malformed("expected XObject dictionary"))?;
                 match dict.get(b"Subtype".as_slice()).and_then(Value::name) {
-                    Some(b"Image") => Ok(String::new()),
+                    Some(b"Image") => Ok(Rendered::default()),
                     Some(b"Form") => {
                         if stack.len() >= 8 {
                             return Err(PdfError::StructureLimit("form recursion"));
