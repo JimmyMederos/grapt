@@ -16,6 +16,16 @@
       "new": "            AttachmentRefusal::Unattributed => \"no-owner\","
     },
     {
+      "id": "QD11",
+      "law": "All four attachment refusal labels are pinned exactly, including the same-selection word no corpus records",
+      "package": "grapt-service",
+      "file": "crates/grapt-service/src/receipt.rs",
+      "test": "controller_contract::refusal_vocabulary_and_durable_binding::no_control_label_collides_with_a_landed_attachment_label",
+      "test_target": "integration",
+      "old": "            AttachmentRefusal::SameSelectionOnBothSides => \"same-selection-on-both-sides\",",
+      "new": "            AttachmentRefusal::SameSelectionOnBothSides => \"same-engine\","
+    },
+    {
       "id": "QD12",
       "law": "The real manifest is gated: an upward workspace edge added to this crate is refused",
       "package": "grapt-types",
@@ -126,14 +136,6 @@
       "retired_law": "The durable row's engine label is stable, so an admitted receipt keeps its meaning",
       "retired_file": "crates/grapt-service/tests/attachment_corpus.rs, deleted",
       "retired_test": "the_corpus_replays_through_the_model_and_matches_every_expected_surface",
-      "reason": "The engine-selection receipt, selector and differential pair had no caller outside this crate and were removed with their tests.",
-      "superseded_by": "none: the behaviour no longer exists"
-    },
-    {
-      "id": "QD11",
-      "retired_law": "The same-selection refusal label is recorded too — the fourth word now reaches a surface rather than none",
-      "retired_file": "crates/grapt-service/tests/attachment_corpus.rs, deleted",
-      "retired_test": "every_recorded_refusal_word_is_the_models_own_label",
       "reason": "The engine-selection receipt, selector and differential pair had no caller outside this crate and were removed with their tests.",
       "superseded_by": "none: the behaviour no longer exists"
     },

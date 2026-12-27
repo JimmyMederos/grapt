@@ -90,16 +90,17 @@ fn no_control_label_collides_with_a_landed_attachment_label() -> R {
     // This lane must not mint a second word for a law R4D-1 already named. The
     // `Attachment` arm delegates, so the only way a collision could appear is a
     // new OWN label spelled like a landed one.
+    use AttachmentRefusal::*;
     let landed = [
-        AttachmentRefusal::Unattributed,
-        AttachmentRefusal::NotTheRecordedOwner,
-        AttachmentRefusal::SameOwnerOnBothSides,
-        AttachmentRefusal::SameSelectionOnBothSides,
+        (Unattributed, "unattributed"),
+        (NotTheRecordedOwner, "not-the-recorded-owner"),
+        (SameOwnerOnBothSides, "same-owner-on-both-sides"),
+        (SameSelectionOnBothSides, "same-selection-on-both-sides"),
     ];
-    for refusal in &landed {
-        let landed_label = refusal.label();
+    for (refusal, landed_label) in &landed {
+        assert_eq!(refusal.label(), *landed_label, "a landed label changed");
         assert!(
-            !ControlRefusal::OWN_LABELS.contains(&landed_label),
+            !ControlRefusal::OWN_LABELS.contains(landed_label),
             "this lane declares its own label {landed_label:?}, which R4D-1 already owns: one \
              law would then have two spellings"
         );
@@ -107,7 +108,7 @@ fn no_control_label_collides_with_a_landed_attachment_label() -> R {
         let carried = ControlRefusal::Attachment(refusal.clone());
         assert_eq!(
             carried.label(),
-            landed_label,
+            *landed_label,
             "the Attachment arm must carry R4D-1's own spelling rather than re-naming it"
         );
     }
