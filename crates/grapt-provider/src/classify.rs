@@ -284,6 +284,7 @@ pub(crate) struct ErrorDetails {
     pub(crate) error_code: Option<VendorCode>,
     pub(crate) rejected_turn_state: bool,
     pub(crate) body_too_large: bool,
+    pub(crate) body_complete: bool,
     pub(crate) text: Option<crate::MaskedErrorText>,
 }
 
@@ -447,11 +448,13 @@ pub(crate) async fn error_details(
                 .into_iter()
                 .flatten()
                 .any(is_body_size_code),
+            body_complete: complete,
             error_type: primary.get("type").and_then(VendorCode::from_json),
             error_code: primary.get("code").and_then(VendorCode::from_json),
             text,
         },
         None => ErrorDetails {
+            body_complete: complete,
             text,
             ..ErrorDetails::default()
         },

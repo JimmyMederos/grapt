@@ -417,6 +417,7 @@ mod request_growth;
 mod tests;
 
 mod pooling;
+mod pooling_h2;
 mod pooling_tls;
 
 mod bedrock;

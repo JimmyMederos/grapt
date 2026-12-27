@@ -6,6 +6,7 @@ use std::time::Duration;
 use crate::classify::{classify_error, failure, parse_retry_after_at};
 use crate::credential::CredentialLease;
 use crate::fragment::{AttemptFragment, ProviderFailureClass};
+use crate::transport::client_pool::{ConnectionLeaseGuard, ScopedClients};
 use crate::transport::dispatch::DispatchTiming;
 use crate::transport::renewal::{self, AttemptRenewal};
 use crate::transport::slot::AttemptSlot;
@@ -53,6 +54,7 @@ impl StagedAttempt {
     ) -> ProviderOpen {
         let StagedAttempt {
             clients,
+            client_generation,
             wire_bytes: _,
             request_fingerprint,
             diagnostic_session,
@@ -74,7 +76,7 @@ impl StagedAttempt {
             match renewal::prepare(credential_owner, request, error_lease, response_head).await {
                 Ok(prepared) => prepared,
                 Err(error) => {
-                    clients.invalidate();
+                    clients.invalidate_generation(client_generation);
                     *credential_refusal = true;
                     return ProviderOpen::Failed(Box::new(failure(
                         error.failure_class(),
@@ -126,6 +128,7 @@ impl StagedAttempt {
         }
         DispatchState {
             clients,
+            client_generation,
             error_text,
             error_lease,
             renewal,
@@ -143,7 +146,8 @@ impl StagedAttempt {
 }
 
 struct DispatchState {
-    clients: crate::transport::client_pool::ScopedClients,
+    clients: ScopedClients,
+    client_generation: u64,
     error_text: Option<crate::ProviderErrorText>,
     error_lease: Option<CredentialLease>,
     renewal: Option<AttemptRenewal>,
@@ -170,9 +174,8 @@ impl DispatchState {
             .and_then(|_| request.try_clone());
         let mut retry_ordinary = self.ordinary.take().zip(request.try_clone());
         let mut offered = None;
-        let proxied = self.clients.uses_https_proxy();
-        let mut response = match send_request(request, self.response_head, proxied).await {
-            Ok(response) => response,
+        let (mut response, mut connection_guard) = match self.send_request(request).await {
+            Ok(sent) => sent,
             Err(fragment) => return ProviderOpen::Failed(fragment),
         };
 
@@ -180,47 +183,37 @@ impl DispatchState {
             let status = response.status();
             self.record_response_head(&response, status.as_u16()).await;
             if !status.is_success() {
-                let can_retry = status.as_u16() == 400
-                    && retry_without_turn_state.is_some()
-                    && self.turn.as_ref().is_some_and(|turn| turn.sent.is_some());
-                match (ResponseRefusal {
-                    route: overflow_route(&self.decoder),
-                    response_head: self.response_head,
-                    lease: self.error_lease.as_ref(),
-                    slot: &self.slot,
-                    timing: self.timing.as_ref(),
-                    renewal: self.renewal.as_ref(),
-                    turn: self.turn.as_ref(),
-                    error_text: &mut self.error_text,
-                })
-                .interpret(
-                    response,
-                    RetryForms {
-                        without_turn_state: can_retry,
-                        ordinary: status.as_u16() == 400 && retry_ordinary.is_some(),
-                    },
-                )
-                .await
+                let retry = RetryForms {
+                    without_turn_state: status.as_u16() == 400
+                        && retry_without_turn_state.is_some()
+                        && self.turn.as_ref().is_some_and(|turn| turn.sent.is_some()),
+                    ordinary: status.as_u16() == 400 && retry_ordinary.is_some(),
+                };
+                match self
+                    .interpret_refusal(response, &mut connection_guard, retry)
+                    .await
                 {
                     RefusalOutcome::RetryWithoutTurnState => {
                         if let Some(turn) = self.turn.as_mut() {
                             turn.sent = None;
                         }
-                        let held = retry_without_turn_state.take();
-                        match send_without_turn_state(held, self.response_head, proxied).await {
-                            Ok(next) => {
+                        match self
+                            .send_without_turn_state(retry_without_turn_state.take())
+                            .await
+                        {
+                            Ok((next, next_guard)) => {
                                 response = next;
+                                connection_guard = next_guard;
                                 continue;
                             }
                             Err(fragment) => return ProviderOpen::Failed(fragment),
                         }
                     }
                     RefusalOutcome::RetryOrdinaryForm => {
-                        match send_ordinary(retry_ordinary.take(), self.response_head, proxied)
-                            .await
-                        {
-                            Ok((next, form)) => {
+                        match self.send_ordinary(retry_ordinary.take()).await {
+                            Ok((next, next_guard, form)) => {
                                 response = next;
+                                connection_guard = next_guard;
                                 offered = Some(form);
                                 continue;
                             }
@@ -247,10 +240,88 @@ impl DispatchState {
             }
 
             return ProviderOpen::Streaming(Box::new(
-                ProviderStream::new(response, self.decoder, self.slot, self.capture, self.timing)
-                    .redacting(self.error_lease),
+                ProviderStream::new(
+                    response,
+                    self.decoder,
+                    self.slot,
+                    self.capture,
+                    self.timing,
+                    connection_guard,
+                )
+                .redacting(self.error_lease),
             ));
         }
+    }
+
+    async fn interpret_refusal(
+        &mut self,
+        response: reqwest::Response,
+        connection_guard: &mut ConnectionLeaseGuard,
+        retry: RetryForms,
+    ) -> RefusalOutcome {
+        ResponseRefusal {
+            route: overflow_route(&self.decoder),
+            response_head: self.response_head,
+            lease: self.error_lease.as_ref(),
+            slot: &self.slot,
+            timing: self.timing.as_ref(),
+            renewal: self.renewal.as_ref(),
+            turn: self.turn.as_ref(),
+            error_text: &mut self.error_text,
+        }
+        .interpret(response, connection_guard, retry)
+        .await
+    }
+
+    async fn send_request(
+        &self,
+        request: reqwest::RequestBuilder,
+    ) -> Result<(reqwest::Response, ConnectionLeaseGuard), Box<AttemptFragment>> {
+        let guard = self.clients.guard(self.client_generation);
+        map_send_outcome(
+            tokio::time::timeout(self.response_head, request.send()).await,
+            self.clients.uses_https_proxy(),
+            guard,
+        )
+    }
+
+    async fn send_without_turn_state(
+        &self,
+        held: Option<reqwest::RequestBuilder>,
+    ) -> Result<(reqwest::Response, ConnectionLeaseGuard), Box<AttemptFragment>> {
+        let Some((client, Ok(mut built))) = held.map(reqwest::RequestBuilder::build_split) else {
+            return Err(Box::new(failure(
+                ProviderFailureClass::Transport,
+                "could not rebuild request without rejected turn-state header",
+            )));
+        };
+        built.headers_mut().remove(TURN_STATE_HEADER);
+        let guard = self.clients.guard(self.client_generation);
+        map_send_outcome(
+            tokio::time::timeout(self.response_head, client.execute(built)).await,
+            self.clients.uses_https_proxy(),
+            guard,
+        )
+    }
+
+    /// Send the held-back ordinary form in place of a refused chronological one.
+    async fn send_ordinary(
+        &self,
+        held: Option<(OrdinaryForm, reqwest::RequestBuilder)>,
+    ) -> Result<(reqwest::Response, ConnectionLeaseGuard, OrdinaryForm), Box<AttemptFragment>> {
+        let Some((mut form, (client, Ok(mut built)))) =
+            held.map(|(form, request)| (form, request.build_split()))
+        else {
+            return Err(Box::new(failure(
+                ProviderFailureClass::Transport,
+                "could not rebuild the refused request in its ordinary form",
+            )));
+        };
+        form.rewrite(&mut built);
+        let guard = self.clients.guard(self.client_generation);
+        let sent = tokio::time::timeout(self.response_head, client.execute(built)).await;
+        map_send_outcome(sent, self.clients.uses_https_proxy(), guard)
+            .map(|(response, guard)| (response, guard, form))
     }
 
     async fn record_response_head(&mut self, response: &reqwest::Response, status: u16) {
@@ -260,7 +331,7 @@ impl DispatchState {
             if let Some(renewal) = &self.renewal {
                 renewal.rejected();
             }
-            self.clients.invalidate();
+            self.clients.invalidate_generation(self.client_generation);
         }
         if let Some(timing) = self.timing.as_mut() {
             timing.response_head(status);
@@ -276,58 +347,11 @@ impl DispatchState {
     }
 }
 
-async fn send_request(
-    request: reqwest::RequestBuilder,
-    response_head: Duration,
-    proxied: bool,
-) -> Result<reqwest::Response, Box<AttemptFragment>> {
-    map_send_outcome(
-        tokio::time::timeout(response_head, request.send()).await,
-        proxied,
-    )
-}
-
-async fn send_without_turn_state(
-    held: Option<reqwest::RequestBuilder>,
-    response_head: Duration,
-    proxied: bool,
-) -> Result<reqwest::Response, Box<AttemptFragment>> {
-    let Some((client, Ok(mut built))) = held.map(reqwest::RequestBuilder::build_split) else {
-        return Err(Box::new(failure(
-            ProviderFailureClass::Transport,
-            "could not rebuild request without rejected turn-state header",
-        )));
-    };
-    built.headers_mut().remove(TURN_STATE_HEADER);
-    map_send_outcome(
-        tokio::time::timeout(response_head, client.execute(built)).await,
-        proxied,
-    )
-}
-
-/// Send the held-back ordinary form in place of a refused chronological one.
-async fn send_ordinary(
-    held: Option<(OrdinaryForm, reqwest::RequestBuilder)>,
-    response_head: Duration,
-    proxied: bool,
-) -> Result<(reqwest::Response, OrdinaryForm), Box<AttemptFragment>> {
-    let Some((mut form, (client, Ok(mut built)))) =
-        held.map(|(form, request)| (form, request.build_split()))
-    else {
-        return Err(Box::new(failure(
-            ProviderFailureClass::Transport,
-            "could not rebuild the refused request in its ordinary form",
-        )));
-    };
-    form.rewrite(&mut built);
-    let sent = tokio::time::timeout(response_head, client.execute(built)).await;
-    map_send_outcome(sent, proxied).map(|response| (response, form))
-}
-
 fn map_send_outcome(
     sent: Result<Result<reqwest::Response, reqwest::Error>, tokio::time::error::Elapsed>,
     proxied: bool,
-) -> Result<reqwest::Response, Box<AttemptFragment>> {
+    guard: ConnectionLeaseGuard,
+) -> Result<(reqwest::Response, ConnectionLeaseGuard), Box<AttemptFragment>> {
     match sent {
         Err(_elapsed) => Err(Box::new(failure(
             ProviderFailureClass::Transport,
@@ -350,7 +374,7 @@ fn map_send_outcome(
                 },
             )))
         }
-        Ok(Ok(response)) => Ok(response),
+        Ok(Ok(response)) => Ok((response, guard)),
     }
 }
 
@@ -381,7 +405,12 @@ struct ResponseRefusal<'a> {
 }
 
 impl ResponseRefusal<'_> {
-    async fn interpret(self, mut response: reqwest::Response, retry: RetryForms) -> RefusalOutcome {
+    async fn interpret(
+        self,
+        mut response: reqwest::Response,
+        connection_guard: &mut ConnectionLeaseGuard,
+        retry: RetryForms,
+    ) -> RefusalOutcome {
         let status = response.status();
         // Read at most 16 KiB under a deadline to recognize the exact
         // overflow condition and the vendor's machine words. A client
@@ -398,7 +427,7 @@ impl ResponseRefusal<'_> {
                 .get("date")
                 .and_then(|value| value.to_str().ok()),
         );
-        let details = tokio::time::timeout(
+        let details = match tokio::time::timeout(
             self.response_head.min(Duration::from_secs(5)),
             crate::classify::error_details(
                 &mut response,
@@ -411,7 +440,17 @@ impl ResponseRefusal<'_> {
             ),
         )
         .await
-        .unwrap_or_default();
+        {
+            Ok(details) => {
+                // Only disarm when the error body drained cleanly to EOF with
+                // no timeout, truncation, or read error.
+                if details.body_complete {
+                    connection_guard.disarm();
+                }
+                details
+            }
+            Err(_elapsed) => Default::default(),
+        };
         if details.rejected_turn_state {
             if let Some((turn, sent)) = self
                 .turn
@@ -424,7 +463,8 @@ impl ResponseRefusal<'_> {
             }
         }
         let class = classify_error(status.as_u16(), retry_after, &details);
-        if retry.ordinary
+        if details.body_complete
+            && retry.ordinary
             && class == ProviderFailureClass::InvalidRequest
             && details.classification.is_none()
             && !details.body_too_large
