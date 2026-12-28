@@ -61,6 +61,16 @@ pub(super) fn decode(
             );
         }
     }
+    // Collapsed transcripts show only the first line. Surface recovery there
+    // from committed provenance, independent of the model's summary text.
+    if phase == CompactionPhase::Completed
+        && value
+            .pointer("/metadata/deterministicFallback")
+            .and_then(serde_json::Value::as_bool)
+            == Some(true)
+    {
+        text.insert_str(0, "Summary failed. Continued with a limited checkpoint.\n");
+    }
     if phase != CompactionPhase::Running {
         if let Some(reason) = value.get("reason").and_then(serde_json::Value::as_str) {
             text.push_str(&format!("\n\n**Reason:** {reason}"));

@@ -28,6 +28,8 @@ impl Journey {
         let root = root(label);
         prepare(&root, 120_000);
         prepare_model_inventory(&root, WINDOW);
+        // Both witnesses require a partial request after the empty summary.
+        compaction_config::set_compiler(&root, "baseline")?;
         set_compaction(
             &root,
             serde_json::json!({"auto":true,"buffer":4096,"server_side":false}),
@@ -45,23 +47,7 @@ impl Journey {
         prompt(address, &session, "msg_projection_seed", SEED);
         compaction_continuity::approve(address, &session, CALL);
         permission_residuals::wait_session_idle(address, &session);
-        for turn in 0..TURNS {
-            let patch = format!(
-                "Review coding patch {turn}:\n{}",
-                "pub fn example(value: u32) -> u32 { value.saturating_add(1) }\n".repeat(500)
-            );
-            run_prompt(
-                address,
-                &session,
-                &provider,
-                &format!("msg_projection_{turn}"),
-                &patch,
-            );
-            if summaries(&provider) >= 1 {
-                break;
-            }
-        }
-        assert_eq!(summaries(&provider), 1, "the empty summary was not reached");
+        reach_empty_summary(address, &session, &provider, "msg_projection");
         Ok(Self {
             _cleanup: terminal_coordination::RootCleanup(root.clone()),
             root,

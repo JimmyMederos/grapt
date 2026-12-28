@@ -1107,7 +1107,7 @@ fn cq_protected_minimum_unfittable_and_pre_commit_boundary(
     );
     process_fixture::cleanup(&root_unfit);
 
-    // 2. Pre-commit validation refuses to commit a compacted descriptor that does not fit.
+    // 2. Reject the oversized model text and commit only the fitting checkpoint.
     let (root_pre, provider, child, address, session) = start_session(
         "cq-precommit-unfit",
         500_000,
@@ -1119,7 +1119,7 @@ fn cq_protected_minimum_unfittable_and_pre_commit_boundary(
                 path: "big.txt",
             },
             Script::Output(30_000),
-            Script::SuccessText("unreachable after unfit summary"),
+            Script::SuccessText("answered with the fitting checkpoint"),
         ],
     )?;
     prompt_read_idle(
@@ -1129,10 +1129,15 @@ fn cq_protected_minimum_unfittable_and_pre_commit_boundary(
         "Inspect big.txt.",
         "call_pre_big",
     );
-    assert_eq!(provider.calls.load(Ordering::SeqCst), 2);
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 3);
     let page = messages_page(address, &session);
-    assert_eq!(super::compaction_continuity::compactions(&page).len(), 0);
-    assert!(page.to_string().contains("did not fit"), "{page}");
+    assert_eq!(super::compaction_continuity::compactions(&page).len(), 1);
+    assert!(page
+        .to_string()
+        .contains("continued with a limited checkpoint"));
+    assert!(page
+        .to_string()
+        .contains("answered with the fitting checkpoint"));
     stop_child(child, &root_pre);
     process_fixture::cleanup(&root_pre);
     Ok(())

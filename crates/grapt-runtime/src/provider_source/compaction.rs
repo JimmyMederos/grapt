@@ -81,10 +81,10 @@ impl Drop for Claim {
     }
 }
 
-/// The summary calls one compaction may make: the first, and up to three
-/// retries with less of the oldest history. Each preceding call must have
-/// ended without committing a descriptor. The calls are not charged against
-/// the Step's coding attempt budget; this count is their own bound.
+/// The summary calls one Step may make across all compactions and retries.
+/// Each preceding call must have ended without committing a descriptor.
+/// Summary calls have their own bound and do not consume the Step's coding
+/// attempt budget.
 pub const MAX_SUMMARY_CALLS: u32 = 4;
 
 /// Why a summary call was not run. Saturation is told apart because it passes:
@@ -213,6 +213,11 @@ impl ToolRunner for NoSummaryTools {
 }
 
 impl ProviderCompactionCall {
+    /// Calls already charged to this Step, including any deferred policy attempt.
+    pub fn calls_used(&self) -> u32 {
+        lock(&self.binding).calls
+    }
+
     /// The route this Step's ordinary provider source has switched to.
     pub fn alternate_target(&self) -> Option<grapt_provider::fallback::FallbackTarget> {
         lock(&self.binding)

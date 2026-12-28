@@ -250,6 +250,8 @@ fn context_compiler_option_parses_embedded_and_advertises_in_help() -> TestResul
         CliCommand::FocusedHelp(topic) => {
             assert!(topic.text().contains("--context-compiler"));
             assert!(topic.text().contains("GRAPT_CONTEXT_COMPILER"));
+            assert!(topic.text().contains("on or compiler is the default"));
+            assert!(topic.text().contains("off or baseline to opt out"));
         }
         other => return Err(format!("expected FocusedHelp, got {other:?}").into()),
     }

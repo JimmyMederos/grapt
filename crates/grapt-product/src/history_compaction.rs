@@ -97,15 +97,16 @@ impl CommittedCompaction {
         self.descriptor(session)
             .is_ok_and(|descriptor| match descriptor.summary() {
                 CompactionSummary::ClientReadable { artifact } => {
-                    summary_too_long(artifact.length())
+                    summary_too_long(artifact.length(), descriptor.retention_policy().as_str()
+                        == grapt_engine::continuation::retained::DETERMINISTIC_FALLBACK_RETENTION_POLICY)
                 }
                 CompactionSummary::ProviderBound { .. } => false,
             })
     }
 }
 
-fn summary_too_long(bytes: u64) -> bool {
-    let prefix = crate::continuation::se_summary_notice("").len();
+fn summary_too_long(bytes: u64, deterministic: bool) -> bool {
+    let prefix = crate::continuation::se_summary_notice("", deterministic).len();
     bytes > grapt_types::protocol::MAX_DTO_STRING_BYTES.saturating_sub(prefix) as u64
 }
 
@@ -176,6 +177,8 @@ pub(super) fn compaction_json(
     crate::history_json::rendered_row();
     let created = committed.created;
     let descriptor = committed.descriptor(session)?;
+    let deterministic = descriptor.retention_policy().as_str()
+        == grapt_engine::continuation::retained::DETERMINISTIC_FALLBACK_RETENTION_POLICY;
     // A provider compaction has no readable text: its row states the
     // fact and its counts, never a silent gap.
     let summary = match descriptor.summary() {
@@ -189,7 +192,7 @@ pub(super) fn compaction_json(
                 CaptureDisposition::Complete,
                 "compaction summary",
             )?;
-            crate::continuation::se_summary_notice(text.as_str())
+            crate::continuation::se_summary_notice(text.as_str(), deterministic)
         }
         CompactionSummary::ProviderBound { .. } => crate::continuation::provider_compaction_notice(
             application.app().executor.artifacts(),
@@ -218,6 +221,9 @@ pub(super) fn compaction_json(
         "summary": summary.as_str(),
         "recent": reported.recent.clone(),
     });
+    if deterministic {
+        row["metadata"]["deterministicFallback"] = true.into();
+    }
     if let Some(estimates) = &reported.estimates {
         let mut totals = json!({"before": estimates.before.to_string(), "basis": estimates.basis});
         if let Some(after) = estimates.after {
@@ -487,8 +493,13 @@ fn record_lineage_step(
 mod summary_bounds {
     #[test]
     fn history_summary_includes_the_public_notice_in_the_string_limit() {
-        assert!(!super::summary_too_long(262_112));
-        assert!(super::summary_too_long(262_113));
-        assert!(super::summary_too_long(262_144));
+        for deterministic in [false, true] {
+            let prefix = crate::continuation::se_summary_notice("", deterministic);
+            let limit = (grapt_types::protocol::MAX_DTO_STRING_BYTES - prefix.len()) as u64;
+            assert!(!super::summary_too_long(limit, deterministic));
+            assert!(super::summary_too_long(limit + 1, deterministic));
+        }
+        assert!(super::summary_too_long(262_009, true));
+        assert!(!super::summary_too_long(262_112, false));
     }
 }

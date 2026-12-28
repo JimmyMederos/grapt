@@ -277,7 +277,7 @@ fn request_settings_validate_shadowed_documents_and_preserve_explicit_defaults(
     let defaults = empty.resolve([])?;
     assert_eq!(
         (defaults.tool_lens, defaults.context_compiler),
-        (LensSelection::Auto, Baseline)
+        (LensSelection::Auto, Compiler)
     );
     let decode = |raw: &str| grapt_config::decode(raw.as_bytes(), support::bounds());
     for (lens, mode, id, compiler) in [
@@ -302,7 +302,7 @@ fn request_settings_validate_shadowed_documents_and_preserve_explicit_defaults(
             env(Some(lens.as_ref()), Some(mode.as_ref()))?.resolve([])?,
             file
         );
-        let explicit = env(Some("auto".as_ref()), Some("off".as_ref()))?;
+        let explicit = env(Some("auto".as_ref()), Some("on".as_ref()))?;
         assert_eq!(explicit.resolve([document])?, defaults);
     }
     let valid = decode(r#"{"tool_lens":"auto","context_compiler":"on"}"#)?;

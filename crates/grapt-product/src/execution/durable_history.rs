@@ -31,7 +31,10 @@ impl HistorySource for DurableHistory {
     async fn compact_with(
         &mut self,
         context: grapt_runtime::CompactionContext,
-    ) -> Result<Result<(), grapt_runtime::CompactionFailure>, grapt_types::InterruptionSource> {
+    ) -> Result<
+        Result<grapt_runtime::CompactionOutcome, grapt_runtime::CompactionFailure>,
+        grapt_types::InterruptionSource,
+    > {
         self.compactor.compact(context).await
     }
 

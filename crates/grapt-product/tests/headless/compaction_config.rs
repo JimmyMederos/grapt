@@ -224,24 +224,35 @@ fn journey_in(
     scripts: Vec<Script>,
     outside: bool,
 ) -> (Vec<String>, Vec<String>, usize) {
-    let (bodies, triggers, calls, _, _) = journey_with_history(label, compaction, scripts, outside);
+    let (bodies, triggers, calls, _, _, _) =
+        journey_sized(label, compaction, scripts, outside, READ_BYTES, None, None);
     (bodies, triggers, calls)
 }
 
-/// As [`journey_in`], also returning the Session's public history and how
-/// many summary calls it durably started.
-fn journey_with_history(
+pub(super) fn set_compiler(root: &Path, mode: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let profile = root.join("grapt.jsonc");
+    let mut config: serde_json::Value = serde_json::from_slice(&fs::read(&profile)?)?;
+    config["context_compiler"] = mode.into();
+    fs::write(profile, config.to_string())?;
+    Ok(())
+}
+
+/// Preserve the opt-out contract for failures that stop the step by name.
+fn baseline_with_history(
     label: &str,
     compaction: Option<serde_json::Value>,
     scripts: Vec<Script>,
     outside: bool,
 ) -> (Vec<String>, Vec<String>, usize, serde_json::Value, usize) {
+    PLATFORM.with(|slot| {
+        *slot.borrow_mut() = Some(Box::new(|root| assert!(set_compiler(root, "off").is_ok())));
+    });
     let (bodies, triggers, calls, history, summary_calls, _) =
         journey_sized(label, compaction, scripts, outside, READ_BYTES, None, None);
     (bodies, triggers, calls, history, summary_calls)
 }
 
-/// As [`journey_with_history`], each read file `read_bytes` long. A measured
+/// As [`journey_in`], each read file `read_bytes` long. A measured
 /// provider script names its own seed files and calls; other scripts use READS.
 fn journey_sized(
     label: &str,
@@ -460,7 +471,7 @@ fn keep_tokens_load_and_change_nothing() {
 #[test]
 fn a_summary_that_leaves_the_context_over_the_limit_ends_did_not_fit() {
     let summary = format!("## Objective\n- {}", "y".repeat(60_000 - 15));
-    let (bodies, triggers, calls, history, summary_calls) = journey_with_history(
+    let (bodies, triggers, calls, history, summary_calls) = baseline_with_history(
         "config-summary-over-limit",
         limited(serde_json::json!({})),
         vec![
@@ -587,7 +598,7 @@ fn an_ignored_keep_tokens_is_named_once_per_session() {
 /// history.
 #[test]
 fn an_empty_summary_is_refused_and_named() {
-    let (bodies, triggers, calls, history, summary_calls) = journey_with_history(
+    let (bodies, triggers, calls, history, summary_calls) = baseline_with_history(
         "config-summary-refused",
         limited(serde_json::json!({})),
         vec![
@@ -635,7 +646,7 @@ fn an_empty_summary_is_refused_and_named() {
 /// the text that arrived before the cut.
 #[test]
 fn an_oversize_summary_is_refused_and_nothing_is_committed() {
-    let (bodies, triggers, calls, history, summary_calls) = journey_with_history(
+    let (bodies, triggers, calls, history, summary_calls) = baseline_with_history(
         "config-summary-oversize",
         limited(serde_json::json!({})),
         vec![
@@ -737,7 +748,7 @@ fn warm(body: &str) -> bool {
 /// may.)
 #[test]
 fn a_summary_that_calls_a_tool_never_runs_it() {
-    let (_, triggers, calls, history, summary_calls) = journey_with_history(
+    let (_, triggers, calls, history, summary_calls) = baseline_with_history(
         "config-warm-tool",
         limited(serde_json::json!({})),
         vec![

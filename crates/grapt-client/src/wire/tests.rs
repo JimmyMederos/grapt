@@ -461,6 +461,11 @@ fn compaction_status_is_presented_without_claiming_an_unobserved_completion() {
             serde_json::json!({"summary":"Quantity fix and four passing tests.","recent":"msg_recent"}),
             "Compaction completed.\n### Summary\n\nQuantity fix and four passing tests.",
         ),
+        (
+            "completed",
+            serde_json::json!({"summary":"Checkpoint","recent":"msg_recent","metadata":{"deterministicFallback":true}}),
+            "Summary failed. Continued with a limited checkpoint.\nCompaction completed.\n### Summary\n\nCheckpoint",
+        ),
         // Both estimates: the first line says what the compaction did.
         (
             "completed",

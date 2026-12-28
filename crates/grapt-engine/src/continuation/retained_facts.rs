@@ -204,7 +204,7 @@ impl SettledToolReceipt {
     /// Render one compact, single-line deterministic markdown bullet carrying
     /// `call_id`, `artifact_id` (when present), tool name, concise
     /// target/outcome, and exact on-demand `history(...)` recovery arguments.
-    pub fn format_line(&self) -> String {
+    pub fn format_line(&self, history: bool) -> String {
         let tool = sanitize_inline(&self.tool);
         let clean_preview = sanitize_inline(&self.arguments_preview);
         let preview = if clean_preview.is_empty() {
@@ -219,6 +219,9 @@ impl SettledToolReceipt {
             Some(artifact) => {
                 let art = artifact.as_str();
                 let art_display = sanitize_inline(art);
+                if !history {
+                    return format!("- [call={call_display} artifact={art_display}] {tool}{preview} -> {outcome_text}");
+                }
                 let call_json = serde_json::json!(call);
                 let art_json = serde_json::json!(art);
                 format!(
@@ -756,7 +759,7 @@ pub(crate) mod tests {
             effect_unknown: false,
             is_failure: false,
         };
-        let line = with_art.format_line();
+        let line = with_art.format_line(true);
         assert!(!line.contains('\n') && !line.contains('\r') && !line.contains('\x07'));
         assert!(line.contains("[call=call_shell_1 artifact=art_shell_42]"));
         assert!(line.contains("completed (exit 0), 8192 output bytes"));
@@ -773,7 +776,7 @@ pub(crate) mod tests {
             effect_unknown: false,
             is_failure: false,
         };
-        let plain = without_art.format_line();
+        let plain = without_art.format_line(true);
         assert!(plain.contains("[call=call_edit_2] edit"));
         assert!(!plain.contains("artifact="));
         assert_eq!(
@@ -1171,7 +1174,10 @@ pub(crate) mod tests {
             &session,
             &msg3,
             grapt_types::EventSeq::new(seq_after),
-            crate::continuation::deterministic_fallback::MAX_CHECKPOINT_BYTES,
+            crate::continuation::deterministic_fallback::CheckpointOptions {
+                max_bytes: crate::continuation::deterministic_fallback::MAX_CHECKPOINT_BYTES,
+                tools: Default::default(),
+            },
         )?;
         assert!(checkpoint.contains("call_keep_1"), "{checkpoint}");
         assert!(!checkpoint.contains("call_rewound_2"), "{checkpoint}");

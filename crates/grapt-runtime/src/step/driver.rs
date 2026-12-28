@@ -38,6 +38,7 @@ impl StepDriver {
             ordinal: 0,
             rate_limit_waits: 0,
             rebuilds: 0,
+            deferred: false,
             requested: 0,
             preparation_timeouts: 0,
             history_reloads: 0,
@@ -65,6 +66,7 @@ struct Driver<'a, S, H, T> {
     ordinal: u32,
     rate_limit_waits: u32,
     rebuilds: u32,
+    deferred: bool,
     /// Compactions the user requested. They are not the bounded rebuild an
     /// overflow is owed: a `/compact` run before the Step's first request
     /// must not leave a request it then sends too large with none.
@@ -380,6 +382,19 @@ impl<S: AttemptSource, H: HistorySource, T: ToolRunner> Driver<'_, S, H, T> {
             },
         )
         .await?;
+        let Some(next) = next else {
+            if trigger != grapt_types::CompactionTrigger::PolicyThreshold || self.deferred {
+                return Err(StepFailure::new(
+                    StepTerminalReason::ContextFailure {
+                        failure: ContextFailure::CompactionNoProgress,
+                    },
+                    "only one policy deferral is permitted per step",
+                )
+                .with_compaction_trigger(trigger));
+            }
+            self.deferred = true;
+            return Ok(());
+        };
         if trigger == grapt_types::CompactionTrigger::UserRequested {
             self.requested += 1;
         } else {

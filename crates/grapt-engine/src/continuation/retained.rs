@@ -333,6 +333,20 @@ impl RetainedContext {
         session: &SessionId,
         input: &MessageId,
     ) -> Result<Option<Self>, RetainedError> {
+        // Ordinary replay can rebuild from durable history when an opaque
+        // item is lost. Replacing that history requires a stricter read.
+        match Self::load_for_checkpoint(inbox, artifacts, session, input) {
+            Err(RetainedError::UnreadableProviderSummary) => Ok(None),
+            result => result,
+        }
+    }
+
+    pub(super) fn load_for_checkpoint<S: grapt_session::inbox::ExposedStore>(
+        inbox: &Inbox<S>,
+        artifacts: &FilesystemArtifactStore,
+        session: &SessionId,
+        input: &MessageId,
+    ) -> Result<Option<Self>, RetainedError> {
         let Some((generation, committed, descriptor)) =
             grapt_store::compaction::latest_visible_descriptor(inbox.store().connection(), session)
                 .map_err(RetainedError::UnreadableContext)?
@@ -361,9 +375,8 @@ impl RetainedContext {
         if selected.seq > selection.source_head || current.seq < selected.seq {
             return Err(RetainedError::EarlierInput);
         }
-        let Some(summary) = load_retained_summary(artifacts, descriptor.summary())? else {
-            return Ok(None);
-        };
+        let summary = load_retained_summary(artifacts, descriptor.summary())?
+            .ok_or(RetainedError::UnreadableProviderSummary)?;
         let verified_evidence = descriptor
             .verified_evidence()
             .and_then(|artifact| load_verified_evidence(artifacts, artifact));
@@ -670,6 +683,8 @@ pub enum RetainedError {
     EarlierInput,
     #[error("compaction summary exceeds its artifact bound")]
     SummaryTooLarge,
+    #[error("committed provider compaction is unreadable or invalid")]
+    UnreadableProviderSummary,
     #[error("committed compaction summary is empty")]
     EmptySummary,
 }
@@ -685,8 +700,12 @@ impl From<RetainedError> for String {
 mod tests;
 
 /// Public path label; the stored summary stays unchanged for model replay.
-pub fn se_summary_notice(text: &str) -> String {
-    format!("[Compacted with Grapt summary.]\n{text}")
+pub fn se_summary_notice(text: &str, deterministic: bool) -> String {
+    if deterministic {
+        format!("[The model could not summarize this conversation. Grapt continued with a limited checkpoint. Earlier details remain in session history.]\n{text}")
+    } else {
+        format!("[Compacted with Grapt summary.]\n{text}")
+    }
 }
 
 /// The public text of a provider compaction: the fact and its counts, never

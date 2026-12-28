@@ -149,7 +149,7 @@ impl ProductCompactor {
             manual_instructions: None,
             cache_affinity: None,
             evidence_host: None,
-            compiler_mode: grapt_types::request_cache::ContextCompilerMode::Baseline,
+            compiler_mode: grapt_types::request_cache::ContextCompilerMode::default(),
         }
     }
 
@@ -265,7 +265,9 @@ impl ProductCompactor {
     pub(crate) async fn compact(
         &mut self,
         context: CompactionContext,
-    ) -> Result<Result<(), CompactionFailure>, InterruptionSource> {
+    ) -> Result<Result<grapt_runtime::CompactionOutcome, CompactionFailure>, InterruptionSource>
+    {
+        use grapt_runtime::CompactionOutcome;
         let signal = context.cancellation.signal();
         let trigger = context.trigger;
         let interrupted = *signal.borrow();
@@ -305,10 +307,18 @@ impl ProductCompactor {
                 settle(result, published, interrupted)
             }
         };
-        if trigger == CompactionTrigger::UserRequested {
-            return self.settle_requested(settled).await;
-        }
-        settled
+        let result = if trigger == CompactionTrigger::UserRequested {
+            self.settle_requested(settled).await?
+        } else {
+            settled?
+        };
+        Ok(result.map(|()| {
+            if self.kept_prior && trigger == CompactionTrigger::PolicyThreshold {
+                CompactionOutcome::Deferred
+            } else {
+                CompactionOutcome::Reload
+            }
+        }))
     }
 
     /// A `/compact` that ends without a descriptor settles as the oracle's
@@ -406,11 +416,22 @@ impl ProductCompactor {
             }
         }
         let cancel = context.cancellation.signal();
-        let Some(server) = self
-            .try_server_compaction(&context, &id, budget, &cancel)
-            .await?
-        else {
-            return Ok(());
+        let recovery = deterministic_fallback::Recovery::for_request(
+            self.compiler_mode,
+            context.trigger,
+            self.admission_diagnosis.policy_request_fits(),
+        );
+        use provider_call::ServerAttempt;
+        let (server, held) = match self.try_server_compaction(&context, &id, budget).await? {
+            ServerAttempt::Committed => return Ok(()),
+            ServerAttempt::Skipped => (None, false),
+            ServerAttempt::Fallback(outcome) => (Some(outcome), false),
+            ServerAttempt::Held => (
+                Some(retained::ServerOutcome::Fallback {
+                    reason: summary_call::HELD_TOO_LONG.into(),
+                }),
+                true,
+            ),
         };
         // History since the retained cut that is past the read bounds is
         // summarized from its newest bounded window; the oldest is dropped.
@@ -429,14 +450,18 @@ impl ProductCompactor {
         // The quoted history fills what admission's calibrated charge admits.
         let step = context.step;
         let trigger = context.trigger;
-        // A provider compaction that was tried first made the first call.
-        let summarized = self
-            .summarize(&context, &id, budget, 1 + u32::from(server.is_some()))
-            .await;
+        let summarized = if held {
+            Err(summary_call::SummaryFailure::unusable(failed(
+                summary_call::HELD_TOO_LONG,
+            )))
+        } else {
+            self.summarize(&context, &id, budget).await
+        };
         if cancel.borrow().is_some() {
             return Err(failed("summary cancelled before publication"));
         }
         self.finish_text_summary(deterministic_fallback::TextSummaryCompletion {
+            recovery,
             id,
             step,
             trigger,
@@ -453,24 +478,39 @@ impl ProductCompactor {
     /// prior-art compactors drop the oldest item and retry; a warm summary
     /// that returned valid text but did not shrink the context is made again
     /// cold and tool-free when admission needs compaction. The runtime bounds
-    /// the calls. `calls` counts the calls already made.
+    /// the calls across all compactions in the Step.
     async fn summarize(
         &mut self,
         context: &CompactionContext,
         id: &CompactionId,
         budget: u64,
-        mut calls: u32,
     ) -> Result<
         (
             SummaryPreparation,
             super::summary_owner::SummaryOwner,
             retained::SummaryPlan,
         ),
-        CompactionFailure,
+        summary_call::SummaryFailure,
     > {
+        // A deferred policy attempt can spend the Step's entire allowance.
+        // A subsequent overflow must then recover without another call.
+        let used = self.call.calls_used();
+        if used >= plans::MAX_OVERFLOW_TRIES {
+            if self.admission_diagnosis.policy_deferred(context.step) {
+                return Err(summary_call::SummaryFailure::overflow(
+                    "summary call budget exhausted after deferral".into(),
+                ));
+            }
+            return Err(failed("summary call budget exhausted").into());
+        }
+        let mut calls = used + 1;
+        let mut delays = [100, 300].into_iter();
+        let automatic = context.trigger != CompactionTrigger::UserRequested
+            && self.compiler_mode == grapt_types::request_cache::ContextCompilerMode::Compiler;
         let history = self.summary_history(budget);
         let mut retry = None;
         loop {
+            self.failure_cause = None;
             let plans::PlannedSummary {
                 prepared,
                 planned,
@@ -490,7 +530,6 @@ impl ProductCompactor {
                     can_retry,
                     plan,
                     trigger: context.trigger,
-                    failure_cause: self.failure_cause,
                     is_anthropic: self.targets.protocol_family().is_anthropic(),
                 },
             ) {
@@ -510,11 +549,27 @@ impl ProductCompactor {
                         plans::MAX_OVERFLOW_TRIES
                     ));
                 }
-                summary_call::AttemptDecision::Fail(failure) => return Err(failure),
+                summary_call::AttemptDecision::Fail(failure) => {
+                    let summary_call::Origin::Transient(minimum) = failure.origin else {
+                        return Err(failure);
+                    };
+                    let Some(delay) = delays
+                        .next()
+                        .filter(|_| automatic && can_retry)
+                        .and_then(|millis| summary_call::retry_delay(millis, minimum))
+                    else {
+                        return Err(failure);
+                    };
+                    summary_call::backoff(context.cancellation.signal(), delay).await?;
+                    // Each call needs a fresh authority. Preserve the plan shape
+                    // rather than treating transport pressure as a size refusal.
+                    calls += 1;
+                    retry = (plan != retained::SummaryPlan::Warm).then_some(prepared);
+                    continue;
+                }
             }
             calls += 1;
             retry = Some(prepared);
-            self.failure_cause = None;
         }
     }
 

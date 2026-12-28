@@ -107,7 +107,7 @@ fn answers(page: &serde_json::Value) -> TestResult<usize> {
         .count())
 }
 
-fn assert_estimate_and_history(page: &serde_json::Value) -> TestResult {
+fn assert_durable_history(page: &serde_json::Value) -> TestResult {
     let rows = page["data"].as_array().ok_or("history rows absent")?;
     assert!(
         rows.iter()
@@ -129,6 +129,12 @@ fn assert_estimate_and_history(page: &serde_json::Value) -> TestResult {
             "omitted usage became reported tokens: {row}"
         );
     }
+    Ok(())
+}
+
+fn assert_estimate_and_history(page: &serde_json::Value) -> TestResult {
+    assert_durable_history(page)?;
+    let rows = page["data"].as_array().ok_or("history rows absent")?;
     let notices: Vec<_> = rows
         .iter()
         .filter(|row| row["type"] == "system" && row["metadata"]["contextTrimmed"] == true)
@@ -166,11 +172,58 @@ fn assert_estimate_and_history(page: &serde_json::Value) -> TestResult {
     Ok(())
 }
 
+fn reach_empty_summary(
+    address: SocketAddr,
+    session: &str,
+    provider: &ProviderFixture,
+    prefix: &str,
+) {
+    // Grow real promoted coding inputs until the product itself asks for a
+    // summary. Do not depend on a particular tokenizer or calibration ratio.
+    for turn in 0..TURNS {
+        let text = format!(
+            "Review coding patch {turn}:\n{}",
+            "pub fn example(value: u32) -> u32 { value.saturating_add(1) }\n".repeat(500)
+        );
+        run_prompt(
+            address,
+            session,
+            provider,
+            &format!("{prefix}_{turn}"),
+            &text,
+        );
+        if summaries(provider) >= 1 {
+            break;
+        }
+    }
+    assert_eq!(
+        summaries(provider),
+        1,
+        "the session never reached the empty summary"
+    );
+}
+
 #[test]
 fn omitted_usage_and_an_empty_summary_do_not_strand_later_inputs() -> TestResult {
+    unmetered_recovery(true)
+}
+
+#[test]
+fn default_checkpoint_after_empty_summary_preserves_unmetered_history() -> TestResult {
+    unmetered_recovery(false)
+}
+
+fn unmetered_recovery(baseline: bool) -> TestResult {
     let _journey = process_journey_custody();
-    let root = root("unmetered-compaction-recovery");
+    let root = root(if baseline {
+        "unmetered-compaction-recovery"
+    } else {
+        "unmetered-checkpoint"
+    });
     prepare(&root, 120_000);
+    if baseline {
+        compaction_config::set_compiler(&root, "off")?;
+    }
     prepare_model_inventory(&root, WINDOW);
     set_compaction(&root, serde_json::json!({"auto":true,"buffer":4096}));
     let _cleanup = terminal_coordination::RootCleanup(root.clone());
@@ -187,38 +240,26 @@ fn omitted_usage_and_an_empty_summary_do_not_strand_later_inputs() -> TestResult
     prompt(address, &session, "msg_unmetered_seed", SEED);
     compaction_continuity::approve(address, &session, CALL);
     permission_residuals::wait_session_idle(address, &session);
-    // Grow real promoted coding inputs until the product itself asks for a
-    // summary. Do not depend on a particular tokenizer or calibration ratio.
-    for turn in 0..TURNS {
-        let text = format!(
-            "Review coding patch {turn}:\n{}",
-            "pub fn example(value: u32) -> u32 { value.saturating_add(1) }\n".repeat(500)
-        );
-        run_prompt(
-            address,
-            &session,
-            &provider,
-            &format!("msg_unmetered_{turn}"),
-            &text,
-        );
-        if summaries(&provider) >= 1 {
-            break;
-        }
-    }
-    assert_eq!(
-        summaries(&provider),
-        1,
-        "the session never reached the empty summary"
-    );
+    reach_empty_summary(address, &session, &provider, "msg_unmetered");
     let settled = history(address, &session);
-    assert!(
-        !settled["data"]
-            .as_array()
-            .ok_or("history rows absent")?
-            .iter()
-            .any(|row| row["type"] == "compaction" && row["status"] == "completed"),
-        "an empty summary replaced usable history: {settled}"
-    );
+    let committed: Vec<_> = settled["data"]
+        .as_array()
+        .ok_or("history rows absent")?
+        .iter()
+        .filter(|row| row["type"] == "compaction" && row["status"] == "completed")
+        .collect();
+    if baseline {
+        assert!(
+            committed.is_empty(),
+            "an empty summary replaced usable history: {settled}"
+        );
+    } else {
+        assert_eq!(committed.len(), 1);
+        assert_eq!(committed[0]["metadata"]["deterministicFallback"], true);
+        assert!(committed[0]["summary"]
+            .as_str()
+            .is_some_and(|text| text.contains("continued with a limited checkpoint")));
+    }
     // Keep the same live process, Session, model and budget. Neither /compact
     // nor rewind is allowed to rescue this ordinary next-input path.
     let mut page = settled;
@@ -237,7 +278,11 @@ fn omitted_usage_and_an_empty_summary_do_not_strand_later_inputs() -> TestResult
             "a later input was not answered: {page}"
         );
     }
-    assert_estimate_and_history(&page)?;
+    if baseline {
+        assert_estimate_and_history(&page)?;
+    } else {
+        assert_durable_history(&page)?;
+    }
     let bodies = locked(&provider.bodies);
     assert!(
         bodies.len() <= TURNS * 4 + 9,
