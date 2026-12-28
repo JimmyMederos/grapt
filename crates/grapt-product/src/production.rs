@@ -814,7 +814,7 @@ impl grapt_runtime::AttemptPlan for ProductPlan {
         }
         self.prompt_context
             .report_stage(grapt_runtime::step::ContextPreparationStage::Request);
-        self.admission.begin_plan();
+        self.admission.begin_plan(step);
         // Manual compaction still precedes the first coding dispatch and
         // wins over structural/threshold refusals. Prepare the ordinary request
         // first so the existing warm summary can extend its cached prefix,

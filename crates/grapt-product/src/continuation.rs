@@ -143,28 +143,16 @@ pub(super) struct DurableContinuation {
 }
 
 /// What a plan selected for its target, which its compactor reads too.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 struct Selected {
     /// The target's context window, which bounds the retained inputs.
     context_tokens: Option<u64>,
     /// The route and model the target serves on, whose body limit applies.
     serving: Option<compaction_recovery::BodyTarget>,
-    /// Whether the request offers `read_history`, which a shortened retained
-    /// input may name.
-    history_tool: bool,
+    /// Final coding capabilities. None before tool selection, including early refusals.
+    history_tools: Option<grapt_engine::continuation::deterministic_fallback::HistoryTools>,
     /// Active ToolLens pin and vocabulary for durable tool-call replay.
     lens: Option<grapt_engine::tool_lens::ActiveReplayLens>,
-}
-
-impl Default for Selected {
-    fn default() -> Self {
-        Self {
-            context_tokens: None,
-            serving: None,
-            history_tool: true,
-            lens: None,
-        }
-    }
 }
 
 /// The queries of one continuation running against a single scoped inbox.
@@ -498,9 +486,11 @@ impl DurableContinuation {
         lock(&self.selected).serving = Some(serving);
     }
 
-    /// Whether this request offers `read_history`, shared with its compactor.
-    pub(crate) fn select_history_tool(&self, offered: bool) {
-        lock(&self.selected).history_tool = offered;
+    pub(crate) fn select_history_tools(
+        &self,
+        tools: grapt_engine::continuation::deterministic_fallback::HistoryTools,
+    ) {
+        lock(&self.selected).history_tools = Some(tools);
     }
 
     pub(crate) fn select_tool_lens(
@@ -556,10 +546,10 @@ impl DurableContinuation {
         })
     }
 
-    /// Whether the last plan's final tool list offered `read_history`.
-    #[cfg(test)]
-    pub(crate) fn history_tool_selected(&self) -> bool {
-        lock(&self.selected).history_tool
+    pub(crate) fn history_tools(
+        &self,
+    ) -> grapt_engine::continuation::deterministic_fallback::HistoryTools {
+        lock(&self.selected).history_tools.unwrap_or_default()
     }
 
     /// The selected target's context window, shared with its compactor.
@@ -866,7 +856,9 @@ impl DurableContinuation {
                 let selected = lock(&self.selected);
                 retained_users::RetainedBudget::for_window(
                     selected.context_tokens,
-                    selected.history_tool,
+                    selected
+                        .history_tools
+                        .is_none_or(|tools| tools.read_history),
                 )
             },
             active_lens,

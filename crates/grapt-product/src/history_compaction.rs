@@ -105,7 +105,7 @@ impl CommittedCompaction {
 }
 
 fn summary_too_long(bytes: u64) -> bool {
-    let prefix = crate::continuation::se_summary_notice("").len();
+    let prefix = crate::continuation::se_summary_notice("", false).len();
     bytes > grapt_types::protocol::MAX_DTO_STRING_BYTES.saturating_sub(prefix) as u64
 }
 
@@ -176,6 +176,8 @@ pub(super) fn compaction_json(
     crate::history_json::rendered_row();
     let created = committed.created;
     let descriptor = committed.descriptor(session)?;
+    let deterministic = descriptor.retention_policy().as_str()
+        == grapt_engine::continuation::retained::DETERMINISTIC_FALLBACK_RETENTION_POLICY;
     // A provider compaction has no readable text: its row states the
     // fact and its counts, never a silent gap.
     let summary = match descriptor.summary() {
@@ -189,7 +191,7 @@ pub(super) fn compaction_json(
                 CaptureDisposition::Complete,
                 "compaction summary",
             )?;
-            crate::continuation::se_summary_notice(text.as_str())
+            crate::continuation::se_summary_notice(text.as_str(), deterministic)
         }
         CompactionSummary::ProviderBound { .. } => crate::continuation::provider_compaction_notice(
             application.app().executor.artifacts(),
@@ -218,6 +220,9 @@ pub(super) fn compaction_json(
         "summary": summary.as_str(),
         "recent": reported.recent.clone(),
     });
+    if deterministic {
+        row["metadata"]["deterministicFallback"] = true.into();
+    }
     if let Some(estimates) = &reported.estimates {
         let mut totals = json!({"before": estimates.before.to_string(), "basis": estimates.basis});
         if let Some(after) = estimates.after {

@@ -113,11 +113,11 @@ impl PrefixBreakClass {
 }
 
 /// Closed Context Compiler execution mode.
-/// `Baseline` is the default and preserves existing wire behavior identically.
+/// Compiler is enabled by default. Select `off` or `baseline` to opt out.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum ContextCompilerMode {
-    #[default]
     Baseline,
+    #[default]
     Compiler,
 }
 
@@ -314,11 +314,11 @@ mod tests {
         assert_eq!(CONTEXT_COMPILER_ENV, "GRAPT_CONTEXT_COMPILER");
         assert_eq!(
             ContextCompilerMode::default(),
-            ContextCompilerMode::Baseline
+            ContextCompilerMode::Compiler
         );
         assert_eq!(
             ContextCompilerMode::parse_env(None)?,
-            ContextCompilerMode::Baseline
+            ContextCompilerMode::Compiler
         );
         assert_eq!(
             ContextCompilerMode::parse_env(Some("compiler"))?,

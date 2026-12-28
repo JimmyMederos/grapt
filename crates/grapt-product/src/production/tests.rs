@@ -771,6 +771,7 @@ fn cq_the_window_is_judged_at_the_observed_ratio() -> Result<(), String> {
         };
         concrete.context_tokens.store(window, Ordering::SeqCst);
         assert_eq!(plan.context_admission(&planned), Ok(None));
+        assert_eq!(plan.admission.diagnosis.policy_request_fits(), Some(true));
         concrete.context_tokens.store(judged - 1, Ordering::SeqCst);
         if switched_below {
             assert_eq!(plan.context_admission(&planned), Ok(None));
@@ -784,6 +785,7 @@ fn cq_the_window_is_judged_at_the_observed_ratio() -> Result<(), String> {
             );
             plan.admission.compactable_items = 1;
             assert_eq!(plan.context_admission(&planned), Ok(Some(PolicyThreshold)));
+            assert_eq!(plan.admission.diagnosis.policy_request_fits(), Some(false));
         }
     }
     Ok(())
@@ -1455,7 +1457,7 @@ fn only_real_usage_at_or_above_a_body_limit_clears_it() -> Result<(), String> {
     let outcome = plan.admission.diagnosis.send_outcome();
     plan.admission.sent_body = Some((serving, Some(40_000), outcome.clone()));
     outcome.observe(Some(&answered), false);
-    plan.admission.begin_plan();
+    plan.admission.begin_plan(plan.initial_step);
     plan.admission.accept_sent_body(&plan.context, None);
     let PlanContext::Durable(continuation) = &plan.context else {
         return Err("durable plan".into());
@@ -1490,7 +1492,9 @@ fn read_history_follows_the_tool_list_a_hook_leaves() -> Result<(), String> {
             step,
         );
         if removed {
-            plan.hook_tools = Some(|tools| tools.retain(|tool| tool.name != READ_HISTORY_TOOL));
+            plan.hook_tools = Some(|tools| {
+                tools.retain(|tool| !matches!(tool.name.as_str(), READ_HISTORY_TOOL | "history"))
+            });
         }
         let planned = plan
             .plan(step, 1, HistoryGeneration::new(1))
@@ -1504,7 +1508,16 @@ fn read_history_follows_the_tool_list_a_hook_leaves() -> Result<(), String> {
         let PlanContext::Durable(continuation) = &plan.context else {
             return Err("durable plan".into());
         };
-        assert_eq!(continuation.history_tool_selected(), !removed);
+        assert_eq!(continuation.history_tools().read_history, !removed);
+        assert_eq!(continuation.history_tools().history, !removed);
+        assert_eq!(
+            continuation.history_tools().history,
+            planned
+                .request
+                .tools()
+                .iter()
+                .any(|tool| tool.name == "history")
+        );
     }
     Ok(())
 }

@@ -190,6 +190,12 @@ fn a_shape_refused_summary_recovers_on_the_next_input() {
                 status: 400,
                 body: r#"{"error":{"type":"invalid_request_error","message":"invalid request shape"}}"#,
             },
+            // Keep the provider's measured usage above LIMIT on the next input.
+            Script::Raw(concat!(
+                "data: {\"type\":\"response.output_text.delta\",\"delta\":\"answered with intact context\"}\n\n",
+                "data: {\"type\":\"response.output_text.done\"}\n\n",
+                "data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":45000,\"output_tokens\":4,\"total_tokens\":45004}}}\n\n"
+            ).to_owned()),
             Script::SuccessText("## Objective\n- read the seed files"),
             Script::SuccessText("recovered answer"),
         ],
@@ -198,7 +204,8 @@ fn a_shape_refused_summary_recovers_on_the_next_input() {
         Some("continue the task"),
         None,
     );
-    assert_eq!((calls, summary_calls), (4, 2), "{stderr}");
+    assert_eq!((calls, summary_calls), (5, 2), "{stderr}");
+    assert!(history.to_string().contains("answered with intact context"));
     assert_eq!(triggers, vec!["policyThreshold".to_owned()]);
     assert!(
         history["data"]

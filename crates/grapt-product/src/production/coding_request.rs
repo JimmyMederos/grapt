@@ -370,16 +370,25 @@ impl ProductPlan {
         tools: &[grapt_provider::ToolDefinition],
         vocabulary: &grapt_engine::tool_lens::LensVocabulary,
     ) -> bool {
-        let offered = tools.iter().any(|tool| {
-            vocabulary
-                .canonical_for(&tool.name)
-                .unwrap_or(tool.name.as_str())
-                == grapt_extensions::tool_names::READ_HISTORY_TOOL
-        });
+        use grapt_extensions::tool_names::{HISTORY_TOOL, READ_HISTORY_TOOL};
+        let offers = |name| {
+            tools.iter().any(|tool| {
+                vocabulary
+                    .canonical_for(&tool.name)
+                    .unwrap_or(tool.name.as_str())
+                    == name
+            })
+        };
+        let read_history = offers(READ_HISTORY_TOOL);
         if let PlanContext::Durable(continuation) = &self.context {
-            continuation.select_history_tool(offered);
+            continuation.select_history_tools(
+                grapt_engine::continuation::deterministic_fallback::HistoryTools {
+                    history: offers(HISTORY_TOOL),
+                    read_history,
+                },
+            );
         }
-        offered
+        read_history
     }
 
     pub(in crate::production) fn should_force_muse_reasoning(

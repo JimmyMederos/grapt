@@ -149,7 +149,7 @@ impl ProductCompactor {
             manual_instructions: None,
             cache_affinity: None,
             evidence_host: None,
-            compiler_mode: grapt_types::request_cache::ContextCompilerMode::Baseline,
+            compiler_mode: grapt_types::request_cache::ContextCompilerMode::default(),
         }
     }
 
@@ -406,10 +406,12 @@ impl ProductCompactor {
             }
         }
         let cancel = context.cancellation.signal();
-        let Some(server) = self
-            .try_server_compaction(&context, &id, budget, &cancel)
-            .await?
-        else {
+        let recovery = deterministic_fallback::Recovery::for_request(
+            self.compiler_mode,
+            context.trigger,
+            self.admission_diagnosis.policy_request_fits(),
+        );
+        let Some(server) = self.try_server_compaction(&context, &id, budget).await? else {
             return Ok(());
         };
         // History since the retained cut that is past the read bounds is
@@ -437,6 +439,7 @@ impl ProductCompactor {
             return Err(failed("summary cancelled before publication"));
         }
         self.finish_text_summary(deterministic_fallback::TextSummaryCompletion {
+            recovery,
             id,
             step,
             trigger,
@@ -466,11 +469,15 @@ impl ProductCompactor {
             super::summary_owner::SummaryOwner,
             retained::SummaryPlan,
         ),
-        CompactionFailure,
+        summary_call::SummaryFailure,
     > {
+        let mut delays = [100, 300].into_iter();
+        let automatic = context.trigger != CompactionTrigger::UserRequested
+            && self.compiler_mode == grapt_types::request_cache::ContextCompilerMode::Compiler;
         let history = self.summary_history(budget);
         let mut retry = None;
         loop {
+            self.failure_cause = None;
             let plans::PlannedSummary {
                 prepared,
                 planned,
@@ -490,7 +497,6 @@ impl ProductCompactor {
                     can_retry,
                     plan,
                     trigger: context.trigger,
-                    failure_cause: self.failure_cause,
                     is_anthropic: self.targets.protocol_family().is_anthropic(),
                 },
             ) {
@@ -510,11 +516,24 @@ impl ProductCompactor {
                         plans::MAX_OVERFLOW_TRIES
                     ));
                 }
-                summary_call::AttemptDecision::Fail(failure) => return Err(failure),
+                summary_call::AttemptDecision::Fail(failure) => {
+                    if !automatic || !can_retry || failure.origin != summary_call::Origin::Transient
+                    {
+                        return Err(failure);
+                    }
+                    let Some(delay) = delays.next() else {
+                        return Err(failure);
+                    };
+                    summary_call::backoff(context.cancellation.signal(), delay).await?;
+                    // Each call needs a fresh authority. Preserve the plan shape
+                    // rather than treating transport pressure as a size refusal.
+                    calls += 1;
+                    retry = (plan != retained::SummaryPlan::Warm).then_some(prepared);
+                    continue;
+                }
             }
             calls += 1;
             retry = Some(prepared);
-            self.failure_cause = None;
         }
     }
 

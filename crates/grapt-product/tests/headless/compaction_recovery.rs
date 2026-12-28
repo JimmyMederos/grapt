@@ -56,7 +56,11 @@ impl Journey {
         scripts.push(failure);
         scripts.extend(afterwards);
         let provider = ProviderFixture::start(scripts);
-        let mut child = spawn(&root, provider.address);
+        let mut child = process_fixture::spawn_with(
+            &root,
+            provider.address,
+            &[("GRAPT_CONTEXT_COMPILER", "off")],
+        );
         let address = await_ready(&root, &mut child);
         let session = create(address);
         let journey = Self {
