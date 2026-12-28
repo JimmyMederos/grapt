@@ -185,6 +185,7 @@ pub struct StateEngine {
     pub tools: Vec<String>,
     pub atlas: Option<String>,
     pub cli: bool,
+    pub server_guidance: String,
 }
 
 impl StateEngine {
@@ -206,6 +207,10 @@ impl StateEngine {
         text.push_str(&format!(
             " Use {discovery} for exact patterns and filenames or if results are unavailable, stale, or incomplete. Keep live StateEngine SQLite databases strictly read-only."
         ));
+        if !self.server_guidance.is_empty() {
+            text.push('\n');
+            text.push_str(&self.server_guidance);
+        }
         Some(text)
     }
 }
@@ -381,7 +386,7 @@ mod tests {
         let atlas = StateEngine {
             tools: vec!["stateengine_atlas".into()],
             atlas: Some("stateengine_atlas".into()),
-            cli: false,
+            ..Default::default()
         }
         .guidance(pin)
         .unwrap_or_default();

@@ -50,17 +50,17 @@ def service_checks(app, env, repo, service, external, requests):
             assert endpoint.startswith('http://127.0.0.1:')
             query = '?' + urlencode({'location[directory]': str(repo)})
 
-            def api(path, body=None):
+            def api(method, path, body=None):
                 payload = None if body is None else json.dumps(body).encode()
-                request = Request(endpoint + '/api/mcp/' + path + query, payload, headers={
+                request = Request(endpoint + '/api/' + path, payload, method=method, headers={
                     'Authorization': 'Basic ' + auth, 'Content-Type': 'application/json'})
                 with urlopen(request, timeout=12) as reply:
-                    if body is None:
+                    if method == 'GET' or path == 'session':
                         return json.loads(reply.read(1024 * 1024))['data']
                     assert reply.status == 204
 
-            assert not api('configuration')
-            rows = api('inspect')
+            assert not api('GET', 'mcp/configuration' + query)
+            rows = api('GET', 'mcp/inspect' + query)
             if external:
                 assert not rows and not (repo.parent / 'calls').exists(), rows
                 result = subprocess.run([app, 'run', '--service', service, 'hello'], cwd=repo,
@@ -70,11 +70,24 @@ def service_checks(app, env, repo, service, external, requests):
                 return
             live = [r for r in rows if r['server']['status']['status'] == 'connected']
             assert len(live) == 1 and live[0]['tools'] == [{'name': 'stateengine_atlas'}], rows
+            if repo.name == 'durable-seat':
+                # A live service has Atlas, but this durable session owns its seat.
+                session = api('POST', 'session', {
+                    'model': {'providerID': 'openai', 'id': 'gpt-5.6'},
+                    'location': {'directory': str(repo)}})['id']
+                api('PUT', f'session/{session}/instructions/entries/stateengine-identity',
+                    {'value': {'scope': 'incognito', 'agent_id': 'agt_fixture'}})
+                result = subprocess.run([app, 'run', '--service', service, '--session', session, 'hello'],
+                                        cwd=repo, env=env, capture_output=True, timeout=45)
+                assert result.returncode == 0 and requests, result
+                assert 'stateengine-identity' in json.dumps(requests[0]['input'])
+                check_prompt(requests, repo.name, False)
+                return
             if repo.name == 'blocked':
                 blocked = [r for r in rows if r['server']['status']['status'] == 'failed']
                 assert len(blocked) == 1 and not blocked[0]['tools'], rows
                 assert 'require approval' in blocked[0]['server']['status']['error'], rows
-            api('stateengine/configuration', dict(action='set_enabled', enabled=False))
+            api('POST', 'mcp/stateengine/configuration' + query, dict(action='set_enabled', enabled=False))
             saved = json.loads((config / 'grapt.jsonc').read_text())
             assert saved['mcp']['servers']['stateengine'] == {'enabled': False}, saved
         finally:
@@ -92,7 +105,7 @@ def exercise(app, mode):
     environment = dict(TMPDIR=str(root), PATH='/usr/bin:/bin', HOME=str(root / 'home'), TOKIO_WORKER_THREADS='2',
                        GRAPT_STATEENGINE_AUTOSTART='1', GRAPT_TEST_PRIVATE='hidden')
     packaged = mode in ('enabled', 'on-path', 'shadowed', 'filtered')
-    if mode in ('on-path', 'shadowed', 'filtered', 'disabled', 'seat', 'opt-out'):
+    if mode in ('on-path', 'shadowed', 'filtered', 'disabled', 'seat', 'durable-seat', 'opt-out'):
         environment['PATH'] = f"{root}:" + environment['PATH']
     if mode == 'shadowed':
         shadow = root / 'shadow'
@@ -134,7 +147,7 @@ def exercise(app, mode):
 
     with Server(0, dispatch) as server:
         service = profile(root / ('profile-' + mode), server.endpoint)
-        if mode in ('external', 'blocked', 'standalone'):
+        if mode in ('external', 'blocked', 'standalone', 'durable-seat'):
             return service_checks(app, environment, repo, service, mode == 'external', requests)
         if mode == 'remote':
             # Reserve a loopback port without listening, so the authenticated
@@ -202,7 +215,7 @@ if __name__ == '__main__':
         shutil.copyfile(Path(__file__).with_name('auto_mcp_peer.py'), peer)
         peer.chmod(0o700)
         for case in ('refused', 'enabled', 'on-path', 'shadowed', 'filtered',
-                     'disabled', 'volatile', 'opt-out', 'seat', 'empty',
+                     'disabled', 'volatile', 'opt-out', 'seat', 'durable-seat', 'empty',
                      'fail', 'bidi', 'remote', 'external', 'standalone', 'blocked'):
             try:
                 exercise(binary, case)

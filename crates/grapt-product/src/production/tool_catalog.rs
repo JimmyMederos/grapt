@@ -13,7 +13,7 @@ pub(super) struct ToolOfferings {
     pub(super) text_only: bool,
     pub(super) policy: Option<crate::permission_preset::ResolvedPolicy>,
     pub(super) shell_description: Option<String>,
-    stateengine_cli: bool,
+    pub(super) stateengine_cli: bool,
 }
 
 impl super::ProductPlan {
@@ -110,10 +110,10 @@ impl ToolOfferings {
     pub(super) fn stateengine(
         &self,
         offered: &[ToolDefinition],
-    ) -> grapt_extensions::instructions::StateEngine {
+    ) -> Result<grapt_extensions::instructions::StateEngine, PlanRefusal> {
         let mut peer = grapt_extensions::instructions::StateEngine::default();
         if self.text_only || self.published.refresh_failed {
-            return peer;
+            return Ok(peer);
         }
         for tool in offered {
             let Some(route) = self
@@ -132,13 +132,17 @@ impl ToolOfferings {
         peer.cli = self.stateengine_cli
             && peer.tools.iter().any(|name| name == "stateengine_atlas")
             && self.policy.as_ref().is_none_or(|policy| {
-                crate::tools::selection::policy_permits_builtin(policy, "shell")
+                policy.mode != grapt_types::SessionMode::Plan
+                    && crate::tools::selection::policy_permits_builtin(policy, "shell")
             });
-        peer
+        if !peer.tools.is_empty() {
+            peer.server_guidance = self.mcp_guidance(true)?;
+        }
+        Ok(peer)
     }
 
-    pub(super) fn mcp_guidance(&self) -> Result<String, PlanRefusal> {
-        guidance(&self.published, self.policy.as_ref())
+    pub(super) fn mcp_guidance(&self, stateengine: bool) -> Result<String, PlanRefusal> {
+        guidance(&self.published, self.policy.as_ref(), stateengine)
             .map_err(|detail| PlanRefusal::new(detail.to_string(), None))
     }
 
@@ -163,10 +167,7 @@ impl ToolOfferings {
         let frozen = instructions.and_then(|instructions| instructions.tools.frozen.as_deref());
         let stateengine =
             instructions.and_then(|instructions| instructions.tools.stateengine.as_deref());
-        // Before the first separate peer record the whole recorded header
-        // still belongs to the old prefix, including a possible empty list.
-        let legacy = instructions.is_some() && stateengine.is_none();
-        let catalog = if self.published.refresh_failed || legacy {
+        let catalog = if self.published.refresh_failed {
             frozen.unwrap_or_default()
         } else {
             // A newly available peer or a list change can change membership
@@ -175,11 +176,19 @@ impl ToolOfferings {
                 .filter(|prior| same_membership(prior, offered))
                 .unwrap_or(offered)
         };
+        let pinned = stateengine.unwrap_or_default();
+        let plugins = live(&self.published).filter(|tool| {
+            if pinned.iter().any(|held| held.name == tool.name) {
+                excluded.push((tool.name.clone(), "a pinned MCP tool answers to its name"));
+                return false;
+            }
+            true
+        });
         let external: Vec<ToolDefinition> = catalog
             .iter()
             .cloned()
-            .chain(stateengine.unwrap_or_default().iter().cloned())
-            .chain(live(&self.published).cloned())
+            .chain(pinned.iter().cloned())
+            .chain(plugins.cloned())
             .collect();
         // Apply case-insensitive external collision filtering for closed or
         // renamed lenses; open canonical@1/@2 preserve publication's exact-match
@@ -275,13 +284,16 @@ pub(super) fn live(published: &PublishedTools) -> impl Iterator<Item = &ToolDefi
         .filter(|tool| !published.routes.contains_key(&tool.name))
 }
 
-pub(super) fn guidance(
+fn guidance(
     published: &PublishedTools,
     policy: Option<&crate::permission_preset::ResolvedPolicy>,
+    stateengine: bool,
 ) -> Result<String, ToolCatalogError> {
     let servers: Vec<_> = published
         .instructions
         .iter()
+        // Direct peer instructions travel with the pinned tool definitions.
+        .filter(|(server, _)| (server.as_str() == "stateengine") == stateengine)
         .filter(|(server, _)| {
             let can_execute = !published.codemode_servers.contains(*server)
                 || policy.is_none_or(|policy| !policy.withholds("execute"));

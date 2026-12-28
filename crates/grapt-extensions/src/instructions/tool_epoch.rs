@@ -165,7 +165,7 @@ pub(super) fn decode(value: &str) -> Result<Vec<ToolDefinition>, InstructionsErr
 
 pub(super) fn update(value: &str) -> String {
     format!(
-        "MCP catalog update. Use the tools offered in this request and the current \
-         parameter schemas below. Tools absent from the current catalog are unavailable.\n{value}"
+        "MCP catalog update. Use the tools offered in this request with the live \
+         MCP schemas below. Separately pinned tools are unchanged.\n{value}"
     )
 }

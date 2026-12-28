@@ -53,6 +53,13 @@ impl std::fmt::Debug for Environment {
     }
 }
 
+/// Linux gives the command a private /tmp. Deny mounts also hide host
+/// executables even though discovery can read them outside the sandbox.
+fn visible_in_sandbox(path: &Path, denied: &[PathBuf]) -> bool {
+    !(cfg!(target_os = "linux") && path.starts_with("/tmp"))
+        && !denied.iter().any(|root| path.starts_with(root))
+}
+
 impl Environment {
     pub(crate) fn read(
         service: &Path,
@@ -200,6 +207,8 @@ impl Environment {
 
     /// A sibling started by absolute path need not be on the agent's PATH.
     /// Fail closed on relative entries, unreadable paths and earlier shadows.
+    /// The installed bin/se launcher selects a version at invocation time.
+    /// Neither its path nor a symlink to it proves it runs this exact payload.
     /// Windows command lookup also consults the working directory and PATHEXT,
     /// so only advertise MCP there.
     pub(crate) fn calls_stateengine(&self, program: &Path) -> bool {
@@ -225,7 +234,18 @@ impl Environment {
                             return false;
                         }
                     }
-                    return file.is_file() && candidate == program;
+                    if !file.is_file() || candidate != program {
+                        return false;
+                    }
+                    return self.sandbox().is_none_or(|plan| {
+                        // Check both spellings: a visible alias can resolve
+                        // into a private mount or a denied credential store.
+                        let denied = plan.policy().denied_paths;
+                        visible_in_sandbox(program, &denied)
+                            && program
+                                .canonicalize()
+                                .is_ok_and(|path| visible_in_sandbox(&path, &denied))
+                    });
                 }
             }
         }

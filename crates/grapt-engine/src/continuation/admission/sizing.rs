@@ -227,6 +227,19 @@ pub fn output_reserve(request: &ProviderRequest, budget: u64) -> u32 {
     }
 }
 
+/// Can uncalibrated admission charge the fixed instructions and tools a
+/// unit per byte and still carry the summary we budget for? A slightly
+/// smaller prefix can make a previously usable small window impossible to
+/// compact. Admission, trim and the rebuilt request must agree on this test.
+/// The actual history and summary are still charged in full.
+pub fn envelope_fits(units: u64, reserve: u32, budget: u64) -> bool {
+    fits(
+        units.saturating_add(u64::from(summary_output_reserve(budget))),
+        reserve,
+        budget,
+    )
+}
+
 /// Admission compares an input count with the model's advertised maximum
 /// (`budget`) minus the output reserve and headroom: the operating threshold.
 /// The maximum itself is never lowered.

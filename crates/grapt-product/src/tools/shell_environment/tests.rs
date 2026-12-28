@@ -10,6 +10,26 @@ use grapt_runtime::BoundedToolInput;
 use grapt_types::SessionId;
 
 #[test]
+fn stateengine_shell_visibility_respects_private_mounts() {
+    use super::visible_in_sandbox;
+    use std::path::Path;
+    let denied = ["/service".into(), "/home/user/.ssh".into()];
+    assert!(!visible_in_sandbox(Path::new("/service/bin/se"), &denied));
+    assert!(!visible_in_sandbox(
+        Path::new("/home/user/.ssh/se"),
+        &denied
+    ));
+    assert!(visible_in_sandbox(
+        Path::new("/service-local/bin/se"),
+        &denied
+    ));
+    assert_eq!(
+        visible_in_sandbox(Path::new("/tmp/bin/se"), &denied),
+        !cfg!(target_os = "linux")
+    );
+}
+
+#[test]
 fn file_grant_cannot_fall_back_to_an_msys_shell() -> Result<(), String> {
     let scratch = super::super::tests::Scratch::new()?;
     let workspace = scratch.0.join("workspace");

@@ -2675,7 +2675,9 @@ fn stateengine_needs_an_eligible_authorized_route() -> Result<(), Box<dyn std::e
         let offered = offerings
             .eligible_offered(&mut Vec::new())
             .map_err(|error| error.detail)?;
-        Ok(offerings.stateengine(&offered))
+        Ok(offerings
+            .stateengine(&offered)
+            .map_err(|error| error.detail)?)
     };
     assert_eq!(peer(&offerings)?.tools, [name]);
     assert!(peer(&offerings)?.atlas.is_none());
@@ -2692,6 +2694,32 @@ fn stateengine_needs_an_eligible_authorized_route() -> Result<(), Box<dyn std::e
     assert!(peer(&ToolOfferings::new(Arc::new(unrelated)))?
         .tools
         .is_empty());
+    Ok(())
+}
+
+#[test]
+fn plan_mode_never_advertises_the_peer_cli() -> Result<(), Box<dyn std::error::Error>> {
+    let atlas = grapt_provider::ToolDefinition {
+        name: "stateengine_atlas".into(),
+        input_format: grapt_provider::ToolInputFormat::Json,
+        description: None,
+        input_schema: "{}".into(),
+    };
+    let published = publication("stateengine", vec![atlas], false)?;
+    let mut offerings = super::tool_catalog::ToolOfferings::new(Arc::new(published));
+    offerings.stateengine_cli = true;
+    let mut policy = openai_test_policy(None);
+    for mode in [
+        grapt_types::SessionMode::Implement,
+        grapt_types::SessionMode::Plan,
+    ] {
+        policy.mode = mode;
+        offerings.policy = Some(policy.clone());
+        let peer = offerings
+            .stateengine(&offerings.published.definitions)
+            .map_err(|e| e.detail)?;
+        assert_eq!(peer.cli, mode == grapt_types::SessionMode::Implement);
+    }
     Ok(())
 }
 

@@ -300,11 +300,11 @@ impl ProductPlan {
         let Some(instructions) = &self.prompt_context.instructions else {
             return Ok(None);
         };
-        let mcp_guidance = self.offerings.mcp_guidance()?;
+        let mcp_guidance = self.offerings.mcp_guidance(false)?;
         let prepared = instructions
             .refresh_with_catalog(
                 Some((offered, self.offerings.published.refresh_failed)),
-                Some((&mcp_guidance, self.offerings.stateengine(offered))),
+                Some((&mcp_guidance, self.offerings.stateengine(offered)?)),
                 lens,
             )
             .map_err(|error| {
@@ -316,7 +316,7 @@ impl ProductPlan {
             })?;
         // The pinned definitions replace this peer only. Execution still
         // checks the live routes and permissions for every call.
-        if prepared.tools.stateengine.is_some() {
+        if prepared.tools.stateengine.is_some() || prepared.tools.frozen.is_none() {
             offered.retain(|tool| !self.offerings.stateengine_route(&tool.name));
         }
         Ok(Some(prepared))
