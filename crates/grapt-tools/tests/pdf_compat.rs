@@ -3,6 +3,8 @@ use flate2::{write::ZlibEncoder, Compression};
 use grapt_tools::pdf::{read_page_report, PageRange, PdfError};
 use std::io::Write;
 
+#[path = "pdf_compat/aes256.rs"]
+mod aes256;
 #[path = "pdf_compat/metrics.rs"]
 mod metrics;
 
@@ -533,16 +535,6 @@ fn only_range_ends_are_clamped() -> TestResult {
             })
         ));
     }
-    Ok(())
-}
-
-#[test]
-fn unsupported_encryption_does_not_imply_a_bad_password() -> TestResult {
-    let pdf = classic(&[CATALOG,PAGES,PAGE],
-        "/ID [<01> <01>] /Encrypt << /Filter /Standard /V 5 /R 6 /CF << /StdCF << /CFM /AESV3 >> >> >>")?;
-    assert!(
-        matches!(read_page_report(&pdf, &PageRange::parse("1")?), Err(PdfError::Unsupported(reason)) if reason.contains("AES-256"))
-    );
     Ok(())
 }
 

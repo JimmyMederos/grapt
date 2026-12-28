@@ -78,10 +78,25 @@ pub(super) fn decode(
             }
             Some(b"ASCIIHexDecode" | b"AHx") => ascii_hex(&bytes, budget)?,
             Some(b"ASCII85Decode" | b"A85") => ascii85(&bytes, budget)?,
+            Some(b"Crypt") if i == 0 && identity(params) => {
+                take_budget(budget, bytes.len(), PdfError::StreamBudgetExceeded)?;
+                bytes
+            }
             _ => return Err(PdfError::Unsupported("stream filter")),
         };
     }
     Ok(bytes)
+}
+
+/// Whether Crypt parameters select the Identity filter, which is the default.
+fn identity(params: Option<&Value>) -> bool {
+    match params {
+        None | Some(Value::Null) => true,
+        Some(Value::Dict(params)) => params
+            .get(b"Name".as_slice())
+            .is_none_or(|name| name.name() == Some(b"Identity")),
+        Some(_) => false,
+    }
 }
 
 fn ascii_hex(raw: &[u8], budget: &Cell<usize>) -> Result<Vec<u8>, PdfError> {
