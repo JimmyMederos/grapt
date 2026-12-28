@@ -26,6 +26,10 @@ for _ in range(64):
     if method == 'initialize':
         value = dict(protocolVersion=request['params']['protocolVersion'], capabilities={'tools': {}},
                      serverInfo=dict(name='producer-version-fixture', version=generation))
+    elif method == 'tools/list' and generation == 'empty':
+        value = dict(tools=[])
+    elif method == 'tools/list' and generation == 'atlas':
+        value = dict(tools=[dict(name='atlas', description='Pinned navigation', inputSchema={'type': 'object'})])
     elif method == 'tools/list' and generation.startswith('cache-order-'):
         names = ['sort_fixture_a', 'sort_fixture_z']
         if generation.endswith('-z'):

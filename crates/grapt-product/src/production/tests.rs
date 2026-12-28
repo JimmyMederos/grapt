@@ -2690,6 +2690,27 @@ fn stateengine_needs_an_eligible_authorized_route() -> Result<(), Box<dyn std::e
     assert!(peer(&ToolOfferings::new(Arc::new(published)))?
         .tools
         .is_empty());
+    let mut wrapped = publication("stateengine", vec![definition.clone()], false)?;
+    wrapped
+        .instructions
+        .insert("stateengine".into(), "wrapped guidance".into());
+    wrapped.codemode_servers.insert("stateengine".into());
+    let wrapped = ToolOfferings::new(Arc::new(wrapped));
+    assert!(wrapped
+        .mcp_guidance(false)
+        .map_err(|e| e.detail)?
+        .contains("wrapped guidance"));
+    assert!(peer(&wrapped)?.server_guidance.is_empty());
+    let execute = wrapped
+        .eligible_offered(&mut Vec::new())
+        .map_err(|e| e.detail)?;
+    let vocab = |tools: &[_]| {
+        grapt_engine::tool_lens::LensVocabulary::canonical()
+            .with_external_restrictions(wrapped.external_restrictions(tools, None))
+    };
+    assert!(vocab(&execute).external_unavailable(name, false));
+    assert!(!vocab(&execute).external_unavailable(name, true));
+    assert!(vocab(&[]).external_unavailable(name, true));
     let unrelated = publication("other", vec![definition], false)?;
     assert!(peer(&ToolOfferings::new(Arc::new(unrelated)))?
         .tools

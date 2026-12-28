@@ -270,7 +270,10 @@ impl ProductPlan {
             }
         }
         within_capacity(tools, native_reserved, excluded);
-        let final_vocab = compiled_lens.vocabulary().retain_offered(tools);
+        let final_vocab = compiled_lens
+            .vocabulary()
+            .retain_offered(tools)
+            .with_external_restrictions(self.offerings.external_restrictions(tools, instructions));
         let force_reasoning_content =
             self.sync_lens_vocab(compiled_lens.pin(), &final_vocab, target, !tools.is_empty());
         Ok((final_vocab, force_reasoning_content))
@@ -301,6 +304,14 @@ impl ProductPlan {
             instructions.map_or((&[][..], &[][..]), |prepared| prepared.next_epoch(epochs));
         let diagnosis = &self.admission.diagnosis;
         diagnosis.record_prefix_growth(growth.to_vec());
+        if let Some(tools) = instructions.map(|prepared| &prepared.tools) {
+            if let Some(next) = &tools.next_stateengine {
+                diagnosis.record_tool_replacement(
+                    tools.stateengine.as_deref().unwrap_or_default(),
+                    next,
+                );
+            }
+        }
         update
     }
 

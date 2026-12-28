@@ -108,6 +108,17 @@ pub fn prepare(
         .get(&key(STATEENGINE)?)
         .map(|value| super::tool_epoch::decode(value))
         .transpose()?;
+    for change in held_back {
+        match change {
+            InstructionChange::Value(value) if value.key.as_str() == STATEENGINE => {
+                tools.next_stateengine = Some(tool_epoch::decode(&value.value)?);
+            }
+            InstructionChange::Removed { key } if key.as_str() == STATEENGINE => {
+                tools.next_stateengine = Some(Vec::new());
+            }
+            _ => {}
+        }
+    }
     let current_tools = current
         .iter()
         .find(|(key, _)| key.as_str() == CURRENT)

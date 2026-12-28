@@ -55,6 +55,7 @@ impl InstructionRefresh {
         let lens_index = recorded_keys.len();
         recorded_keys.push(LensEpoch::key()?);
         recorded_keys.push(key(tool_epoch::STATEENGINE)?);
+        recorded_keys.push(key(tool_epoch::FROZEN)?);
         let (memory_content, memory_unavailable) = match project_memory {
             ProjectMemoryLoad::Loaded(content) => (content, None),
             ProjectMemoryLoad::Unavailable(reason) => (None, Some(reason)),
@@ -193,7 +194,11 @@ fn append_recorded_observations(
         (None, false) => SourceObservation::RemovedAtEpochStart { key: source },
     });
     if let Some(catalog) = catalog {
-        observations.extend(catalog.observations(recorded.get(lens_index + 1), changes_prefix)?);
+        observations.extend(catalog.observations(
+            recorded.get(lens_index + 1),
+            recorded.get(lens_index + 2),
+            changes_prefix,
+        )?);
     }
     let key = key("core/surface")?;
     let value = InstructionValue::Text(SURFACE.to_owned());

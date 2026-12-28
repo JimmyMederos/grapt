@@ -2,6 +2,7 @@
 //! The Session instruction epoch retains this value; routes remain execution-owned.
 use std::sync::Arc;
 
+use grapt_engine::tool_lens::ExternalRestriction;
 use grapt_extensions::mcp::PublishedTools;
 use grapt_provider::ToolDefinition;
 use grapt_runtime::PlanRefusal;
@@ -146,6 +147,46 @@ impl ToolOfferings {
             .map_err(|detail| PlanRefusal::new(detail.to_string(), None))
     }
 
+    /// Dispatch uses the same live publication as planning, but a name in
+    /// the final header need not belong to its live claimant. Carry refusals
+    /// with the execution's vocabulary, including post-hook withdrawals.
+    pub(super) fn external_restrictions(
+        &self,
+        tools: &[ToolDefinition],
+        instructions: Option<&crate::instructions::PreparedInstructions>,
+    ) -> std::collections::BTreeMap<String, ExternalRestriction> {
+        let offered: std::collections::BTreeSet<_> =
+            tools.iter().map(|tool| tool.name.as_str()).collect();
+        let mut restrictions = std::collections::BTreeMap::new();
+        for tool in &self.published.definitions {
+            let name = &tool.name;
+            if !offered.contains(name.as_str()) {
+                let nested = offered.contains(crate::tools::EXECUTE_TOOL)
+                    && self.published.routes.get(name).is_some_and(|route| {
+                        self.published.codemode_servers.contains(&route.server)
+                    });
+                restrictions.insert(
+                    name.clone(),
+                    if nested {
+                        ExternalRestriction::NestedOnly
+                    } else {
+                        ExternalRestriction::Unavailable
+                    },
+                );
+            }
+        }
+        if let Some(pinned) = instructions.and_then(|i| i.tools.stateengine.as_deref()) {
+            for tool in pinned {
+                if !self.stateengine_route(&tool.name)
+                    || self.published.codemode_servers.contains("stateengine")
+                {
+                    restrictions.insert(tool.name.clone(), ExternalRestriction::Unavailable);
+                }
+            }
+        }
+        restrictions
+    }
+
     /// Assemble built-ins, frozen or offered MCP catalog, and live routes,
     /// applying shell description override, permission withholding, and
     /// text-only suppression.
@@ -177,19 +218,16 @@ impl ToolOfferings {
                 .unwrap_or(offered)
         };
         let pinned = stateengine.unwrap_or_default();
-        let plugins = live(&self.published).filter(|tool| {
+        let mut unshadowed = |tool: &&ToolDefinition| {
             if pinned.iter().any(|held| held.name == tool.name) {
                 excluded.push((tool.name.clone(), "a pinned MCP tool answers to its name"));
                 return false;
             }
             true
-        });
-        let external: Vec<ToolDefinition> = catalog
-            .iter()
-            .cloned()
-            .chain(pinned.iter().cloned())
-            .chain(plugins.cloned())
-            .collect();
+        };
+        let mut external: Vec<_> = catalog.iter().filter(&mut unshadowed).cloned().collect();
+        external.extend_from_slice(pinned);
+        external.extend(live(&self.published).filter(unshadowed).cloned());
         // Apply case-insensitive external collision filtering for closed or
         // renamed lenses; open canonical@1/@2 preserve publication's exact-match
         // rules and never drop case-variant MCP/plugin tools mid-session.
@@ -293,7 +331,9 @@ fn guidance(
         .instructions
         .iter()
         // Direct peer instructions travel with the pinned tool definitions.
-        .filter(|(server, _)| (server.as_str() == "stateengine") == stateengine)
+        .filter(|(server, _)| {
+            (server.as_str() == "stateengine" && !published.codemode_servers.contains(server.as_str())) == stateengine
+        })
         .filter(|(server, _)| {
             let can_execute = !published.codemode_servers.contains(*server)
                 || policy.is_none_or(|policy| !policy.withholds("execute"));

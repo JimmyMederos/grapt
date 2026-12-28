@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use super::InstructionsError;
 
-pub(super) const FROZEN: &str = "core/mcp-tool-epoch";
+pub const FROZEN: &str = "core/mcp-tool-epoch";
 pub(super) const CURRENT: &str = "core/mcp-tools";
 /// Unlike other MCP membership, the direct StateEngine definitions move
 /// with their instruction. An empty list pins absence as well.
@@ -33,6 +33,8 @@ pub struct SessionTools {
     pub frozen: Option<Vec<ToolDefinition>>,
     /// None for an older open epoch whose header predates the separate source.
     pub stateengine: Option<Vec<ToolDefinition>>,
+    /// Pending replacement for pre-commit sizing only, never dispatch.
+    pub next_stateengine: Option<Vec<ToolDefinition>>,
     /// Which built-in tools it advertises; unread until a refresh reads it.
     pub epoch: super::BuiltinEpoch,
     /// Pinned ToolLens epoch for this Session; derived from `epoch` when absent.
@@ -44,6 +46,7 @@ impl SessionTools {
         Self {
             frozen,
             stateengine: None,
+            next_stateengine: None,
             epoch: super::BuiltinEpoch::Unreadable,
             lens: super::LensEpoch::Unreadable,
         }
@@ -109,6 +112,7 @@ impl Catalog {
     pub fn observations(
         self,
         prior: Option<&grapt_session::instruction::RecordedValue>,
+        frozen: Option<&grapt_session::instruction::RecordedValue>,
         changes_prefix: bool,
     ) -> Result<Vec<SourceObservation>, InstructionsError> {
         let pinned = |key, value| {
@@ -125,11 +129,20 @@ impl Catalog {
             prior,
             Some(grapt_session::instruction::RecordedValue::Absent)
         );
+        // A legacy header still carries the old schemas. Keep publishing
+        // ordinary schema updates until both records migrate at the boundary.
+        let legacy_header = matches!(
+            frozen,
+            Some(grapt_session::instruction::RecordedValue::Present(_))
+        );
         for (name, value) in [(FROZEN, self.ordinary.clone()), (CURRENT, self.ordinary)] {
             let key = super::key(name)?;
             result.push(match (upgrading, self.failed) {
                 (true, true) if changes_prefix => SourceObservation::Removed { key },
                 (true, true) => SourceObservation::RemovedAtEpochStart { key },
+                (true, false) if name == CURRENT && legacy_header => {
+                    SourceObservation::Available { key, value }
+                }
                 (true, false) => pinned(key, value),
                 (false, true) => SourceObservation::Unavailable { key },
                 (false, false) if name == FROZEN => SourceObservation::AvailableOnce { key, value },

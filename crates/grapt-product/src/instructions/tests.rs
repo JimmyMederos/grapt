@@ -1366,7 +1366,14 @@ fn stateengine_guidance_and_header_follow_the_same_epoch() -> TestResult {
     })?;
     let mut tools = catalog(r#"{"type":"object"}"#);
     tools[0].name = "stateengine_atlas".into();
+    let mut other_tool = tools[0].clone();
+    other_tool.name = "stateengine_foo_bar".into();
+    tools.push(other_tool.clone());
     let mut live = publication("stateengine", tools.clone(), false)?;
+    live.routes
+        .get_mut(&other_tool.name)
+        .ok_or("peer route")?
+        .tool = grapt_mcp::McpToolName::new("foo_bar").ok_or("peer name")?;
     live.instructions
         .insert("stateengine".into(), "peer initialization".into());
     let absent = plan_published(&fixture, Default::default())?;
@@ -1393,18 +1400,31 @@ fn stateengine_guidance_and_header_follow_the_same_epoch() -> TestResult {
         .instructions
         .insert("stateengine".into(), "changed initialization".into());
     assert_eq!(plan_published(&fixture, changed)?.input, first.input);
+    // Underscore qualification makes stateengine.foo_bar and
+    // stateengine_foo.bar indistinguishable on the wire.
+    other_tool.description = Some("ordinary replacement".into());
+    let mut other = publication("stateengine_foo", vec![other_tool], false)?;
+    other
+        .routes
+        .get_mut("stateengine_foo_bar")
+        .ok_or("ordinary route")?
+        .tool = grapt_mcp::McpToolName::new("bar").ok_or("ordinary name")?;
+    assert_eq!(plan_published(&fixture, other)?.tools, first.tools);
     let mut plugin = live.clone();
     plugin.routes.clear();
+    plugin.definitions.truncate(1);
     plugin.definitions[0].description = Some("plugin replacement".into());
     assert_eq!(plan_published(&fixture, plugin)?.tools, first.tools);
     let session = fixture.effective.session.clone();
     fixture.on_writer(move |inbox| {
         let notices = grapt_session::notice::read_notices(inbox.store().connection(), &session)?;
-        assert!(notices
-            .tool_excluded
-            .iter()
-            .flat_map(|n| &n.excluded)
-            .any(|tool| tool.name == "stateengine_atlas" && tool.reason.contains("pinned")));
+        for name in ["stateengine_foo_bar", "stateengine_atlas"] {
+            assert!(notices
+                .tool_excluded
+                .iter()
+                .flat_map(|n| &n.excluded)
+                .any(|tool| tool.name == name && tool.reason.contains("pinned")));
+        }
         Ok(())
     })?;
     fixture.reopen("stateengine-reopen")?;
@@ -1490,6 +1510,71 @@ fn stateengine_tracks_the_effective_lens_and_an_upgrade_keeps_the_old_base() -> 
         .effective
         .refresh_with_catalog(Some((&[], false)), None, canonical)?;
     assert_eq!(held(&fixture, "core/stateengine")?, None);
+    Ok(())
+}
+
+#[test]
+fn pending_peer_schemas_are_sized_once_in_the_rebuilt_header() -> TestResult {
+    use crate::continuation::admission::DiagnosisSlot;
+    use grapt_provider::ProtocolFamily::ChatGptCodex;
+    let fixture = Fixture::new()?;
+    let sized = |bytes| -> TestResult<_> {
+        let slot = DiagnosisSlot::default();
+        let route = (
+            ChatGptCodex,
+            crate::production::tests::projection_targets(ChatGptCodex)?,
+        );
+        let mut tools = catalog(
+            &serde_json::json!({"type":"object","description":"x".repeat(bytes)}).to_string(),
+        );
+        tools[0].name = "stateengine_atlas".into();
+        let live = publication("stateengine", tools, false)?;
+        let request = plan_in(&fixture, live, route, None, slot.clone(), false)?;
+        let size = slot
+            .rebuilt_wire_bytes(&[])
+            .map_err(|e| format!("{e:?}"))?
+            .ok_or("size")?;
+        Ok((request.tools().to_vec(), size))
+    };
+    let absent = plan_published(&fixture, Default::default())?;
+    let (pending, small) = sized(80)?;
+    let (larger, big) = sized(8080)?;
+    assert_eq!(pending, absent.tools);
+    assert_eq!(pending, larger);
+    assert_eq!(big - small, 8000);
+    compact(&fixture, "evt_peer_schema", 2000)?;
+    let (current, actual) = sized(8080)?;
+    assert_ne!(current, absent.tools);
+    assert_eq!(actual, big);
+    let (held, grown) = sized(16080)?;
+    assert_eq!(held, current);
+    assert_eq!(grown - actual, 8000);
+    Ok(())
+}
+
+#[test]
+fn legacy_schema_changes_reach_the_prompt_beside_the_frozen_header() -> TestResult {
+    let fixture = upgraded(lens(
+        LensId::Canonical,
+        HostShell::PosixSh,
+        ModelToolFamily::GptCodex,
+    ))?;
+    let old =
+        r#"[{"name":"fixture_lookup","description":null,"input_schema":"{}","grammar":null}]"#;
+    fixture.record(
+        "evt_legacy_schema",
+        1_001,
+        vec![held_value(tool_epoch::FROZEN, old)?],
+    )?;
+    let changed = catalog(r#"{"type":"object","description":"new schema"}"#);
+    let request = planned_catalog_request(&fixture, changed, false)?;
+    let tool = request
+        .tools
+        .iter()
+        .find(|tool| tool.name == "fixture_lookup")
+        .ok_or("missing")?;
+    assert_eq!(tool.input_schema, "{}");
+    assert!(says(&request.input, "MCP catalog update") && says(&request.input, "new schema"));
     Ok(())
 }
 

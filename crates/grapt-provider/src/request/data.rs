@@ -613,6 +613,10 @@ impl ProviderRequest {
         on_provider_request!(self, |request| &request.tools)
     }
 
+    pub fn tools_mut(&mut self) -> &mut Vec<ToolDefinition> {
+        on_provider_request!(self, |request| &mut request.tools)
+    }
+
     pub fn tool_choice(&self) -> Option<&ToolChoice> {
         on_provider_request!(self, |request| request.tool_choice.as_ref())
     }
