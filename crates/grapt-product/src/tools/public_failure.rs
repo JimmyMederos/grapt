@@ -29,6 +29,12 @@ pub(crate) fn detail<'a>(tool: &str, action: Option<&str>, detail: &'a str) -> O
     if action.is_none() && catalog::repair_schemas().is_public_refusal(tool, detail) {
         return Some(detail);
     }
+    if tool == super::WRITE_TOOL && action.is_none() {
+        let cause = detail
+            .strip_prefix("tool preparation failed: ")
+            .unwrap_or(detail);
+        return exact(cause, [super::coding::CodingError::CreateOnly]);
+    }
     let expected = match tool {
         READ_PDF_TOOL | READ_NOTEBOOK_TOOL => "read",
         EDIT_NOTEBOOK_TOOL | EDIT_TOOL => EDIT_TOOL,
@@ -194,6 +200,12 @@ fn notebook(cause: &str, editing: bool) -> Option<&str> {
 
 fn edit(cause: &str) -> Option<&str> {
     use super::effects::EditEffectError;
+    if cause.starts_with("edit_file Target not found in ") {
+        return Some("edit_file Target was not found. Reread the file and copy the exact text.");
+    }
+    if cause.starts_with("edit_file Target occurs ") {
+        return Some("edit_file Target must be unique unless ReplaceAll=true.");
+    }
     if cause.starts_with("edit old_text not found in ")
         && cause.ends_with("; reread the file and copy the exact text")
     {

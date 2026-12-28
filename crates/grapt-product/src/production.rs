@@ -115,6 +115,7 @@ impl InstructionContext {
 pub(crate) struct ProductPlan {
     tool_lens: grapt_types::tool_lens::LensSelection,
     ephemeral: bool,
+    shell_continuation: bool,
     retry_feedback: Option<super::session_status::RetryFeedback>,
     route: PlanRoute,
     service_tier: Option<grapt_provider::ServiceTier>,
@@ -437,7 +438,8 @@ impl ProductPlan {
         )
     }
 
-    pub(crate) fn with_ephemeral(mut self, ephemeral: bool) -> Self {
+    pub(crate) fn with_execution_mode(mut self, ephemeral: bool, child: bool) -> Self {
+        self.shell_continuation = !ephemeral && !child;
         self.ephemeral = ephemeral;
         self
     }
@@ -483,6 +485,7 @@ impl ProductPlan {
     ) -> Self {
         Self {
             ephemeral: false,
+            shell_continuation: false,
             tool_lens: Default::default(),
             retry_feedback: None,
             route,
@@ -516,6 +519,7 @@ impl ProductPlan {
     ) -> Self {
         Self {
             ephemeral: false,
+            shell_continuation: false,
             tool_lens: Default::default(),
             retry_feedback: None,
             route,

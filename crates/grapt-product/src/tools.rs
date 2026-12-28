@@ -153,6 +153,7 @@ pub(super) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 const READ_MAX_LINE: u64 = 1_000_000_000;
 /// Lines in one read page by default, and the most a read may ask for.
 const READ_PAGE_LINES: u64 = read_window::READ_LINES;
+const _: () = assert!(READ_PAGE_LINES == grapt_types::tool_lens::arguments::READ_PAGE_LINES);
 const SHELL_STREAM_MAX_BYTES: usize = 512 * 1_024;
 const SHELL_DEFAULT_TIMEOUT_MS: u64 = 120_000;
 const SHELL_MAX_TIMEOUT_MS: u64 = 600_000;
@@ -407,6 +408,8 @@ pub(in crate::tools) enum Readable {
 }
 
 struct ToolRunOptions {
+    /// Direct write intent survives input rewrites by hooks.
+    create_only: bool,
     machine_output: bool,
     /// True for CodeMode (`execute`) nested calls and outside-turn runs (user
     /// shell, plugin host effects), which always speak canonical tools and are

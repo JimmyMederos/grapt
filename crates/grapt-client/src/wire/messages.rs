@@ -99,6 +99,32 @@ pub struct DurableTool {
     pub progress: Vec<grapt_api::wire::ToolProgressEntry>,
 }
 
+impl DurableTool {
+    pub(crate) fn canonical_name(&self) -> &str {
+        grapt_types::tool_lens::arguments::recorded_tool(&self.name)
+    }
+
+    /// History retains the raw wire object but has no separate lens pin.
+    /// Resolve its fields against the recorded tool without altering detail.
+    pub(crate) fn recorded_input(&self) -> Option<serde_json::Value> {
+        use serde_json::{Map, Value};
+        let raw = match &self.state {
+            DurableToolState::Streaming { input }
+            | DurableToolState::Running { input }
+            | DurableToolState::Completed { input, .. }
+            | DurableToolState::Error { input, .. } => input,
+        };
+        let fields: Map<String, Value> = serde_json::from_str(raw).ok()?;
+        grapt_types::tool_lens::arguments::recorded_arguments(
+            None,
+            &self.name,
+            fields,
+            Value::as_u64,
+        )
+        .map(Value::Object)
+    }
+}
+
 /// Where a tool call had got to when the record was written.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DurableToolState {

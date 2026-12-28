@@ -555,11 +555,11 @@ fn extract_active_files(receipts: &[SettledToolReceipt]) -> Vec<(String, FileRol
     let mut roles: BTreeMap<String, FileRole> = BTreeMap::new();
     let mut ordered = Vec::new();
     for receipt in receipts {
+        let tool = grapt_types::tool_lens::arguments::recorded_tool(&receipt.tool);
         let is_mutation = matches!(
-            receipt.tool.to_ascii_lowercase().as_str(),
+            tool.to_ascii_lowercase().as_str(),
             "edit"
                 | "write"
-                | "write_file"
                 | "str_replace"
                 | "multiedit"
                 | "patch"
@@ -568,7 +568,7 @@ fn extract_active_files(receipts: &[SettledToolReceipt]) -> Vec<(String, FileRol
         );
         let multi_op_failed =
             receipt.is_failure && is_multi_op_patch(&receipt.tool, &receipt.arguments);
-        for path in paths_from_arguments(&receipt.arguments) {
+        for path in paths_from_arguments(tool, &receipt.arguments) {
             let current = roles.get(&path).copied();
             let Some(next) = (if is_mutation {
                 if receipt.effect_unknown || multi_op_failed {
@@ -610,15 +610,24 @@ fn push_valid_path(paths: &mut Vec<String>, raw: &str) {
     }
 }
 
-fn paths_from_arguments(arguments: &str) -> Vec<String> {
+fn paths_from_arguments(tool: &str, arguments: &str) -> Vec<String> {
     let mut paths = Vec::new();
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(arguments) else {
+    let Ok(fields) = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(arguments)
+    else {
         return paths;
     };
-    let Some(object) = value.as_object() else {
+    let Some(object) = grapt_types::tool_lens::arguments::recorded_arguments(
+        None,
+        tool,
+        fields,
+        serde_json::Value::as_u64,
+    ) else {
         return paths;
     };
     for key in ["path", "file_path", "filePath", "target", "file"] {
+        if key == "target" && matches!(tool, "edit" | "send_message") {
+            continue;
+        }
         if let Some(raw) = object.get(key).and_then(serde_json::Value::as_str) {
             push_valid_path(&mut paths, raw);
         }
@@ -718,6 +727,7 @@ mod tests {
             })
         };
         let receipts = vec![
+            mk("c0", "edit_file", r#"{"Path":"actual.rs","Target":"other.rs","Replacement":"x"}"#, false, false)?,
             mk("c1", "read", r#"{"path":"src/main.rs"}"#, false, false)?,
             mk("c1b", "read", r#"{"path":"src/missing.rs"}"#, true, false)?,
             mk("c2", "edit", r#"{"file_path":"src/main.rs"}"#, false, false)?,
@@ -762,6 +772,7 @@ mod tests {
         assert_eq!(
             extract_active_files(&receipts),
             vec![
+                ("actual.rs".to_owned(), FileRole::Edited),
                 ("src/main.rs".to_owned(), FileRole::Edited),
                 ("src/denied.rs".to_owned(), FileRole::EditAttemptFailed),
                 ("src/uncertain.rs".to_owned(), FileRole::EditEffectUnknown),

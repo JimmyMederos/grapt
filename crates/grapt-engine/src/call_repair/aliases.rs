@@ -89,6 +89,11 @@ pub(super) const ALIASES: &[AliasRule] = &[
 /// the builtin names, and never dispatch a call.
 pub(super) const TOOL_NAME_ALIASES: &[(&str, &[&str])] = &[
     ("bash", &["shell", "exec_command"]),
+    ("run_command", &["shell", "exec_command"]),
+    ("update_steps", &["update_plan"]),
+    ("ask_question", &["request_user_input"]),
+    ("invoke_subagent", &["spawn_agent", "subagent"]),
+    ("manage_subagents", &["list_agents", "wait_agent"]),
     ("run_shell_command", &["shell", "exec_command"]),
     ("execute_command", &["shell", "exec_command"]),
     ("terminal", &["shell", "exec_command"]),

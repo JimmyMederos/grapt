@@ -833,6 +833,25 @@ mod tests {
         assert_eq!(noms.files[0].origin, NominationOrigin::FallbackEdit);
         assert_eq!(noms.files[1].start_line, Some(1));
         assert_eq!(noms.files[1].end_line, Some(15));
+        let wire = [
+            mk_call(
+                "c4",
+                "read_file",
+                r#"{"Path":"r.rs","StartLine":9,"EndLine":12}"#,
+            )?,
+            mk_call(
+                "c5",
+                "edit_file",
+                r#"{"Path":"e.rs","Target":"not-a-path","Replacement":"x"}"#,
+            )?,
+        ];
+        let files = extract_fallback_nominations(&wire, MAX_NOMINATIONS).files;
+        assert_eq!(files.len(), 2);
+        assert_eq!(files[0].path, "e.rs");
+        assert_eq!(
+            (&*files[1].path, files[1].start_line, files[1].end_line),
+            ("r.rs", Some(9), Some(12))
+        );
         Ok(())
     }
 

@@ -1,4 +1,5 @@
 use super::*;
+use serde_json::json;
 
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -19,10 +20,10 @@ fn tool(name: &str, input: serde_json::Value) -> Result<DurableTool> {
 fn edit_projection_preserves_context_marks_and_receipt_coordinates() -> Result {
     let mut tool = tool(
         "edit",
-        serde_json::json!({"path":"a.rs", "old_text":"old", "new_text":"new"}),
+        json!({"path":"a.rs", "old_text":"old", "new_text":"new"}),
     )?;
     if let DurableToolState::Completed { output, .. } = &mut tool.state {
-        *output = serde_json::json!({"files":[{"patchOmitted":false,
+        *output = json!({"files":[{"patchOmitted":false,
             "patch":"--- a.rs\n+++ a.rs\n@@ -19,3 +19,3 @@\n-fn f() {\n-  old();\n-}\n+fn f() {\n+  new();\n+}\n"}]}).to_string();
     }
     let (text, marks) = present(&tool, "tool edit").ok_or("diff missing")?;
@@ -44,7 +45,7 @@ fn edit_projection_preserves_context_marks_and_receipt_coordinates() -> Result {
 
 #[test]
 fn patch_inputs_keep_files_hunks_failures_and_controls_distinct() -> Result {
-    let input = serde_json::json!({"input":"*** Begin Patch\n*** Update File: a.rs\n@@ first\n old\n-before\n+after\n@@ second\n-again\n+changed\n*** Add File: b.txt\n+hello\n*** End Patch"});
+    let input = json!({"input":"*** Begin Patch\n*** Update File: a.rs\n@@ first\n old\n-before\n+after\n@@ second\n-again\n+changed\n*** Add File: b.txt\n+hello\n*** End Patch"});
     let mut patch_tool = tool("apply_patch", input.clone())?;
     let (text, marks) = present(&patch_tool, "tool apply_patch").ok_or("patch missing")?;
     assert_eq!(marks.iter().filter(|m| **m == Mark::Header).count(), 2);
@@ -53,7 +54,7 @@ fn patch_inputs_keep_files_hunks_failures_and_controls_distinct() -> Result {
     // Completed receipt metadata owns offsets and counts, including overwrites
     // and deletions; the requested Add File text cannot prove a zero preimage.
     if let DurableToolState::Completed { output, .. } = &mut patch_tool.state {
-        *output = serde_json::json!({"files":[
+        *output = json!({"files":[
             {"relativePath":"a.rs","countsAvailable":true,"additions":1,"deletions":1,
              "diff":{"firstLine":41,"oldText":"before\n","newText":"after\n","omittedOldLines":0,"omittedNewLines":0}},
             {"relativePath":"b.txt","countsAvailable":true,"additions":1,"deletions":3,
@@ -68,7 +69,7 @@ fn patch_inputs_keep_files_hunks_failures_and_controls_distinct() -> Result {
     );
     assert_eq!(marks.iter().filter(|m| **m == Mark::Header).count(), 3);
     if let DurableToolState::Completed { output, .. } = &mut patch_tool.state {
-        *output = serde_json::json!({"files":[{"relativePath":"legacy.bin", "patchOmitted":true,
+        *output = json!({"files":[{"relativePath":"legacy.bin", "patchOmitted":true,
             "countsAvailable":false,"additions":null,"deletions":null,"diff":null}]})
         .to_string();
     }
@@ -88,7 +89,7 @@ fn patch_inputs_keep_files_hunks_failures_and_controls_distinct() -> Result {
     assert!(marks.contains(&Mark::Insert));
     let escaped = tool(
         "write",
-        serde_json::json!({"path":"a\u{1b}[31m", "content":"x\r\ny\u{7}\n"}),
+        json!({"path":"a\u{1b}[31m", "content":"x\r\ny\u{7}\n"}),
     )?;
     let (text, _) = present(&escaped, "tool write").ok_or("write missing")?;
     assert!(!text.contains('\u{1b}') && !text.contains('\u{7}') && !text.contains('\r'));
@@ -98,10 +99,7 @@ fn patch_inputs_keep_files_hunks_failures_and_controls_distinct() -> Result {
 #[test]
 fn large_changes_are_counted_without_retaining_unbounded_diff_rows() -> Result {
     let content: String = (0..10_000).map(|n| format!("row {n}\n")).collect();
-    let tool = tool(
-        "write",
-        serde_json::json!({"path":"large.rs", "content":content}),
-    )?;
+    let tool = tool("write", json!({"path":"large.rs", "content":content}))?;
     let (text, marks) = present(&tool, "tool write").ok_or("large diff missing")?;
     assert!(text.contains("10000") && text.contains("9744"));
     assert_eq!(
@@ -116,17 +114,25 @@ fn large_changes_are_counted_without_retaining_unbounded_diff_rows() -> Result {
 fn edit_and_write_use_structured_final_diff_without_a_unified_patch() -> Result {
     for (name, input) in [
         (
-            "edit",
-            serde_json::json!({"path":"large.rs","old_text":"old","new_text":"requested"}),
+            "edit_file",
+            json!({"Path":"large.rs","Target":"old","Replacement":"requested"}),
         ),
         (
-            "write",
-            serde_json::json!({"path":"large.rs","content":"requested"}),
+            "write_file",
+            json!({"Path":"large.rs","Content":"requested"}),
         ),
+        (
+            "edit",
+            json!({"path":"large.rs","old_text":"old","new_text":"requested"}),
+        ),
+        ("write", json!({"path":"large.rs","content":"requested"})),
     ] {
         let mut tool = tool(name, input)?;
+        let (text, _) = present(&tool, "tool").ok_or("requested diff absent")?;
+        assert!(text.contains("large.rs") && text.contains("requested"));
+        assert!(name.starts_with("write") || text.contains("old"));
         if let DurableToolState::Completed { output, .. } = &mut tool.state {
-            *output = serde_json::json!({"files":[{"relativePath":"large.rs","patchOmitted":false,
+            *output = json!({"files":[{"relativePath":"large.rs","patchOmitted":false,
                 "countsAvailable":true,"additions":2,"deletions":1,
                 "diff":{"firstLine":601,"oldText":"before\n","newText":"formatted\nsecond\n","omittedOldLines":0,"omittedNewLines":0}}]}).to_string();
         }

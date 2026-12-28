@@ -1,7 +1,9 @@
 //! Built-in ToolLens compilation (`canonical@1/@2`, `openai@1`, `openai-shell@1`,
-//! `anthropic@1`, `google@1`, and `muse@1`), policy-aware drop gating, and wire schema lowering.
+//! `anthropic@1`, `google@1/@2`, and `muse@1`), policy-aware drop gating, and wire schema lowering.
 
+mod antigravity;
 mod lower;
+use grapt_types::tool_lens::arguments::{google_v2_aliases, google_v2_spec};
 
 use grapt_provider::ToolDefinition;
 use grapt_types::tool_lens::{HostShell, LensId, LensPin, LensVersion, SchemaDialect, WireCaps};
@@ -33,6 +35,8 @@ pub struct LensDropPolicy {
     /// The Session moved here from a lens that starts background terminals or
     /// async subagents, so the tools controlling them stay offered.
     pub keep_background: bool,
+    /// The current turn can be woken when its command finishes.
+    pub shell_continuation: bool,
     pub plan_mode: bool,
 }
 
@@ -64,6 +68,7 @@ impl LensDropPolicy {
             allow_multimodal_read: true,
             allow_subagent: true,
             keep_background: false,
+            shell_continuation: true,
             plan_mode: false,
         }
     }
@@ -112,7 +117,7 @@ impl CompiledLens {
             LensId::OpenAiShell => {
                 Self::compile_openai_with_policy(pin.host, caps, definitions, true, policy)
             }
-            LensId::Google => Self::compile_google_with_policy(pin.host, caps, definitions, policy),
+            LensId::Google => Self::compile_google_with_policy(pin, caps, definitions, policy),
             LensId::Muse => Self::compile_muse_with_policy(pin.host, caps, definitions, policy),
         }
     }
@@ -413,18 +418,18 @@ impl CompiledLens {
         })
     }
 
-    /// Compile `google@1` (Gemini / Vertex Gemini native surface) with a closed
-    /// vocabulary, `read_file`/`replace`/`write_file`/`grep_search`/`list_directory`,
-    /// honest `run_shell_command` (POSIX) or `shell` (`+cmd`), multimodal
-    /// `read_file`, async `spawn_agent` + `wait_agent`, and Gemini schema lowering.
-    pub fn compile_google_with_policy(
-        host: HostShell,
+    /// Both Google versions share policy gating. Keep the original Gemini
+    /// CLI table and description lowering frozen for historical pins.
+    fn compile_google_with_policy(
+        pin: LensPin,
         caps: &WireCaps,
         mut definitions: Vec<ToolDefinition>,
         policy: LensDropPolicy,
     ) -> Result<Self, ToolLensError> {
         let all_builtin_names: Vec<String> = definitions.iter().map(|d| d.name.clone()).collect();
-        let posix = host == HostShell::PosixSh;
+        let posix = pin.host == HostShell::PosixSh;
+        let agy = pin.version == LensVersion::V2;
+        let background = policy.shell_continuation && !caps.ephemeral && !policy.plan_mode;
         let drop_patch_tools = policy.plan_mode || (policy.allow_edit_write && policy.allow_shell);
         let drop_view_image = policy.allow_multimodal_read;
         let keep_freeform_apply_patch =
@@ -458,16 +463,23 @@ impl CompiledLens {
             Vec::new();
         for def in &mut definitions {
             let canonical = def.name.clone();
-            let (wire_name, param_renames) = google_wire_spec(&canonical, posix);
+            let (wire_name, param_renames) = if agy {
+                google_v2_spec(&canonical, posix, background)
+            } else {
+                google_wire_spec(&canonical, posix)
+            };
             def.name = wire_name.to_owned();
             if !param_renames.is_empty() {
                 def.input_schema = lower_schema_property_names(&def.input_schema, param_renames);
                 param_renames_by_tool.push((canonical.clone(), param_renames));
             }
+            if agy {
+                antigravity::specialize(def, &canonical, posix, background);
+            }
             if strip_gemini_meta {
                 def.input_schema = lower_gemini_schema(&def.input_schema);
             }
-            if let Some(description) = def.description.as_mut() {
+            if let Some(description) = def.description.as_mut().filter(|_| !agy) {
                 lower_google_description(&canonical, has_edit, has_patch, description);
             }
             pairs.push((canonical, def.name.clone()));
@@ -480,8 +492,22 @@ impl CompiledLens {
             vocabulary = vocabulary.with_tool_param_renames(&canonical, renames);
         }
 
+        if agy {
+            for tool in vocabulary.canonical_to_wire.keys() {
+                if tool == SHELL_TOOL && !posix {
+                    continue;
+                }
+                for &(canonical, alias) in google_v2_aliases(tool) {
+                    vocabulary
+                        .param_wire_to_canonical
+                        .entry(tool.clone())
+                        .or_default()
+                        .insert(alias.to_owned(), canonical.to_owned());
+                }
+            }
+        }
         Ok(Self {
-            pin: LensPin::new(LensId::Google, LensVersion::V1, host),
+            pin,
             vocabulary,
             definitions,
         })
@@ -500,14 +526,31 @@ impl CompiledLens {
     }
 }
 
+/// On a host change, compare the frozen outbound field table to the active
+/// one. Decode-only recovery aliases do not change the advertised contract.
+pub(super) fn compatible_parameters(pin: LensPin, tool: &str, active: &LensVocabulary) -> bool {
+    let posix = pin.host == HostShell::PosixSh;
+    let expected: grapt_types::tool_lens::arguments::Parameters = match pin.id {
+        LensId::Google if pin.version == LensVersion::V2 => google_v2_spec(tool, posix, true).1,
+        LensId::Google => google_wire_spec(tool, posix).1,
+        LensId::Anthropic => anthropic_wire_spec(tool, posix).1,
+        LensId::Canonical | LensId::OpenAi | LensId::OpenAiShell | LensId::Muse => &[],
+    };
+    active.mapped_canonical_params(tool).count() == expected.len()
+        && expected
+            .iter()
+            .all(|&(name, wire)| active.wire_param_for(tool, name) == wire)
+}
+
 /// A historical call may have used either host shell. Only the POSIX
 /// dialect adds spellings beyond the identity names for shell parameters.
 pub(crate) fn diagnostic_spellings(
     canonical: &str,
-) -> [(&str, &'static [(&'static str, &'static str)]); 3] {
+) -> [(&str, &'static [(&'static str, &'static str)]); 4] {
     [
         (canonical, &[]),
         anthropic_wire_spec(canonical, true),
         google_wire_spec(canonical, true),
+        google_v2_spec(canonical, true, true),
     ]
 }

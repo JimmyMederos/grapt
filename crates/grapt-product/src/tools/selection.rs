@@ -41,7 +41,7 @@ pub(crate) fn compile_builtin_lens_for_pin(
     ephemeral: bool,
     policy: Option<&crate::permission_preset::ResolvedPolicy>,
 ) -> Result<CompiledLens, ToolLensError> {
-    compile_session_lens(pin, family, ephemeral, policy, false)
+    compile_session_lens(pin, family, ephemeral, policy, false, !ephemeral)
 }
 
 /// Compile any executable [`LensPin`] for `family`, checking policy/agent/mode
@@ -55,6 +55,7 @@ pub(crate) fn compile_session_lens(
     ephemeral: bool,
     policy: Option<&crate::permission_preset::ResolvedPolicy>,
     keep_background: bool,
+    shell_continuation: bool,
 ) -> Result<CompiledLens, ToolLensError> {
     let caps = wire_capabilities(family, true, false, false, ephemeral, !ephemeral);
     let mut builtins = super::definitions();
@@ -63,6 +64,7 @@ pub(crate) fn compile_session_lens(
     }
     let drop_policy = grapt_engine::tool_lens::LensDropPolicy {
         keep_background,
+        shell_continuation,
         ..lens_drop_policy(policy, ephemeral, &builtins)
     };
     Ok(
@@ -101,6 +103,7 @@ fn lens_drop_policy(
         allow_multimodal_read: available(super::READ_TOOL),
         allow_subagent: available(super::SUBAGENT_TOOL),
         keep_background: false,
+        shell_continuation: !ephemeral,
         plan_mode,
     }
 }
@@ -318,6 +321,34 @@ mod tests {
     }
 
     #[test]
+    fn google_v2_builtin_schemas() -> Result<(), Box<dyn std::error::Error>> {
+        use serde_json::{json, Value};
+        let pin = "google@2+sh".parse()?;
+        let lens = compile_builtin_lens_for_pin(pin, ProtocolFamily::GoogleGemini, false, None)?;
+        let schema = |name| -> Result<Value, Box<dyn std::error::Error>> {
+            let def = lens
+                .definitions()
+                .iter()
+                .find(|d| d.name == name)
+                .ok_or("tool")?;
+            Ok(serde_json::from_str(&def.input_schema)?)
+        };
+        let read = schema("read_file")?;
+        assert_eq!(read["required"], json!(["Path"]));
+        assert_eq!(read["properties"].as_object().ok_or("fields")?.len(), 3);
+        for (name, flag) in [("write_file", "Overwrite"), ("edit_file", "ReplaceAll")] {
+            assert_eq!(schema(name)?["properties"][flag]["type"], "boolean");
+        }
+        let shell = schema("run_command")?;
+        assert_eq!(shell["required"], json!(["CommandLine"]));
+        let fields = &shell["properties"];
+        assert_eq!(fields["toolSummary"]["type"], "string");
+        assert_eq!(fields["WaitMsBeforeAsync"]["minimum"], 500);
+        assert_eq!(fields["WaitMsBeforeAsync"]["maximum"], 600000);
+        Ok(())
+    }
+
+    #[test]
     fn google_lens_respects_plan_mode_and_author_preset() -> Result<(), String> {
         use grapt_permission::preset::Preset;
         use grapt_types::{
@@ -531,9 +562,15 @@ mod tests {
         // After a move from a lens that starts them, running terminals and
         // subagents stay controllable; Plan mode still offers neither.
         for (policy, kept) in [(None, true), (Some(&plan), false)] {
-            let moved =
-                compile_session_lens(pin, ProtocolFamily::AnthropicMessages, false, policy, true)
-                    .map_err(|e| e.to_string())?;
+            let moved = compile_session_lens(
+                pin,
+                ProtocolFamily::AnthropicMessages,
+                false,
+                policy,
+                true,
+                true,
+            )
+            .map_err(|e| e.to_string())?;
             let offers = |name: &str| moved.definitions().iter().any(|d| d.name == name);
             assert_eq!((offers("write_stdin"), offers("wait_agent")), (kept, kept));
             assert!(!offers("exec_command") && !offers("spawn_agent"));

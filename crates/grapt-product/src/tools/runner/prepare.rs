@@ -51,7 +51,9 @@ impl PermissionToolRunner {
             )
             .await;
         }
-        let preparation = self.prepare_tool_effect(&tool, &input, nested).await;
+        let preparation = self
+            .prepare_tool_effect(&tool, &input, nested, options.create_only)
+            .await;
         let (mut prepared, private) = match preparation {
             Ok(prepared) => prepared,
             Err(error) => {
@@ -89,13 +91,25 @@ impl PermissionToolRunner {
         tool: &str,
         input: &BoundedToolInput,
         nested: Option<grapt_runtime::NestedTools>,
+        create_only: bool,
     ) -> Result<(PreparedEffect, PrivateAccess), PreparationError> {
         let access = if BUILTIN_TOOL_NAMES.contains(&tool) {
             self.screen_private(tool, input).await?
         } else {
             PrivateAccess::default()
         };
-        match self.prepare_screened_effect(tool, input, nested).await {
+        let effect = if create_only && tool == crate::tools::WRITE_TOOL {
+            let (root, input) = (self.workspace.root.clone(), input.clone());
+            tokio::task::spawn_blocking(move || {
+                crate::tools::coding::prepare_create(&root, &input)
+                    .map_err(PreparationError::native)
+            })
+            .await
+            .map_err(PreparationError::native)?
+        } else {
+            self.prepare_screened_effect(tool, input, nested).await
+        };
+        match effect {
             Ok(prepared) => {
                 let access = self.settle_private(access, &prepared.target).await?;
                 Ok((prepared, access))

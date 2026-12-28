@@ -148,7 +148,7 @@ pub fn normalize_canonical_tool(raw: &str) -> String {
         "glob" | "find" => "glob".to_owned(),
         "list" | "ls" => "list".to_owned(),
         "web_search" | "websearch" => "web_search".to_owned(),
-        "edit" | "str_replace" | "multiedit" => "edit".to_owned(),
+        "edit" | "edit_file" | "replace" | "str_replace" | "multiedit" => "edit".to_owned(),
         "write" | "write_file" => "write".to_owned(),
         "patch" | "apply_patch" => "apply_patch".to_owned(),
         "edit_notebook" | "notebookedit" => "edit_notebook".to_owned(),
@@ -174,7 +174,18 @@ pub fn hash_tool_target(canonical_tool: &str, args: &Value) -> RequestHash {
     hasher.update(b"grapt.tool-target.v1\0");
     hasher.update(canonical_tool.as_bytes());
     hasher.update(b"\0");
-    if let Some(obj) = args.as_object() {
+    let read = args
+        .as_object()
+        .filter(|_| canonical_tool == "read")
+        .and_then(|args| {
+            grapt_types::tool_lens::arguments::recorded_arguments(
+                None,
+                canonical_tool,
+                args.clone(),
+                Value::as_u64,
+            )
+        });
+    if let Some(obj) = read.as_ref().or_else(|| args.as_object()) {
         let str_field = |keys: &[&str]| {
             keys.iter()
                 .find_map(|key| obj.get(*key).and_then(Value::as_str))
@@ -696,6 +707,14 @@ mod tests {
     use serde_json::json;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[test]
+    fn google_inclusive_read_hashes_the_same_range_as_canonical() {
+        assert_eq!(
+            hash_tool_target("read", &json!({"Path":"a.rs","StartLine":8,"EndLine":10})),
+            hash_tool_target("read", &json!({"path":"a.rs","offset":8,"limit":3})),
+        );
+    }
 
     fn insert_event(
         conn: &rusqlite::Connection,

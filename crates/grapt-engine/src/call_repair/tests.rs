@@ -609,6 +609,12 @@ fn cross_harness_unknown_tool_hints_only_name_present_builtins() -> TestResult {
         schemas.close_tools("run_shell_command"),
         ["exec_command", "shell"]
     );
+    assert_eq!(
+        schemas.close_tools("run_command"),
+        ["exec_command", "shell"]
+    );
+    assert_eq!(schemas.close_tools("update_steps"), ["update_plan"]);
+    assert_eq!(schemas.close_tools("invoke_subagent"), ["spawn_agent"]);
     assert_eq!(schemas.close_tools("TodoWrite"), ["update_plan"]);
     assert_eq!(schemas.close_tools("LS"), ["list"]);
     assert_eq!(schemas.close_tools("NotebookEdit"), ["edit_notebook"]);

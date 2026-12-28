@@ -636,3 +636,43 @@ fn repointed_symlink_entry_is_skipped_by_working_state() -> Result<(), Box<dyn s
     );
     Ok(())
 }
+
+#[test]
+fn google_ranges_and_mutations_use_only_the_recorded_path() -> Result<(), Box<dyn std::error::Error>>
+{
+    let mut fx = Fixture::new()?;
+    let path = fx.write_file("actual.rs", "text")?;
+    fx.promote_input("msg_ws_google")?;
+    let read = fx.capture(read_text("text").as_bytes())?;
+    let edit = fx.capture(
+        serde_json::json!({"sha256":sha256_hex(b"after")})
+            .to_string()
+            .as_bytes(),
+    )?;
+    fx.record_call(
+        "msg_ws_google",
+        "call_google_read",
+        "read",
+        serde_json::json!({"Path":"actual.rs","StartLine":3,"EndLine":4}),
+        ToolTerminalOutcome::Completed { output: Some(read) },
+    )?;
+    fx.record_call(
+        "msg_ws_google",
+        "call_google_edit",
+        "edit",
+        serde_json::json!({"Path":"actual.rs","Target":"other.rs","Replacement":"after"}),
+        ToolTerminalOutcome::Completed { output: Some(edit) },
+    )?;
+    let state = fx.project()?;
+    assert!(state
+        .lookup_current_read(
+            &path,
+            &ReadRangeKey::Read {
+                offset: 3,
+                limit: 2
+            }
+        )
+        .is_some());
+    assert_eq!(state.active_edits.keys().collect::<Vec<_>>(), [&path]);
+    Ok(())
+}

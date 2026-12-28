@@ -723,6 +723,18 @@ fn declared_for_lens<'a>(
     vocab: &'a crate::tool_lens::LensVocabulary,
 ) -> Vec<&'a str> {
     let mut names = declared(fields);
+    match (
+        tool,
+        vocab.wire_param_for(tool, "path"),
+        vocab.name_for(tool),
+    ) {
+        ("read", "Path", _) => names.retain(|&name| name != "force"),
+        ("write", "Path", _) => names.push("Overwrite"),
+        ("shell", _, "run_command") => {
+            names.retain(|&name| !matches!(name, "msys_unconfined" | "run_in_background"))
+        }
+        _ => {}
+    }
     for k in vocab.mapped_canonical_params(tool) {
         if !names.contains(&k) {
             names.push(k);

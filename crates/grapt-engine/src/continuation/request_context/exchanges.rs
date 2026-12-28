@@ -617,6 +617,26 @@ mod tests {
         assert!(super::edit_failure_text(&short, &vocabulary)
             .as_str()
             .contains("Replace old_text"));
+        let google = crate::tool_lens::CompiledLens::compile(
+            "google@2+sh".parse()?,
+            &crate::tool_lens::wire_capabilities(
+                grapt_provider::ProtocolFamily::GoogleGemini,
+                true,
+                false,
+                false,
+                false,
+                true,
+            ),
+            vec![grapt_provider::ToolDefinition {
+                name: "edit".into(),
+                description: None,
+                input_schema: "{}".into(),
+                input_format: grapt_provider::ToolInputFormat::Json,
+            }],
+        )?;
+        assert!(super::edit_failure_text(&short, google.vocabulary())
+            .as_str()
+            .contains("edit_file Target not found"));
         text.push_str(&"a".repeat(MAX_CODEX_TOOL_TEXT_BYTES - text.len()));
         let full = CodexToolText::try_new(text)?;
         assert_eq!(super::edit_failure_text(&full, &vocabulary), full);

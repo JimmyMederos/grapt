@@ -50,7 +50,9 @@ impl ToolSchemas {
         };
         diagnostic_spellings(tool).iter().any(|(wire, renames)| {
             let parameter = |name: &str| {
-                renames.iter().any(|(_, alias)| name == *alias) || fields.kinds.contains_key(name)
+                renames.iter().any(|(_, alias)| name == *alias)
+                    || fields.kinds.contains_key(name)
+                    || (*wire == "write_file" && name == "Overwrite")
             };
             display == *wire
                 && parameters.split(", ").all(parameter)

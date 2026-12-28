@@ -65,8 +65,13 @@ fn a_file_changed_or_removed_after_approval_is_left_alone() -> Result<(), String
     let scratch = scratch_dir("overwrite-race")?;
     let root = &scratch.0;
     let target = root.join("shared.txt");
-    std::fs::write(&target, "v1\n").map_err(|error| error.to_string())?;
     let value = input(serde_json::json!({"path":"shared.txt","content":"mine\n"}))?;
+    let EffectTarget::Coding(create) = prepare_create(root, &value)?.target else {
+        return Err("wrong prepared effect".into());
+    };
+    std::fs::write(&target, "v1\n").map_err(|error| error.to_string())?;
+    assert!(run(root, &private(root)?, &create, &value).is_err());
+    assert_eq!(std::fs::read(&target).map_err(|e| e.to_string())?, b"v1\n");
     let EffectTarget::Coding(approved) = prepare(root, WRITE_TOOL, &value)?.target else {
         return Err("wrong prepared effect".into());
     };

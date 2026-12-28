@@ -137,10 +137,51 @@ pub(super) enum CodingTarget {
     Patch(patch::PatchPlan),
 }
 
+/// Bind create-only intent before taking an overwrite snapshot. The executor
+/// revalidates this target and publishes with exclusive creation even if a
+/// competing writer creates the file after permission is granted.
+pub(super) fn prepare_create(
+    root: &Path,
+    input: &BoundedToolInput,
+) -> Result<PreparedEffect, CodingError> {
+    prepare_coding(root, WRITE_TOOL, input, true)
+}
+
 pub(super) fn prepare(
     root: &Path,
     tool: &str,
     input: &BoundedToolInput,
+) -> Result<PreparedEffect, CodingError> {
+    prepare_coding(root, tool, input, false)
+}
+
+fn prepare_write(
+    root: &Path,
+    input: &BoundedToolInput,
+    create_only: bool,
+) -> Result<(CodingTarget, PathBuf), CodingError> {
+    let args: WriteArguments = decode_tool_input(input)?;
+    match write_target(root, args.path.as_str())? {
+        WriteTarget::New(path) => Ok((CodingTarget::Write(path.clone()), path)),
+        WriteTarget::Existing(_) if create_only => Err(CodingError::CreateOnly),
+        WriteTarget::Existing(path) => {
+            let (before, _) = snapshot(root, &path)?;
+            Ok((
+                CodingTarget::Overwrite {
+                    path: path.clone(),
+                    before,
+                },
+                path,
+            ))
+        }
+    }
+}
+
+fn prepare_coding(
+    root: &Path,
+    tool: &str,
+    input: &BoundedToolInput,
+    create_only: bool,
 ) -> Result<PreparedEffect, CodingError> {
     match tool {
         APPLY_PATCH_TOOL => return Ok(patch::apply_patch::prepare(root, input)?),
@@ -149,21 +190,8 @@ pub(super) fn prepare(
     }
     let (target, path, write) = match tool {
         WRITE_TOOL => {
-            let args: WriteArguments = decode_tool_input(input)?;
-            match write_target(root, args.path.as_str())? {
-                WriteTarget::New(path) => (CodingTarget::Write(path.clone()), path, true),
-                WriteTarget::Existing(path) => {
-                    let (before, _) = snapshot(root, &path)?;
-                    (
-                        CodingTarget::Overwrite {
-                            path: path.clone(),
-                            before,
-                        },
-                        path,
-                        true,
-                    )
-                }
-            }
+            let (target, path) = prepare_write(root, input, create_only)?;
+            (target, path, true)
         }
         GLOB_TOOL => {
             let args: GlobArguments = decode_tool_input(input)?;
@@ -617,6 +645,8 @@ pub(super) enum WriteError {
 
 #[derive(Debug, thiserror::Error)]
 pub(super) enum CodingError {
+    #[error("write_file target already exists. Use Overwrite=true to request replacement or use edit_file.")]
+    CreateOnly,
     #[error("{0}")]
     Input(#[from] ToolInputError),
     #[error("{0}")]

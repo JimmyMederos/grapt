@@ -133,7 +133,7 @@ fn assert_native_failure_evidence(
 }
 
 /// What the model was given for `call`.
-fn output_of(body: &str, call: &str) -> Result<String, Box<dyn std::error::Error>> {
+pub(super) fn output_of(body: &str, call: &str) -> Result<String, Box<dyn std::error::Error>> {
     let body: serde_json::Value = serde_json::from_str(body)?;
     let output = body["input"]
         .as_array()
