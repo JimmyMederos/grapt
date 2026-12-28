@@ -182,6 +182,17 @@ pub const fn resolve_pin(
     }
 }
 
+/// Only these complete, input-independent codec diagnostics may be public.
+pub(crate) mod refusal {
+    pub(crate) const WRITE_OBJECT: &str = "write_file requires a JSON object with Path and Content";
+    pub(crate) const OVERWRITE: &str = "Overwrite must be a boolean";
+    pub(crate) const END_LINE: &str =
+        "EndLine must be at least StartLine (default 1) and span at most 2000 lines";
+    pub(crate) const WAIT: &str = "WaitMsBeforeAsync must be an integer in 500..600000 ms";
+    pub(crate) const ENCODING: &str = "tool input could not be encoded after decoding";
+    pub(crate) const START_LINE: &str = "StartLine must be a positive integer";
+}
+
 /// Outcome of decoding a direct model call's wire JSON parameters under an
 /// active [`LensVocabulary`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -440,7 +451,7 @@ impl LensVocabulary {
             serde_json::from_slice::<serde_json::Value>(input.as_bytes())
         else {
             return if guarded_write {
-                WireDecodeResult::Invalid("write_file requires a JSON object with Path and Content")
+                WireDecodeResult::Invalid(refusal::WRITE_OBJECT)
             } else {
                 WireDecodeResult::Unchanged(input)
             };
@@ -455,7 +466,7 @@ impl LensVocabulary {
                     !value
                 }
                 None => true,
-                Some(_) => return WireDecodeResult::Invalid("Overwrite must be a boolean"),
+                Some(_) => return WireDecodeResult::Invalid(refusal::OVERWRITE),
             };
         }
         for (wire, canonical) in renames.iter().filter(|(wire, canonical)| wire != canonical) {
@@ -468,6 +479,13 @@ impl LensVocabulary {
                 changed = true;
             }
         }
+        if renames.contains_key("StartLine")
+            && obj
+                .get("offset")
+                .is_some_and(|value| !matches!(value.as_u64(), Some(1..)))
+        {
+            return WireDecodeResult::Invalid(refusal::START_LINE);
+        }
         if inclusive {
             let start = obj.get("offset").map_or(Some(1), serde_json::Value::as_u64);
             let end = obj.get("limit").and_then(serde_json::Value::as_u64);
@@ -475,9 +493,7 @@ impl LensVocabulary {
                 .zip(end)
                 .and_then(|(s, e)| grapt_types::tool_lens::arguments::inclusive_limit(s, e))
             else {
-                return WireDecodeResult::Invalid(
-                    "EndLine must be at least StartLine (default 1) and span at most 2000 lines",
-                );
+                return WireDecodeResult::Invalid(refusal::END_LINE);
             };
             obj.insert("limit".into(), limit.into());
         }
@@ -486,9 +502,7 @@ impl LensVocabulary {
                 .get("timeout_ms")
                 .is_some_and(|v| !v.as_u64().is_some_and(|ms| (500..=600_000).contains(&ms)))
         {
-            return WireDecodeResult::Invalid(
-                "WaitMsBeforeAsync must be an integer in 500..600000 ms",
-            );
+            return WireDecodeResult::Invalid(refusal::WAIT);
         }
         if !changed {
             return if create_only {
@@ -498,7 +512,7 @@ impl LensVocabulary {
             };
         }
         let Ok(encoded) = serde_json::to_vec(&serde_json::Value::Object(obj)) else {
-            return WireDecodeResult::Invalid("tool input could not be encoded after decoding");
+            return WireDecodeResult::Invalid(refusal::ENCODING);
         };
         match grapt_runtime::BoundedToolInput::new(encoded) {
             Ok(decoded) if create_only => WireDecodeResult::CreateOnly(decoded),
@@ -1571,46 +1585,63 @@ mod tests {
     #[test]
     fn google_v2_shell_tracks_host_and_continuation() -> Result<(), Box<dyn std::error::Error>> {
         use HostShell::{PosixSh, WindowsCmd, WindowsPowerShell};
-        for (host, ephemeral, helper) in [
-            (PosixSh, false, false),
-            (PosixSh, false, true),
-            (PosixSh, true, false),
-            (WindowsCmd, false, false),
-            (WindowsPowerShell, false, false),
-        ] {
-            let caps = wire_capabilities(
-                ProtocolFamily::GoogleGemini,
-                true,
-                false,
-                false,
-                ephemeral,
-                true,
-            );
-            let policy = LensDropPolicy {
-                shell_continuation: !helper,
-                ..LensDropPolicy::allow_all()
-            };
-            let pin = LensPin::new(LensId::Google, LensVersion::V2, host);
-            let lens =
-                CompiledLens::compile_with_policy(pin, &caps, anthropic_base_defs(), policy)?;
-            let name = if host == PosixSh {
-                "run_command"
-            } else {
-                "shell"
-            };
-            assert_eq!(lens.vocabulary().name_for("shell"), name);
-            let def = lens
-                .definitions()
-                .iter()
-                .find(|d| d.name == name)
-                .ok_or("shell")?;
-            let schema: serde_json::Value = serde_json::from_str(&def.input_schema)?;
-            let fields = &schema["properties"];
-            let background = host == PosixSh && !ephemeral && !helper;
-            assert_eq!(fields.get("WaitMsBeforeAsync").is_some(), background);
-            assert_eq!(fields.get("timeout_ms").is_some(), !background);
-            assert_eq!(fields.get("command").is_some(), host != PosixSh);
-            assert_eq!(fields.get("CommandLine").is_some(), host == PosixSh);
+        for host in [PosixSh, WindowsCmd, WindowsPowerShell] {
+            for (ephemeral, helper, plan_mode) in [
+                (false, false, false),
+                (true, false, false),
+                (false, true, false),
+                (false, false, true),
+            ] {
+                let caps = wire_capabilities(
+                    ProtocolFamily::GoogleGemini,
+                    true,
+                    false,
+                    false,
+                    ephemeral,
+                    true,
+                );
+                let policy = LensDropPolicy {
+                    shell_continuation: !helper,
+                    plan_mode,
+                    ..LensDropPolicy::allow_all()
+                };
+                let pin = LensPin::new(LensId::Google, LensVersion::V2, host);
+                let mut shell = def("shell");
+                shell.description =
+                    Some("Continues in the background and wakes you. Host: test".into());
+                shell.input_schema = serde_json::json!({"type":"object","properties":{
+                    "command":{"type":"string"},"timeout_ms":{"type":"integer"},
+                    "run_in_background":{"type":"boolean"}
+                }})
+                .to_string();
+                let lens = CompiledLens::compile_with_policy(pin, &caps, vec![shell], policy)?;
+                let name = if host == PosixSh {
+                    "run_command"
+                } else {
+                    "shell"
+                };
+                assert_eq!(lens.vocabulary().name_for("shell"), name);
+                let def = lens
+                    .definitions()
+                    .iter()
+                    .find(|d| d.name == name)
+                    .ok_or("shell")?;
+                let schema: serde_json::Value = serde_json::from_str(&def.input_schema)?;
+                let fields = &schema["properties"];
+                let persistent = !ephemeral && !helper && !plan_mode;
+                let background = host == PosixSh && persistent;
+                assert_eq!(
+                    fields.get("run_in_background").is_some(),
+                    host != PosixSh && persistent
+                );
+                let description = def.description.as_deref().ok_or("description")?;
+                assert_eq!(description.contains("wakes"), persistent);
+                assert!(description.ends_with("Host: test"));
+                assert_eq!(fields.get("WaitMsBeforeAsync").is_some(), background);
+                assert_eq!(fields.get("timeout_ms").is_some(), !background);
+                assert_eq!(fields.get("command").is_some(), host != PosixSh);
+                assert_eq!(fields.get("CommandLine").is_some(), host == PosixSh);
+            }
         }
         Ok(())
     }
@@ -1690,6 +1721,12 @@ mod tests {
                 serde_json::from_slice::<serde_json::Value>(input.as_bytes())?,
                 canonical
             );
+        }
+        for start in [json!("9"), json!(0), json!(-1), json!(1.5), json!(null)] {
+            assert!(matches!(
+                decode("read", json!({"Path":"a","StartLine":start}))?,
+                WireDecodeResult::Invalid(refusal::START_LINE)
+            ));
         }
         for (start, end) in [(0, 1), (5, 4), (1, 2001), (1, u64::MAX)] {
             assert!(matches!(

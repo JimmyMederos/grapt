@@ -33,7 +33,7 @@ pub(super) fn summarize(tool: &DurableTool) -> ToolSummary {
         DurableToolState::Completed { output, .. } => (Some(output.as_str()), None),
         DurableToolState::Error { output, error, .. } => (output.as_deref(), Some(error)),
     };
-    let input = tool.recorded_input();
+    let input = tool.label_input();
     let argument = input
         .as_ref()
         .and_then(|input| {
@@ -254,6 +254,8 @@ mod tests {
             matches!(&tool.state, DurableToolState::Completed { output: retained, .. } if retained == &output)
         );
         for (name, input, title) in [
+            ("read_file", r#"{"Path":"a.rs","StartLine":9,"EndLine":2}"#, "Read a.rs"),
+            ("edit_file", r#"{"path":"a.rs","Path":"b.rs","Target":"other.rs"}"#, "Edited a.rs"),
             ("run_command", r#"{"CommandLine":"cargo test"}"#, "Ran cargo"),
             ("shell", r#"{"CommandLine":"cargo test","toolSummary":"Run tests"}"#, "Run tests"),
             ("edit", r#"{"Path":"a.rs","Target":"other.rs"}"#, "Edited a.rs"),
@@ -282,7 +284,7 @@ mod tests {
     #[test]
     fn edit_previews_reuse_the_existing_diff_instead_of_showing_receipt_json(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let tool = DurableTool {
+        let mut tool = DurableTool {
             id: crate::wire::tool_call_id("call_edit_preview")?,
             name: "edit".into(),
             duration_ms: Some(100),
@@ -299,6 +301,29 @@ mod tests {
         assert!(summary.preview.iter().any(|line| line.contains("-old")));
         assert!(summary.preview.iter().any(|line| line.contains("+new")));
         assert!(summary.preview.len() <= 3);
+        for (name, args) in [
+            (
+                "edit_file",
+                serde_json::json!({"Path":"a","Target":"old","Replacement":"new"}),
+            ),
+            (
+                "write_file",
+                serde_json::json!({"Path":"a","Content":"new"}),
+            ),
+        ] {
+            tool.name = name.into();
+            tool.state = DurableToolState::Completed {
+                input: args.to_string(),
+                output: "{}".into(),
+            };
+            assert!(
+                summarize(&tool)
+                    .preview
+                    .iter()
+                    .any(|line| line.contains("+new")),
+                "{name}"
+            );
+        }
         Ok(())
     }
 }

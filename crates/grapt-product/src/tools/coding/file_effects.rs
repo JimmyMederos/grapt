@@ -17,6 +17,7 @@ enum Check {
     },
     Create {
         requested: String,
+        create_only: bool,
     },
     Overwrite {
         requested: String,
@@ -60,6 +61,26 @@ impl PreparedFile {
         ))
     }
 
+    /// A competing creator can win between final verification and the
+    /// exclusive open. Preserve all other file errors as originally reported.
+    fn create_error(&self, error: PatchError) -> PatchError {
+        let guarded = matches!(
+            self.check,
+            Check::Create {
+                create_only: true,
+                ..
+            }
+        );
+        match &error {
+            PatchError::FileIo { source, .. }
+                if guarded && source.kind() == std::io::ErrorKind::AlreadyExists =>
+            {
+                WriteError::CreateOnly.into()
+            }
+            _ => error,
+        }
+    }
+
     fn verify(&self, root: &Path) -> Result<(), PatchError> {
         match &self.check {
             Check::Edit { requested, before } => {
@@ -74,8 +95,11 @@ impl PreparedFile {
                     });
                 }
             }
-            Check::Create { requested } => {
-                if create_target(root, requested)? != self.path {
+            Check::Create {
+                requested,
+                create_only,
+            } => {
+                if create_target(root, requested, *create_only)? != self.path {
                     return Err(PatchError::Changed {
                         what: "write target",
                         when: "after authorization",
@@ -139,13 +163,10 @@ impl PreparedFile {
             };
             given_mode = if create {
                 verify()?;
-                Some(patch::create_observed(
-                    &base,
-                    &self.path,
-                    &self.content,
-                    None,
-                    &mut progress,
-                )?)
+                Some(
+                    patch::create_observed(&base, &self.path, &self.content, None, &mut progress)
+                        .map_err(|error| self.create_error(error))?,
+                )
             } else {
                 let owner = if matches!(self.check, Check::Edit { .. }) {
                     "edit"
@@ -176,6 +197,35 @@ impl PreparedFile {
     }
 }
 
+/// Bind the authorized target and create intent before preparing any bytes.
+pub(super) fn prepare_write_target(
+    root: &Path,
+    input: &BoundedToolInput,
+    create_only: bool,
+) -> Result<(CodingTarget, PathBuf), CodingError> {
+    let args: WriteArguments = decode_tool_input(input)?;
+    match write_target(root, args.path.as_str())? {
+        WriteTarget::New(path) => Ok((
+            CodingTarget::Write {
+                path: path.clone(),
+                create_only,
+            },
+            path,
+        )),
+        WriteTarget::Existing(_) if create_only => Err(WriteError::CreateOnly.into()),
+        WriteTarget::Existing(path) => {
+            let (before, _) = snapshot(root, &path)?;
+            Ok((
+                CodingTarget::Overwrite {
+                    path: path.clone(),
+                    before,
+                },
+                path,
+            ))
+        }
+    }
+}
+
 pub(in crate::tools) fn prepare_write(
     root: &Path,
     target: &CodingTarget,
@@ -183,8 +233,11 @@ pub(in crate::tools) fn prepare_write(
 ) -> Result<PreparedFile, PatchError> {
     let args: WriteArguments = patch::decode(input)?;
     let (path, check, output) = match target {
-        CodingTarget::Write(expected) => {
-            let path = create_target(root, args.path.as_str())?;
+        CodingTarget::Write {
+            path: expected,
+            create_only,
+        } => {
+            let path = create_target(root, args.path.as_str(), *create_only)?;
             if path != *expected {
                 return Err(PatchError::Changed {
                     what: "write target",
@@ -200,6 +253,7 @@ pub(in crate::tools) fn prepare_write(
             (
                 path,
                 Check::Create {
+                    create_only: *create_only,
                     requested: args.path.as_str().to_owned(),
                 },
                 output,

@@ -2,7 +2,7 @@
 //! them. Unknown calls have no reserved identity, so never accept a free-form
 //! suffix, even on a local, pre-permission failure.
 use super::{ToolSchemas, MAX_LISTED};
-use crate::tool_lens::diagnostic_spellings;
+use crate::tool_lens::{diagnostic_spellings, refusal};
 
 impl ToolSchemas {
     pub fn is_public_refusal(&self, tool: &str, detail: &str) -> bool {
@@ -37,6 +37,15 @@ impl ToolSchemas {
         if matches!(detail, "tool input is invalid: a parameter is repeated"
             | "tool input is invalid: conflicting alias and canonical parameters; pass only the advertised parameter name"
             | "tool input exceeds the product size bound after decoding") {
+            return true;
+        }
+        if matches!(
+            (tool, detail),
+            ("read", refusal::START_LINE | refusal::END_LINE)
+                | ("write", refusal::WRITE_OBJECT | refusal::OVERWRITE)
+                | ("shell", refusal::WAIT)
+                | (_, refusal::ENCODING)
+        ) {
             return true;
         }
         let Some((parts, signature)) = detail

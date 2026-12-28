@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+use grapt_store::artifact::{ArtifactStore, FilesystemArtifactStore, ReadBudget};
 use grapt_store::event::session_tool_terminal::StoredTerminal;
 use grapt_store::event::{
     compaction_call, session_compaction, session_message, session_step_failed,
@@ -174,9 +175,9 @@ pub fn hash_tool_target(canonical_tool: &str, args: &Value) -> RequestHash {
     hasher.update(b"grapt.tool-target.v1\0");
     hasher.update(canonical_tool.as_bytes());
     hasher.update(b"\0");
-    let read = args
+    let normalized = args
         .as_object()
-        .filter(|_| canonical_tool == "read")
+        .filter(|_| matches!(canonical_tool, "read" | "glob" | "grep" | "list"))
         .and_then(|args| {
             grapt_types::tool_lens::arguments::recorded_arguments(
                 None,
@@ -185,7 +186,7 @@ pub fn hash_tool_target(canonical_tool: &str, args: &Value) -> RequestHash {
                 Value::as_u64,
             )
         });
-    if let Some(obj) = read.as_ref().or_else(|| args.as_object()) {
+    if let Some(obj) = normalized.as_ref().or_else(|| args.as_object()) {
         let str_field = |keys: &[&str]| {
             keys.iter()
                 .find_map(|key| obj.get(*key).and_then(Value::as_str))
@@ -237,15 +238,6 @@ pub fn hash_tool_target(canonical_tool: &str, args: &Value) -> RequestHash {
 fn normalize_path(raw: &str) -> &str {
     let trimmed = raw.trim();
     trimmed.strip_prefix("./").unwrap_or(trimmed)
-}
-
-fn hash_artifact_args(canonical_tool: &str, artifact_digest: &str) -> RequestHash {
-    let mut hasher = Sha256::new();
-    hasher.update(b"grapt.tool-artifact-args.v1\0");
-    hasher.update(canonical_tool.as_bytes());
-    hasher.update(b"\0");
-    hasher.update(artifact_digest.as_bytes());
-    hasher.finalize().into()
 }
 
 fn trigger_label(trigger: CompactionTrigger) -> &'static str {
@@ -385,7 +377,8 @@ pub(super) struct EvalScan {
     projected: HashMap<ToolCallId, String>,
     called_names: HashMap<ToolCallId, String>,
     called_hashes: HashMap<ToolCallId, RequestHash>,
-    content_digests: HashMap<ToolCallId, String>,
+    artifacts: Option<FilesystemArtifactStore>,
+    inputs: HashMap<ToolCallId, grapt_types::ArtifactRef>,
     pub(super) settled_tools: Vec<SettledToolCall>,
     pub(super) rows_read: usize,
     pub(super) bytes_read: usize,
@@ -394,10 +387,15 @@ pub(super) struct EvalScan {
 }
 
 impl EvalScan {
-    fn new(session: &SessionId, inherited: InheritedCompactions) -> Self {
+    fn new(
+        session: &SessionId,
+        inherited: InheritedCompactions,
+        artifacts: Option<FilesystemArtifactStore>,
+    ) -> Self {
         Self {
             session: session.as_str().to_owned(),
             inherited,
+            artifacts,
             ..Self::default()
         }
     }
@@ -526,10 +524,12 @@ impl EvalScan {
             "session.content.appended.1" => {
                 if let Ok(fact) = session_message::decode_appended(value) {
                     if let ContentKind::Tool { call } = fact.item().kind() {
-                        self.content_digests.insert(
-                            call.clone(),
-                            fact.item().payload().digest().as_str().to_owned(),
-                        );
+                        if fact.disposition().is_complete() {
+                            self.inputs
+                                .insert(call.clone(), fact.item().payload().clone());
+                        } else {
+                            self.inputs.remove(call);
+                        }
                     }
                 }
             }
@@ -577,6 +577,32 @@ impl EvalScan {
         }
     }
 
+    /// Resolve only a complete, verified input for a settled read or search.
+    /// Charge even unsuccessful fetches against the bounded accounting scan.
+    fn artifact_target(&mut self, call: &ToolCallId, canonical: &str) -> Option<RequestHash> {
+        let reference = self.inputs.remove(call)?;
+        if !matches!(
+            classify_tool_action(canonical),
+            ToolActionClass::Read | ToolActionClass::Search
+        ) {
+            return None;
+        }
+        let store = self.artifacts.as_ref()?;
+        let length = usize::try_from(reference.length()).ok()?;
+        if length > 256 * 1024 {
+            return None;
+        }
+        self.bytes_read = self.bytes_read.saturating_add(length);
+        if self.bytes_read > MAX_ACCOUNTING_BYTES {
+            return None;
+        }
+        let page = store
+            .fetch(&reference, 0, ReadBudget::new(reference.length())?)
+            .ok()?;
+        let args = serde_json::from_slice::<Value>(page.bytes()).ok()?;
+        args.is_object().then(|| hash_tool_target(canonical, &args))
+    }
+
     fn apply_terminal(&mut self, seq: u64, created: i64, data: &str) {
         if let StoredTerminal::Readable(fact) = StoredTerminal::read(data.as_bytes()) {
             let call = fact.call();
@@ -587,11 +613,10 @@ impl EvalScan {
                 .or_else(|| self.called_names.get(call))
                 .cloned()
                 .unwrap_or_else(|| "unknown".to_owned());
-            let target_digest = self.called_hashes.get(call).copied().or_else(|| {
-                self.content_digests
-                    .get(call)
-                    .map(|digest| hash_artifact_args(&canonical, digest))
-            });
+            let target_digest = self
+                .called_hashes
+                .remove(call)
+                .or_else(|| self.artifact_target(call, &canonical));
             let (completed, output_digest) = match fact.outcome() {
                 ToolTerminalOutcome::Completed { output } => (
                     true,
@@ -624,6 +649,7 @@ impl SessionHistoryStore<'_> {
         source: &ReadSnapshot<'_>,
         session: &SessionId,
         snapshot: &AccountingSnapshot,
+        artifacts: Option<FilesystemArtifactStore>,
     ) -> Result<CompactionEvalSnapshot, AccountingError> {
         if session.as_str().len() > 128 {
             return Err(AccountingError::Bound(
@@ -631,7 +657,7 @@ impl SessionHistoryStore<'_> {
             ));
         }
         let inherited = read_inherited_compactions(source, session)?;
-        let mut scan = EvalScan::new(session, inherited);
+        let mut scan = EvalScan::new(session, inherited, artifacts);
         let max_seq = snapshot.last_seq.and_then(|s| i64::try_from(s).ok());
         loop {
             let query = if scan.after.is_some() {
@@ -681,6 +707,9 @@ impl SessionHistoryStore<'_> {
                         return Ok(build_eval(scan, snapshot));
                     }
                     scan.apply_row(seq, created, &kind, &data);
+                    if scan.bytes_read > MAX_ACCOUNTING_BYTES {
+                        return Ok(build_eval(scan, snapshot));
+                    }
                 }
             }
             if page_rows < EVAL_PAGE_ROWS {
@@ -714,6 +743,59 @@ mod tests {
             hash_tool_target("read", &json!({"Path":"a.rs","StartLine":8,"EndLine":10})),
             hash_tool_target("read", &json!({"path":"a.rs","offset":8,"limit":3})),
         );
+    }
+
+    fn capture_args(
+        store: &FilesystemArtifactStore,
+        args: Value,
+    ) -> Result<ArtifactRef, Box<dyn std::error::Error>> {
+        use grapt_store::artifact::{ArtifactKind, CaptureBound, Sensitivity};
+        let captured = store.capture(
+            std::io::Cursor::new(serde_json::to_vec(&args)?),
+            CaptureBound::new(4096, 4096).ok_or("bound")?,
+            ArtifactKind::CapturedOutput,
+            Sensitivity::Ordinary,
+        )?;
+        Ok(captured.reference().clone())
+    }
+
+    #[test]
+    fn inline_and_artifact_search_coordinates_agree() -> TestResult {
+        let store =
+            FilesystemArtifactStore::in_memory(Vec::new(), Box::new(grapt_store::SystemClock));
+        let mut scan = EvalScan {
+            artifacts: Some(store.shared_clone()),
+            ..EvalScan::default()
+        };
+        let call = ToolCallId::new("call_search").ok_or("call")?;
+        for tool in ["glob", "grep", "list"] {
+            let canonical = if tool == "list" {
+                json!({"path":"src"})
+            } else {
+                json!({"path":"src","pattern":"abc"})
+            };
+            let expected = hash_tool_target(tool, &canonical);
+            for (path, pattern, same) in [
+                ("src", "abc", true),
+                ("tests", "abc", false),
+                ("src", "xyz", tool == "list"),
+            ] {
+                let wire = if tool == "list" {
+                    json!({"Path":path})
+                } else {
+                    json!({"Path":path,"Pattern":pattern})
+                };
+                scan.apply_inline_tool_args(
+                    &json!({"callID":call.as_str(),"name":tool,"arguments":wire}),
+                );
+                let inline = scan.called_hashes[&call];
+                assert_eq!(inline == expected, same);
+                scan.inputs
+                    .insert(call.clone(), capture_args(&store, wire)?);
+                assert_eq!(scan.artifact_target(&call, tool), Some(inline));
+            }
+        }
+        Ok(())
     }
 
     fn insert_event(
@@ -905,7 +987,7 @@ mod tests {
             15,
             2300,
             "session.tool.called.1",
-            &json!({"callID":"call_grep_post","name":"grep","arguments":{"pattern":"needle","path":"/secret/src"}}),
+            &json!({"callID":"call_grep_post","name":"grep","arguments":{"Pattern":"needle","Path":"/secret/src"}}),
         )?;
         insert_event(
             conn,
@@ -964,7 +1046,7 @@ mod tests {
         let sid: SessionId = session.parse()?;
         let eval = log.read_snapshot(|source| {
             let snap = SessionHistoryStore::accounting_snapshot(source, &sid)?;
-            SessionHistoryStore::compaction_eval(source, &sid, &snap)
+            SessionHistoryStore::compaction_eval(source, &sid, &snap, None)
         })??;
         assert_eq!(eval.boundaries.len(), 1);
         let w5 = &eval.boundaries[0].window_5;
@@ -1000,7 +1082,7 @@ mod tests {
         ms: i64,
         call: &'a str,
         tool: &'a str,
-        args_digest: &'a str,
+        args: ArtifactRef,
         outcome: ToolTerminalOutcome,
     }
 
@@ -1024,11 +1106,7 @@ mod tests {
             ContentKind::Tool {
                 call: ToolCallId::new(r.call).ok_or("call")?,
             },
-            ArtifactRef::new(
-                ArtifactId::new(format!("art_{}", r.call)).ok_or("art")?,
-                32,
-                ArtifactDigest::new(r.args_digest).ok_or("digest")?,
-            ),
+            r.args,
         );
         let appended = session_message::ContentAppendedFact::new(
             r.msg.parse()?,
@@ -1127,9 +1205,10 @@ mod tests {
         conn: &rusqlite::Connection,
         parent: &str,
         child: &str,
+        store: &FilesystemArtifactStore,
     ) -> TestResult {
         seed_fork_boundaries(conn, parent, child)?;
-        let (d_args, d_out) = ("c".repeat(64), "d".repeat(64));
+        let d_out = "d".repeat(64);
         let fail = ToolTerminalOutcome::Failed {
             reason: grapt_types::ToolFailureReason::EffectFailed,
             detail: None,
@@ -1210,7 +1289,16 @@ mod tests {
                     ms,
                     call,
                     tool,
-                    args_digest: &d_args,
+                    args: capture_args(
+                        store,
+                        match (tool, seq < 12) {
+                            ("grep", true) => json!({"pattern":"needle","path":"src"}),
+                            ("grep", false) => json!({"Pattern":"needle","Path":"src"}),
+                            ("read", true) => json!({"path":"a.rs","offset":3,"limit":2}),
+                            ("read", false) => json!({"Path":"a.rs","StartLine":3,"EndLine":4}),
+                            _ => json!({"path":"a.rs"}),
+                        },
+                    )?,
                     outcome,
                 },
             )?;
@@ -1220,17 +1308,26 @@ mod tests {
 
     #[test]
     fn native_tools_failed_calls_asymmetric_digests_forks_and_trigger_allowlist() -> TestResult {
-        let (_dir, path) = setup_db()?;
+        let (dir, path) = setup_db()?;
+        let root = dir.path().join("artifacts");
+        let key = b"eval".to_vec();
+        let clock = || Box::new(grapt_store::SystemClock);
+        assert!(
+            FilesystemArtifactStore::open_existing(root.clone(), key.clone(), clock()).is_none()
+        );
+        assert!(!root.exists());
         let (parent, child) = ("ses_eval_parent", "ses_eval_child");
         {
             let conn = rusqlite::Connection::open(&path)?;
-            seed_native_fork_fixture(&conn, parent, child)?;
+            let store = FilesystemArtifactStore::open(&root, key.clone(), clock())?;
+            seed_native_fork_fixture(&conn, parent, child, &store)?;
         }
         let log = grapt_store::EventLog::open_read_only(&path)?;
         let sid: SessionId = child.parse()?;
+        let store = FilesystemArtifactStore::open_existing(root, key, clock()).ok_or("store")?;
         let eval = log.read_snapshot(|source| {
             let snap = SessionHistoryStore::accounting_snapshot(source, &sid)?;
-            SessionHistoryStore::compaction_eval(source, &sid, &snap)
+            SessionHistoryStore::compaction_eval(source, &sid, &snap, Some(store))
         })??;
         assert_eq!(eval.boundaries.len(), 1);
         assert_eq!(eval.boundaries[0].seq, 12);
@@ -1298,7 +1395,7 @@ mod tests {
         let sid: SessionId = session.parse()?;
         let eval = log.read_snapshot(|source| {
             let snap = SessionHistoryStore::accounting_snapshot(source, &sid)?;
-            SessionHistoryStore::compaction_eval(source, &sid, &snap)
+            SessionHistoryStore::compaction_eval(source, &sid, &snap, None)
         })??;
         let w5 = &eval.boundaries[0].window_5;
         assert_eq!(w5.cache_read_share, None);
@@ -1471,7 +1568,7 @@ mod tests {
         let sid: SessionId = child.parse()?;
         let eval = log.read_snapshot(|source| {
             let snap = SessionHistoryStore::accounting_snapshot(source, &sid)?;
-            SessionHistoryStore::compaction_eval(source, &sid, &snap)
+            SessionHistoryStore::compaction_eval(source, &sid, &snap, None)
         })??;
         assert!(eval.complete);
         assert_eq!(eval.boundaries.len(), 2);

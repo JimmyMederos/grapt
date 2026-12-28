@@ -127,6 +127,9 @@ where
             ("write", "text") => Some("content"),
             _ => None,
         };
+        if canonical == "read" && mapped == Some("offset") && !matches!(number(&value), Some(1..)) {
+            return None;
+        }
         inclusive |= canonical == "read" && mapped == Some("limit");
         let name = mapped.or(legacy).map_or(key, str::to_owned);
         if decoded.insert(name, value).is_some() {

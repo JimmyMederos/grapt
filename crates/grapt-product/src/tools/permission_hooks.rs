@@ -234,7 +234,7 @@ fn external_write_consequence(root: &Path, target: &EffectTarget) -> Option<Perm
         EffectTarget::Edit(path)
         | EffectTarget::NotebookEdit(path)
         | EffectTarget::Coding(
-            coding::CodingTarget::Write(path) | coding::CodingTarget::Overwrite { path, .. },
+            coding::CodingTarget::Write { path, .. } | coding::CodingTarget::Overwrite { path, .. },
         ) => path,
         _ => return None,
     };

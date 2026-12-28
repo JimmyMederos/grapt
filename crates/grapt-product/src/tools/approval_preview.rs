@@ -228,7 +228,7 @@ pub(super) fn build(
             }
         }
         EffectTarget::Coding(
-            coding::CodingTarget::Write(_) | coding::CodingTarget::Overwrite { .. },
+            coding::CodingTarget::Write { .. } | coding::CodingTarget::Overwrite { .. },
         ) => {
             let value: Value = serde_json::from_slice(input.as_bytes())?;
             let path = value

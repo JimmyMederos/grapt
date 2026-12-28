@@ -82,7 +82,7 @@ impl EffectTarget {
             Self::Lsp(query) => vec![query.path.clone()],
             Self::Coding(target) => match target {
                 CodingTarget::MissingRead { parent: path, .. }
-                | CodingTarget::Write(path)
+                | CodingTarget::Write { path, .. }
                 | CodingTarget::Overwrite { path, .. }
                 | CodingTarget::Glob(path)
                 | CodingTarget::Grep(path)

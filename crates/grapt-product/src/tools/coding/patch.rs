@@ -418,7 +418,7 @@ fn destination(root: &Path, requested: &str) -> Result<PathBuf, PatchError> {
             bound: "256 bytes",
         });
     }
-    create_target(root, requested).map_err(PatchError::from)
+    create_target(root, requested, false).map_err(PatchError::from)
 }
 
 pub(super) fn source(root: &Path, requested: &str, expected: &str) -> Result<PathBuf, PatchError> {

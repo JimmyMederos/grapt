@@ -104,17 +104,46 @@ impl DurableTool {
         grapt_types::tool_lens::arguments::recorded_tool(&self.name)
     }
 
-    /// History retains the raw wire object but has no separate lens pin.
-    /// Resolve its fields against the recorded tool without altering detail.
-    pub(crate) fn recorded_input(&self) -> Option<serde_json::Value> {
-        use serde_json::{Map, Value};
-        let raw = match &self.state {
+    fn raw_input(&self) -> &str {
+        match &self.state {
             DurableToolState::Streaming { input }
             | DurableToolState::Running { input }
             | DurableToolState::Completed { input, .. }
             | DurableToolState::Error { input, .. } => input,
-        };
-        let fields: Map<String, Value> = serde_json::from_str(raw).ok()?;
+        }
+    }
+
+    /// A refused call can still identify its intended file or command. Only
+    /// labels may use this fallback, never read cards or change previews.
+    pub(crate) fn label_input(&self) -> Option<serde_json::Value> {
+        self.recorded_input().or_else(|| {
+            let raw: serde_json::Value = serde_json::from_str(self.raw_input()).ok()?;
+            let fields = raw.as_object()?;
+            use grapt_types::tool_lens::arguments::{google_v2_aliases, google_v2_spec};
+            let tool = self.canonical_name();
+            let (_, names) = google_v2_spec(tool, true, true);
+            let mut labels = serde_json::Map::new();
+            for key in ["path", "command", "pattern", "description"] {
+                let aliases = names
+                    .iter()
+                    .chain(google_v2_aliases(tool))
+                    .filter_map(|&(name, wire)| (name == key).then_some(wire));
+                if let Some(text) = std::iter::once(key)
+                    .chain(aliases)
+                    .find_map(|name| fields.get(name)?.as_str())
+                {
+                    labels.insert(key.into(), text.into());
+                }
+            }
+            Some(serde_json::Value::Object(labels))
+        })
+    }
+
+    /// History retains the raw wire object but has no separate lens pin.
+    /// Resolve its fields against the recorded tool without altering detail.
+    pub(crate) fn recorded_input(&self) -> Option<serde_json::Value> {
+        use serde_json::{Map, Value};
+        let fields: Map<String, Value> = serde_json::from_str(self.raw_input()).ok()?;
         grapt_types::tool_lens::arguments::recorded_arguments(
             None,
             &self.name,

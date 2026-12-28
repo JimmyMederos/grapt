@@ -180,11 +180,12 @@ impl Dispatch {
         let mutation = matches!(
             expected,
             coding::CodingTarget::Patch(_)
-                | coding::CodingTarget::Write(_)
+                | coding::CodingTarget::Write { .. }
                 | coding::CodingTarget::Overwrite { .. }
         );
         let external_write = match expected {
-            coding::CodingTarget::Write(path) | coding::CodingTarget::Overwrite { path, .. } => {
+            coding::CodingTarget::Write { path, .. }
+            | coding::CodingTarget::Overwrite { path, .. } => {
                 paths::is_outside_workspace(&self.workspace.root, path)
             }
             _ => false,
@@ -202,7 +203,7 @@ impl Dispatch {
                 )
                 .await
             }
-            coding::CodingTarget::Write(_) | coding::CodingTarget::Overwrite { .. } => {
+            coding::CodingTarget::Write { .. } | coding::CodingTarget::Overwrite { .. } => {
                 let target = expected.clone();
                 let prepared = self
                     .off_worker(&call.input, move |root, input| {

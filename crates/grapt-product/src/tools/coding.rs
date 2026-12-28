@@ -124,7 +124,10 @@ pub(super) enum CodingTarget {
         requested: String,
         parent: PathBuf,
     },
-    Write(PathBuf),
+    Write {
+        path: PathBuf,
+        create_only: bool,
+    },
     /// An existing regular file, as approved for replacement under fs.overwrite.
     Overwrite {
         path: PathBuf,
@@ -155,28 +158,6 @@ pub(super) fn prepare(
     prepare_coding(root, tool, input, false)
 }
 
-fn prepare_write(
-    root: &Path,
-    input: &BoundedToolInput,
-    create_only: bool,
-) -> Result<(CodingTarget, PathBuf), CodingError> {
-    let args: WriteArguments = decode_tool_input(input)?;
-    match write_target(root, args.path.as_str())? {
-        WriteTarget::New(path) => Ok((CodingTarget::Write(path.clone()), path)),
-        WriteTarget::Existing(_) if create_only => Err(CodingError::CreateOnly),
-        WriteTarget::Existing(path) => {
-            let (before, _) = snapshot(root, &path)?;
-            Ok((
-                CodingTarget::Overwrite {
-                    path: path.clone(),
-                    before,
-                },
-                path,
-            ))
-        }
-    }
-}
-
 fn prepare_coding(
     root: &Path,
     tool: &str,
@@ -190,7 +171,7 @@ fn prepare_coding(
     }
     let (target, path, write) = match tool {
         WRITE_TOOL => {
-            let (target, path) = prepare_write(root, input, create_only)?;
+            let (target, path) = file_effects::prepare_write_target(root, input, create_only)?;
             (target, path, true)
         }
         GLOB_TOOL => {
@@ -313,7 +294,7 @@ pub(super) fn run(
         CodingTarget::MissingRead { requested, parent } => {
             Ok(missing::run(root, private, requested, parent)?)
         }
-        CodingTarget::Write(_) | CodingTarget::Overwrite { .. } => {
+        CodingTarget::Write { .. } | CodingTarget::Overwrite { .. } => {
             Ok(file_effects::prepare_write(root, target, input)?.run_bytes(root)?)
         }
         CodingTarget::Glob(expected) => {
@@ -541,9 +522,10 @@ fn overwrite_still_approved(
     Ok(old)
 }
 
-fn create_target(root: &Path, requested: &str) -> Result<PathBuf, WriteError> {
+fn create_target(root: &Path, requested: &str, create_only: bool) -> Result<PathBuf, WriteError> {
     match write_target(root, requested)? {
         WriteTarget::New(path) => Ok(path),
+        WriteTarget::Existing(_) if create_only => Err(WriteError::CreateOnly),
         WriteTarget::Existing(_) => Err(WriteError::TargetExists),
     }
 }
@@ -611,6 +593,8 @@ fn write_target(root: &Path, requested: &str) -> Result<WriteTarget, WriteError>
 pub(super) enum WriteError {
     #[error("write target changed after authorization")]
     TargetChanged,
+    #[error("write_file target already exists. Use Overwrite=true to request replacement or use edit_file.")]
+    CreateOnly,
     #[error("write target already exists; use edit")]
     TargetExists,
     #[error("write path has no filename")]
@@ -645,8 +629,6 @@ pub(super) enum WriteError {
 
 #[derive(Debug, thiserror::Error)]
 pub(super) enum CodingError {
-    #[error("write_file target already exists. Use Overwrite=true to request replacement or use edit_file.")]
-    CreateOnly,
     #[error("{0}")]
     Input(#[from] ToolInputError),
     #[error("{0}")]

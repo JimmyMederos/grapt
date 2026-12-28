@@ -22,6 +22,10 @@ pub(super) fn specialize(def: &mut ToolDefinition, tool: &str, posix: bool, back
                 "description":"Default false. Set true to request replacement of an existing file, subject to fs.overwrite permission."}));
             "Write UTF-8 Content to Path. The parent directory must exist. Creates a new file unless Overwrite=true requests replacement with fs.overwrite permission. No symlinks or traversal."
         }
+        SHELL_TOOL if !posix && !background => {
+            properties.remove("run_in_background");
+            "Run command in the foreground with empty stdin. timeout_ms is 1..600000 ms (default 120000). The command stops at the timeout."
+        }
         SHELL_TOOL if posix => {
             properties.remove("msys_unconfined");
             properties.remove("run_in_background");

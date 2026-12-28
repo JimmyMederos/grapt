@@ -18,6 +18,20 @@ fn content() -> String {
     format!("secode-artifact-ready-v{VERSION}\n")
 }
 
+impl super::FilesystemArtifactStore {
+    /// Attach to an initialized store without creating directories, publishing
+    /// a marker or running recovery. Read-only reporting may lack a store.
+    pub fn open_existing(
+        root: PathBuf,
+        key: Vec<u8>,
+        clock: Box<dyn grapt_types::ClockAuthority + Send + Sync>,
+    ) -> Option<Self> {
+        ready(&root)
+            .ok()?
+            .then(|| Self::filesystem(root, key, clock))
+    }
+}
+
 fn ready(root: &Path) -> io::Result<bool> {
     match std::fs::symlink_metadata(ready_path(root)) {
         Ok(metadata) if metadata.is_file() && metadata.len() == content().len() as u64 => Ok(true),

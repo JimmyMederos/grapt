@@ -70,7 +70,10 @@ fn a_file_changed_or_removed_after_approval_is_left_alone() -> Result<(), String
         return Err("wrong prepared effect".into());
     };
     std::fs::write(&target, "v1\n").map_err(|error| error.to_string())?;
-    assert!(run(root, &private(root)?, &create, &value).is_err());
+    let race = run(root, &private(root)?, &create, &value)
+        .err()
+        .ok_or("create raced")?;
+    assert_eq!(race.to_string(), WriteError::CreateOnly.to_string());
     assert_eq!(std::fs::read(&target).map_err(|e| e.to_string())?, b"v1\n");
     let EffectTarget::Coding(approved) = prepare(root, WRITE_TOOL, &value)?.target else {
         return Err("wrong prepared effect".into());
