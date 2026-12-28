@@ -259,6 +259,7 @@ async fn scc_summary_calls_have_their_own_bound_and_ignore_the_policy_budget(
     let context = context(&harness, cancellation, 1);
     let mut port = harness.source.compaction_call();
     for call in 2..=5 {
+        assert_eq!(port.calls_used(), call - 2);
         let planned = planner.plan(harness.step, call, context.generation)?;
         port.run(context.clone(), planned, RecordingOwner::new())
             .await?;
@@ -293,7 +294,7 @@ impl HistorySource for FallbackHistory {
     async fn compact_with(
         &mut self,
         context: CompactionContext,
-    ) -> Result<Result<(), CompactionFailure>, InterruptionSource> {
+    ) -> Result<Result<crate::CompactionOutcome, CompactionFailure>, InterruptionSource> {
         for call in 1..=2 {
             let ordinal = context.preceding_ordinal + call;
             let planned = match self.planner.plan(context.step, ordinal, context.generation) {
@@ -314,7 +315,7 @@ impl HistorySource for FallbackHistory {
                 })));
             }
         }
-        Ok(Ok(()))
+        Ok(Ok(crate::CompactionOutcome::Reload))
     }
 
     fn reload(&mut self) -> Result<HistoryGeneration, CompactionError> {
@@ -441,7 +442,8 @@ async fn compaction_step_reports_both_write_failures() -> Result<(), Box<dyn std
         async fn compact_with(
             &mut self,
             _: CompactionContext,
-        ) -> Result<Result<(), CompactionFailure>, InterruptionSource> {
+        ) -> Result<Result<crate::CompactionOutcome, CompactionFailure>, InterruptionSource>
+        {
             Ok(Err(self.0.clone()))
         }
 

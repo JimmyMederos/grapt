@@ -267,7 +267,7 @@ fn a_held_compaction_does_not_stop_a_later_summary() {
 /// and its summary is warm. The tool call that opens one is no answer once the
 /// provider then holds it.
 #[test]
-fn an_overflow_summary_held_after_a_tool_call_retries_without_running_the_tool() {
+fn an_overflow_summary_held_after_a_tool_call_is_not_called_again() {
     let answer = || {
         raw(vec![
             value!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}),
@@ -281,10 +281,11 @@ fn an_overflow_summary_held_after_a_tool_call_retries_without_running_the_tool()
     let refused = Script::Refused { status: 400, body };
     let call = "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"toolu_1\",\"name\":\"read\",\"input\":{}}}\n\n";
     let held = Script::Forever(call, "data: {\"type\":\"ping\"}\n\n");
-    let scripts = vec![answer(), answer(), refused, held, answer(), answer()];
+    let scripts = vec![answer(), answer(), refused, held, answer()];
     let outcome = compacts(Route::Anthropic, false, scripts, HELD);
     let ended = (outcome.code, outcome.calls);
-    assert_eq!(ended, (Some(0), 6), "{}", outcome.printed);
+    // The fifth request resumes coding after the checkpoint.
+    assert_eq!(ended, (Some(0), 5), "{}", outcome.printed);
 }
 
 fn never_answers(route: Route, script: Script, bounds: [(&str, &str); 2], reason: &str) {

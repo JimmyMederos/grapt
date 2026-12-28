@@ -44,6 +44,7 @@ pub struct SummaryOwner {
     /// Stop a malformed response that keeps emitting after rejection, while
     /// allowing its already-following usage and terminal fragments to settle.
     rejected_fragments: u16,
+    drain_cutoff: bool,
     /// Set while an append's outcome is unknown: awaiting its answer, forever
     /// if its caller stopped waiting, and after an answer that cannot rule out
     /// a COMMIT. Every later call refuses: repeating that append could record
@@ -92,6 +93,7 @@ impl SummaryOwner {
             other_items: 0,
             rejection: None,
             rejected_fragments: 0,
+            drain_cutoff: false,
             write_unknown: false,
             on_alive: None,
         }
@@ -124,6 +126,12 @@ impl SummaryOwner {
 
     pub fn rejection(&self) -> Option<Rejection> {
         self.rejection
+    }
+
+    /// Only the deliberate drain cutoff may turn an owner refusal into a
+    /// response rejection. Any subsequent commit clears this evidence.
+    pub fn drain_bound_exceeded(&self) -> bool {
+        self.drain_cutoff && !self.write_unknown
     }
 
     pub fn compaction_states(&self) -> &[String] {
@@ -266,6 +274,7 @@ impl SummaryOwner {
         {
             self.rejected_fragments = self.rejected_fragments.saturating_add(1);
             if self.rejected_fragments > 64 {
+                self.drain_cutoff = true;
                 return Err(owner_error(
                     "rejected summary exceeded its 64-fragment drain bound",
                 ));
@@ -355,6 +364,7 @@ impl AttemptOwner for SummaryOwner {
     }
 
     async fn commit(&mut self, fact: DurableFact) -> Result<(), OwnerError> {
+        self.drain_cutoff = false;
         if self.write_unknown {
             return Err(owner_error(
                 "summary call has an append whose outcome is unknown",

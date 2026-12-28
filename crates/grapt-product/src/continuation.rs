@@ -488,9 +488,9 @@ impl DurableContinuation {
 
     pub(crate) fn select_history_tools(
         &self,
-        tools: grapt_engine::continuation::deterministic_fallback::HistoryTools,
+        tools: Option<grapt_engine::continuation::deterministic_fallback::HistoryTools>,
     ) {
-        lock(&self.selected).history_tools = Some(tools);
+        lock(&self.selected).history_tools = tools;
     }
 
     pub(crate) fn select_tool_lens(

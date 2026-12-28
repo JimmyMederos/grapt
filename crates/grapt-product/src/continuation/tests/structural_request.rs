@@ -32,6 +32,9 @@ async fn a_structural_refusal_hands_the_compactor_the_request_last_sent() -> Res
         .request;
     plan.admitted(&grapt_types::PhysicalAttemptId::new("att_structural_sent").ok_or("attempt")?);
 
+    let offered = crate::production::tests::checkpoint_tools(&plan);
+    assert!(offered.history && offered.read_history);
+
     // Promoted inputs one past the page bound: the next plan refuses before
     // it can plan a request.
     for index in 0..=MAX_CONTINUATION_ROWS {
@@ -47,6 +50,8 @@ async fn a_structural_refusal_hands_the_compactor_the_request_last_sent() -> Res
         refusal.compaction,
         Some(grapt_types::CompactionTrigger::StructuralBound)
     );
+    let available = crate::production::tests::checkpoint_tools(&plan);
+    assert!(!available.history && !available.read_history);
     assert_eq!(
         slot.coding_request(),
         Some(sent),

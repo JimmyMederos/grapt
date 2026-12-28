@@ -1,9 +1,16 @@
 use super::*;
 
+/// A deferred policy ceiling leaves the current history untouched.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CompactionOutcome {
+    Reload,
+    Deferred,
+}
+
 pub(super) async fn compact_and_reload<H: HistorySource>(
     history: &mut H,
     context: CompactionContext,
-) -> Result<HistoryGeneration, StepFailure> {
+) -> Result<Option<HistoryGeneration>, StepFailure> {
     let generation = context.generation;
     match history.compact_with(context).await {
         Err(by) => {
@@ -13,7 +20,8 @@ pub(super) async fn compact_and_reload<H: HistorySource>(
             ))
         }
         Ok(Err(error)) => return Err(error.into_terminal()),
-        Ok(Ok(())) => {}
+        Ok(Ok(CompactionOutcome::Deferred)) => return Ok(None),
+        Ok(Ok(CompactionOutcome::Reload)) => {}
     }
     let next = history.reload().map_err(|error| {
         StepFailure::new(
@@ -35,7 +43,7 @@ pub(super) async fn compact_and_reload<H: HistorySource>(
             ),
         ));
     }
-    Ok(next)
+    Ok(Some(next))
 }
 
 #[cfg(test)]

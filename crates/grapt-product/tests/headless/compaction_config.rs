@@ -229,7 +229,7 @@ fn journey_in(
     (bodies, triggers, calls)
 }
 
-fn set_compiler(root: &Path, mode: &str) -> Result<(), Box<dyn std::error::Error>> {
+pub(super) fn set_compiler(root: &Path, mode: &str) -> Result<(), Box<dyn std::error::Error>> {
     let profile = root.join("grapt.jsonc");
     let mut config: serde_json::Value = serde_json::from_slice(&fs::read(&profile)?)?;
     config["context_compiler"] = mode.into();

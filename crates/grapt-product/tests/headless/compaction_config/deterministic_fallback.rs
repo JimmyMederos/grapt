@@ -169,6 +169,21 @@ fn transient(status: u16) -> Script {
     }
 }
 
+fn rejected_stream() -> Script {
+    let delta = |value: &str| {
+        format!(
+            "data: {}\n\n",
+            serde_json::json!({
+                "type":"response.output_text.delta","delta":value
+            })
+        )
+    };
+    let mut stream = delta(&"x".repeat(65_537));
+    stream.push_str(&delta("more").repeat(100));
+    stream.push_str("data: {\"type\":\"response.output_text.done\"}\n\ndata: {\"type\":\"response.completed\"}\n\n");
+    Script::Raw(stream)
+}
+
 #[test]
 fn automatic_summary_retries_then_recovers_according_to_the_actual_window() {
     for (case, window, summaries, plan) in [
@@ -196,6 +211,13 @@ fn automatic_summary_retries_then_recovers_according_to_the_actual_window() {
         ),
         ("oversize", 128_000, vec![Script::Output(56_000)], None),
         ("empty", 128_000, vec![Script::SuccessText("")], None),
+        ("stream-cutoff", 128_000, vec![rejected_stream()], None),
+        (
+            "hard-stream-cutoff",
+            70_000,
+            vec![rejected_stream()],
+            Some("deterministic-fallback"),
+        ),
         (
             "no-shrink",
             128_000,
@@ -263,6 +285,104 @@ fn automatic_summary_retries_then_recovers_according_to_the_actual_window() {
     }
 }
 
+fn overflow() -> Script {
+    Script::Refused {
+        status: 400,
+        body: r#"{"error":{"type":"invalid_request_error","code":"context_length_exceeded","message":"context length exceeded"}}"#,
+    }
+}
+
+fn assert_overflow_checkpoint(history: &serde_json::Value) {
+    assert_eq!(
+        PLANS.with(|last| last.borrow().clone()),
+        ["deterministic-fallback"]
+    );
+    assert!(history
+        .to_string()
+        .contains("continued with a limited checkpoint"));
+    assert!(history.to_string().contains("continued after overflow"));
+}
+
+/// The native attempt and three transient text failures spend the entire
+/// Step budget. An immediate refusal leaves two calls for the later overflow.
+#[test]
+fn deferred_policy_preserves_the_overflow_rebuild_without_extra_summary_calls() {
+    for exhausted in [true, false] {
+        let mut scripts = vec![seed_read(), summary_refused()];
+        if exhausted {
+            scripts.extend([transient(503), transient(429), transient(503)]);
+        } else {
+            scripts.push(summary_refused());
+        }
+        let coding_index = scripts.len();
+        scripts.push(overflow());
+        if !exhausted {
+            // The native request exceeds the refused body size. The two
+            // remaining slots permit a single retry of the cold summary.
+            scripts.extend([transient(503), transient(429)]);
+        }
+        scripts.push(Script::SuccessText("continued after overflow"));
+        let (bodies, triggers, calls, history, summaries, stderr) = journey_sized(
+            &format!("compiler-defer-overflow-{exhausted}"),
+            limited(serde_json::json!({"server_side":true})),
+            scripts,
+            false,
+            READ_BYTES,
+            None,
+            Some(128_000),
+        );
+        assert_eq!((calls, summaries), (7, 4), "{stderr}");
+        let coding = &bodies[coding_index];
+        assert!(coding.len() > 60_000 && !coding.contains(SUMMARY_REQUEST));
+        assert!(bodies[coding_index + 1..6]
+            .iter()
+            .all(|body| body.contains(SUMMARY_REQUEST)));
+        assert_eq!(triggers, ["contextOverflow"]);
+        assert_overflow_checkpoint(&history);
+    }
+}
+
+#[test]
+fn progressively_smaller_summary_requests_recover_according_to_pressure() {
+    for (window, hard) in [(128_000, false), (70_000, true)] {
+        let mut scripts = vec![seed_read()];
+        scripts.extend((0..5).map(|_| {
+            Script::ForRequest(|body| {
+                if body.contains(SUMMARY_REQUEST) {
+                    overflow()
+                } else {
+                    Script::SuccessText("continued after size refusal")
+                }
+            })
+        }));
+        let (bodies, triggers, calls, history, summaries, stderr) = journey_sized(
+            &format!("compiler-shrink-{window}"),
+            limited(serde_json::json!({"server_side":false})),
+            scripts,
+            false,
+            READ_BYTES,
+            None,
+            Some(window),
+        );
+        assert!((1..=4).contains(&summaries), "{stderr}");
+        assert_eq!(calls, summaries + 2, "{stderr}");
+        assert!(
+            history.to_string().contains("continued after size refusal"),
+            "{stderr}"
+        );
+        assert_eq!(triggers.len(), usize::from(hard));
+        assert_eq!(
+            history
+                .to_string()
+                .contains("continued with a limited checkpoint"),
+            hard
+        );
+        if !hard {
+            assert!(bodies[summaries + 1].len() > 60_000);
+        }
+    }
+}
+
 /// The text is shorter than the cut, but encoding the quotes doubles its
 /// wire size. The provider's refusal makes this hard even in a large window.
 #[test]
@@ -273,10 +393,7 @@ fn overflow_replaces_a_summary_that_grows_on_the_wire() {
         Some(serde_json::json!({"auto":false, "server_side":false})),
         vec![
             seed_read(),
-            Script::Refused {
-                status: 400,
-                body: r#"{"error":{"type":"invalid_request_error","code":"context_length_exceeded","message":"context length exceeded"}}"#,
-            },
+            overflow(),
             Script::SuccessText(quotes),
             Script::SuccessText("continued after overflow"),
         ],
@@ -291,14 +408,7 @@ fn overflow_replaces_a_summary_that_grows_on_the_wire() {
     // The refused-body safeguard may also trim the immediate retry. The
     // checkpoint and its public notice must survive in the durable session.
     assert!(stderr.contains("the summary would not shrink the request"));
-    assert_eq!(
-        PLANS.with(|last| last.borrow().clone()),
-        ["deterministic-fallback"]
-    );
-    assert!(history
-        .to_string()
-        .contains("continued with a limited checkpoint"));
-    assert!(history.to_string().contains("continued after overflow"));
+    assert_overflow_checkpoint(&history);
 }
 
 fn assert_did_not_fit_fallback() -> Result<(), Box<dyn std::error::Error>> {

@@ -97,15 +97,16 @@ impl CommittedCompaction {
         self.descriptor(session)
             .is_ok_and(|descriptor| match descriptor.summary() {
                 CompactionSummary::ClientReadable { artifact } => {
-                    summary_too_long(artifact.length())
+                    summary_too_long(artifact.length(), descriptor.retention_policy().as_str()
+                        == grapt_engine::continuation::retained::DETERMINISTIC_FALLBACK_RETENTION_POLICY)
                 }
                 CompactionSummary::ProviderBound { .. } => false,
             })
     }
 }
 
-fn summary_too_long(bytes: u64) -> bool {
-    let prefix = crate::continuation::se_summary_notice("", false).len();
+fn summary_too_long(bytes: u64, deterministic: bool) -> bool {
+    let prefix = crate::continuation::se_summary_notice("", deterministic).len();
     bytes > grapt_types::protocol::MAX_DTO_STRING_BYTES.saturating_sub(prefix) as u64
 }
 
@@ -492,8 +493,13 @@ fn record_lineage_step(
 mod summary_bounds {
     #[test]
     fn history_summary_includes_the_public_notice_in_the_string_limit() {
-        assert!(!super::summary_too_long(262_112));
-        assert!(super::summary_too_long(262_113));
-        assert!(super::summary_too_long(262_144));
+        for deterministic in [false, true] {
+            let prefix = crate::continuation::se_summary_notice("", deterministic);
+            let limit = (grapt_types::protocol::MAX_DTO_STRING_BYTES - prefix.len()) as u64;
+            assert!(!super::summary_too_long(limit, deterministic));
+            assert!(super::summary_too_long(limit + 1, deterministic));
+        }
+        assert!(super::summary_too_long(262_009, true));
+        assert!(!super::summary_too_long(262_112, false));
     }
 }

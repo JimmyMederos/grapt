@@ -111,19 +111,17 @@ impl ProductCompactor {
         context: &CompactionContext,
         id: &CompactionId,
         budget: u64,
-    ) -> Result<Option<Option<retained::ServerOutcome>>, CompactionFailure> {
-        if !(self.server_side
-            && matches!(
-                self.targets.protocol_family(),
-                ProtocolFamily::OpenAiResponses | ProtocolFamily::ChatGptCodex
-            ))
+    ) -> Result<provider_call::ServerAttempt, CompactionFailure> {
+        if self.call.calls_used() >= plans::MAX_OVERFLOW_TRIES
+            || !(self.server_side
+                && matches!(
+                    self.targets.protocol_family(),
+                    ProtocolFamily::OpenAiResponses | ProtocolFamily::ChatGptCodex
+                ))
         {
-            return Ok(Some(None));
+            return Ok(provider_call::ServerAttempt::Skipped);
         }
-        match self.server_compaction(context, id, budget).await? {
-            provider_call::ServerAttempt::Committed => Ok(None),
-            provider_call::ServerAttempt::Fallback(outcome) => Ok(Some(Some(outcome))),
-        }
+        self.server_compaction(context, id, budget).await
     }
 
     async fn parse_and_verify_evidence(
@@ -349,10 +347,23 @@ impl ProductCompactor {
         let history = self
             .summary_history(budget)
             .max(SUMMARY_INSTRUCTION.len() as u64 + 1024);
-        match self
+        use super::summarization::{NoProgress, PreparationError};
+        // The local cut need not fit a provider quote. Retry only a missing
+        // prefix at the structural read cap, never a failed history read.
+        let prepared = self
             .continuation
-            .prepare_summary_within(&self.prompt, id, history)
-        {
+            .prepare_summary_within(&self.prompt, id, history);
+        let prepared = match prepared {
+            Err(PreparationError::NoProgress(NoProgress::NoPrefix)) => {
+                self.continuation.prepare_summary_within(
+                    &self.prompt,
+                    id,
+                    grapt_engine::continuation::rows::MAX_CONTEXT_BYTES as u64,
+                )
+            }
+            other => other,
+        };
+        match prepared {
             Ok(prepared) => Ok(prepared),
             Err(error) => {
                 let current_only = [CodexInputItem::Message(InputMessage {

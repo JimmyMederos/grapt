@@ -823,6 +823,9 @@ impl grapt_runtime::AttemptPlan for ProductPlan {
         let first = step == self.initial_step && ordinal == 1;
         let (requested, recovery) = match &self.context {
             PlanContext::Durable(continuation) => {
+                // A structural refusal before hooks must never inherit the
+                // previous attempt's tool grants.
+                continuation.select_history_tools(None);
                 let opening =
                     continuation.read_for_plan(move |reader| reader.plan_opening(first))?;
                 self.admission.diagnosis.record_coverage(opening.coverage);

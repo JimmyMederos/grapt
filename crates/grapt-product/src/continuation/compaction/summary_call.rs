@@ -1,6 +1,7 @@
 //! One text summary: a single call that must return text.
 use super::*;
 use crate::continuation::summary_owner::{Rejection, SummaryOwner};
+use std::time::Duration;
 
 pub(super) const HELD_TOO_LONG: &str = "the provider held the compaction open past its time limit";
 
@@ -30,15 +31,14 @@ pub(super) fn usable(rejection: Option<Rejection>, text: &str) -> Result<(), Com
 /// an owner rejection (such as a refused tool call).
 pub(super) fn summary_answered(
     rejection: Option<Rejection>,
+    drain_cutoff: bool,
     report: &grapt_runtime::supervisor::AttemptReport,
 ) -> bool {
-    if report.cancelled_by.is_some()
-        || matches!(
-            report.outcome,
-            StepOutcome::Failed { .. } | StepOutcome::OwnerRejected { .. }
-        )
-    {
+    if report.cancelled_by.is_some() || matches!(report.outcome, StepOutcome::Failed { .. }) {
         return false;
+    }
+    if matches!(report.outcome, StepOutcome::OwnerRejected { .. }) {
+        return drain_cutoff && rejection.is_some();
     }
     rejection.is_some()
         || matches!(
@@ -74,13 +74,13 @@ pub(super) fn unfinished_cause(report: &grapt_runtime::supervisor::AttemptReport
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Origin {
     Terminal,
-    Transient,
+    Transient(Option<Duration>),
     Unusable,
     Overflow,
 }
 
 impl Origin {
-    pub(super) fn from_report(report: &grapt_runtime::AttemptReport) -> Self {
+    pub(super) fn from_report(report: &grapt_runtime::AttemptReport, drain_cutoff: bool) -> Self {
         use grapt_runtime::supervisor::AttemptCancelCause;
         use grapt_types::{AttemptTerminalReason as Reason, ProviderFailureClass as Class};
         if matches!(
@@ -91,6 +91,7 @@ impl Origin {
         }
         let class = match &report.outcome {
             StepOutcome::Ended { .. } => return Self::Unusable,
+            StepOutcome::OwnerRejected { .. } if drain_cutoff => return Self::Unusable,
             StepOutcome::OwnerRejected { .. } => return Self::Terminal,
             StepOutcome::Failed { failure } => match failure.reason() {
                 Reason::ProviderFailure { class } => *class,
@@ -110,7 +111,8 @@ impl Origin {
                 || matches!(
                     detail.classification,
                     Some(
-                        grapt_provider::FailureClassification::UsageLimit { .. }
+                        grapt_provider::FailureClassification::LocalPreparation
+                            | grapt_provider::FailureClassification::UsageLimit { .. }
                             | grapt_provider::FailureClassification::CredentialRefreshed
                     )
                 )
@@ -127,7 +129,18 @@ impl Origin {
             Class::RateLimit
             | Class::ProviderInternal
             | Class::Transport
-            | Class::NoProgressTimeout => Self::Transient,
+            | Class::NoProgressTimeout => {
+                if report.held_too_long() {
+                    Self::Unusable
+                } else {
+                    Self::Transient(
+                        report
+                            .provider_failure
+                            .as_ref()
+                            .and_then(|detail| detail.class.retry_after()),
+                    )
+                }
+            }
             Class::InvalidRequest | Class::InvalidProviderOutput | Class::ContentPolicy => {
                 Self::Unusable
             }
@@ -140,14 +153,21 @@ impl Origin {
     }
 }
 
+/// The adapter also enforces its shared cooldown before dispatch.
+pub(super) fn retry_delay(millis: u64, minimum: Option<Duration>) -> Duration {
+    Duration::from_millis(millis)
+        .max(minimum.unwrap_or_default())
+        .min(Duration::from_secs(2))
+}
+
 pub(super) async fn backoff(
     mut signal: tokio::sync::watch::Receiver<Option<InterruptionSource>>,
-    millis: u64,
+    delay: Duration,
 ) -> Result<(), CompactionFailure> {
     tokio::select! {
         biased;
         _ = signal.wait_for(Option::is_some) => Err(failed("summary cancelled during retry backoff")),
-        () = tokio::time::sleep(std::time::Duration::from_millis(millis)) => Ok(()),
+        () = tokio::time::sleep(delay) => Ok(()),
     }
 }
 
@@ -168,7 +188,23 @@ impl From<CompactionFailure> for SummaryFailure {
 }
 
 impl SummaryFailure {
-    fn unusable(failure: CompactionFailure) -> Self {
+    pub(super) fn overflow(reason: String) -> Self {
+        Self {
+            failure: CompactionFailure::NoProgress { reason },
+            truncated: false,
+            origin: Origin::Overflow,
+        }
+    }
+
+    pub(super) fn preparation(error: super::summarization::PreparationError) -> Self {
+        use super::summarization::{NoProgress, PreparationError};
+        match error {
+            PreparationError::NoProgress(NoProgress::NoPrefix) => Self::overflow(error.to_string()),
+            _ => error.into_failure().into(),
+        }
+    }
+
+    pub(super) fn unusable(failure: CompactionFailure) -> Self {
         Self {
             failure,
             origin: Origin::Unusable,
@@ -232,7 +268,7 @@ impl ProductCompactor {
                 return Err(CompactionFailure::failed_source(error).into());
             }
         };
-        if !summary_answered(owner.rejection(), &report) {
+        if !summary_answered(owner.rejection(), owner.drain_bound_exceeded(), &report) {
             // The transport detail is the richer source; a watchdog stall
             // leaves it absent and its class travels in the reason alone. A
             // response that simply did not finish is a response-shape
@@ -240,7 +276,7 @@ impl ProductCompactor {
             let cause = unfinished_cause(&report);
             self.failure_cause = Some(cause);
             return Err(SummaryFailure {
-                origin: Origin::from_report(&report),
+                origin: Origin::from_report(&report, false),
                 failure: if report.held_too_long() {
                     failed(HELD_TOO_LONG)
                 } else {
@@ -474,7 +510,10 @@ mod tests {
             P::UnknownProvider,
             P::NoRoute,
         ] {
-            assert_eq!(Origin::from_report(&mk(fail(class))), Origin::Terminal);
+            assert_eq!(
+                Origin::from_report(&mk(fail(class)), false),
+                Origin::Terminal
+            );
         }
         for reason in [
             R::DurabilityFailure,
@@ -485,7 +524,7 @@ mod tests {
             let report = mk(StepOutcome::Failed {
                 failure: AttemptFailure::new(reason, "fixture"),
             });
-            assert_eq!(Origin::from_report(&report), Origin::Terminal);
+            assert_eq!(Origin::from_report(&report, false), Origin::Terminal);
         }
         for class in [
             P::NoProgressTimeout,
@@ -493,14 +532,58 @@ mod tests {
             P::ProviderInternal,
             P::RateLimit,
         ] {
-            assert_eq!(Origin::from_report(&mk(fail(class))), Origin::Transient);
+            assert_eq!(
+                Origin::from_report(&mk(fail(class)), false),
+                Origin::Transient(None)
+            );
         }
         let mut limit = mk(fail(P::RateLimit));
         limit.provider_failure = Some(grapt_runtime::supervisor::ProviderFailureDetail {
             class: grapt_provider::ProviderFailureClass::RateLimit { retry_after: None },
             classification: Some(grapt_provider::FailureClassification::UsageLimit { reset: None }),
         });
-        assert_eq!(Origin::from_report(&limit), Origin::Terminal);
+        assert_eq!(Origin::from_report(&limit, false), Origin::Terminal);
+        let mut local = mk(fail(P::Transport));
+        local.provider_failure = Some(grapt_runtime::supervisor::ProviderFailureDetail {
+            class: grapt_provider::ProviderFailureClass::Transport,
+            classification: Some(grapt_provider::FailureClassification::LocalPreparation),
+        });
+        assert_eq!(Origin::from_report(&local, false), Origin::Terminal);
+        assert_eq!(unfinished_cause(&local), Cause::Other);
+        for seconds in [1, 30] {
+            let retry_after = Some(Duration::from_secs(seconds));
+            limit.provider_failure = Some(grapt_runtime::supervisor::ProviderFailureDetail {
+                class: grapt_provider::ProviderFailureClass::RateLimit { retry_after },
+                classification: None,
+            });
+            assert_eq!(
+                Origin::from_report(&limit, false),
+                Origin::Transient(retry_after)
+            );
+            assert_eq!(
+                retry_delay(100, retry_after),
+                Duration::from_secs(seconds.min(2))
+            );
+        }
+        let rejected = mk(StepOutcome::OwnerRejected {
+            error: grapt_runtime::OwnerError {
+                reason: "owner error".into(),
+            },
+        });
+        for cutoff in [false, true] {
+            assert_eq!(
+                summary_answered(Some(Rejection::TextBound), cutoff, &rejected),
+                cutoff
+            );
+            assert_eq!(
+                Origin::from_report(&rejected, cutoff),
+                if cutoff {
+                    Origin::Unusable
+                } else {
+                    Origin::Terminal
+                }
+            );
+        }
     }
 
     #[test]
@@ -523,6 +606,10 @@ mod tests {
             failure: AttemptFailure::new(R::ProviderFailure { class }, "fixture"),
         };
         assert_recovery_origins(|outcome| mk(outcome, None), fail);
+        for deadline in [C::ProviderDeadline, C::AttemptDeadline] {
+            let held = mk(fail(P::NoProgressTimeout), Some(deadline));
+            assert_eq!(Origin::from_report(&held, false), Origin::Unusable);
+        }
         for failure in [
             failed("history unavailable"),
             CompactionFailure::failed_source(std::io::Error::other("store")),
@@ -575,15 +662,33 @@ mod tests {
             ),
             (None, StepOutcome::Ended { finish: F::Stop }, None, true),
         ] {
-            assert_eq!(summary_answered(rej, &mk(outcome, cancelled_by)), expected);
+            assert_eq!(
+                summary_answered(rej, false, &mk(outcome, cancelled_by)),
+                expected
+            );
         }
         Ok(())
+    }
+
+    #[test]
+    fn planning_budget_exhaustion_is_recoverable_but_bad_history_is_terminal() {
+        use summarization::{NoProgress, PreparationError, SummaryReadError};
+        let exhausted =
+            SummaryFailure::preparation(PreparationError::NoProgress(NoProgress::NoPrefix));
+        assert_eq!(exhausted.origin, Origin::Overflow);
+        assert!(exhausted.should_activate());
+        let bad =
+            SummaryFailure::preparation(PreparationError::Failed(SummaryReadError::EncodeHistory(
+                serde_json::Error::io(std::io::Error::other("history")),
+            )));
+        assert_eq!(bad.origin, Origin::Terminal);
+        assert!(!bad.should_activate());
     }
 
     #[tokio::test(start_paused = true)]
     async fn cancellation_wakes_a_sleeping_retry() {
         let (cancel, signal) = tokio::sync::watch::channel(None);
-        let wait = tokio::spawn(backoff(signal, 300));
+        let wait = tokio::spawn(backoff(signal, Duration::from_millis(300)));
         tokio::task::yield_now().await;
         assert!(!wait.is_finished());
         cancel.send_replace(Some(grapt_types::InterruptionSource::User));

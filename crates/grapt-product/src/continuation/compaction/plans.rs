@@ -373,7 +373,7 @@ impl ProductCompactor {
         budget: u64,
         history: u64,
         retry: Option<SummaryPreparation>,
-    ) -> Result<PlannedSummary, CompactionFailure> {
+    ) -> Result<PlannedSummary, summary_call::SummaryFailure> {
         let overflow = |planned: &PlannedAttempt, warm: bool| {
             let overflow = if warm {
                 self.admission_diagnosis
@@ -396,7 +396,7 @@ impl ProductCompactor {
                 let prepared = self
                     .continuation
                     .prepare_summary_within(&self.prompt, id, history)
-                    .map_err(super::summarization::PreparationError::into_failure)?;
+                    .map_err(summary_call::SummaryFailure::preparation)?;
                 // The first call is cache-warm where it fits: the coding
                 // request plus the summary task, so the provider's cached
                 // prefix covers it, judged at its own size in admission's
@@ -478,9 +478,10 @@ impl ProductCompactor {
             bounds.maximum = bytes - 1;
         }
         self.failure_cause = Some(Cause::Context);
-        Err(CompactionFailure::NoProgress {
-            reason: unfitting_summary(self.size_ceiling.is_some(), &why),
-        })
+        Err(summary_call::SummaryFailure::overflow(unfitting_summary(
+            self.size_ceiling.is_some(),
+            &why,
+        )))
     }
 
     /// Whether the durable tail `[prepared.selection.from, ∞)` beside the

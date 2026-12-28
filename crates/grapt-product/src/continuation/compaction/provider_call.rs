@@ -6,6 +6,8 @@ use crate::continuation::summary_owner::SummaryOwner;
 
 /// How a server-side compaction attempt ended.
 pub(super) enum ServerAttempt {
+    Skipped,
+    Held,
     /// The provider's compaction is committed.
     Committed,
     /// Grapt's own summary follows, with the recorded fallback reason.
@@ -100,6 +102,7 @@ impl ProductCompactor {
                 Ok(ServerAttempt::Committed)
             }
             Err(ServerAttemptError::Terminal(failure)) => Err(failure),
+            Err(ServerAttemptError::Held) => Ok(ServerAttempt::Held),
             Err(reason) => {
                 // An admitted provider request already selected a fitting
                 // prefix and its exact coverage. Keep it for the text
@@ -198,17 +201,31 @@ impl ProductCompactor {
             && self.compiler_mode == grapt_types::request_cache::ContextCompilerMode::Compiler;
         let (owner, report) = Box::pin(self.call.run(context, planned, owner))
             .await
-            .map_err(CompactionFailure::failed_source)?;
+            .map_err(|refusal| {
+                self.failure_cause = Cause::of_refusal(&refusal);
+                if refusal.is_saturated() {
+                    *retained_prefix = false;
+                    ServerAttemptError::ProviderRefused("adapter saturated")
+                } else {
+                    CompactionFailure::failed_source(refusal).into()
+                }
+            })?;
         if !matches!(report.outcome, StepOutcome::Ended { .. }) {
             let cause = summary_call::unfinished_cause(&report);
-            let origin = summary_call::Origin::from_report(&report);
-            if origin == summary_call::Origin::Terminal || (!automatic && cause.blocks_fallback()) {
+            let origin = summary_call::Origin::from_report(&report, owner.drain_bound_exceeded());
+            if origin == summary_call::Origin::Terminal
+                || (!automatic && cause.blocks_fallback() && !owner.drain_bound_exceeded())
+            {
                 self.failure_cause = Some(cause);
                 return Err(failed(cause.message()).into());
             }
-            if report.held_too_long() && !automatic {
+            if report.held_too_long() {
                 self.failure_cause = Some(cause);
-                return Err(failed(summary_call::HELD_TOO_LONG).into());
+                return Err(if automatic {
+                    ServerAttemptError::Held
+                } else {
+                    failed(summary_call::HELD_TOO_LONG).into()
+                });
             }
             if origin == summary_call::Origin::Overflow {
                 self.size_ceiling = Some(bytes);
@@ -276,7 +293,7 @@ impl ProductCompactor {
     fn compaction_authority(
         &self,
         request: &ProviderRequest,
-    ) -> Result<(PhysicalAttemptAuthoritySnapshot, bool), CompactionFailure> {
+    ) -> Result<(PhysicalAttemptAuthoritySnapshot, bool), ServerAttemptError> {
         let target = self
             .targets
             .issue()
@@ -300,9 +317,10 @@ impl ProductCompactor {
         let hosted = crate::target_authority::hosted_visibility(request);
         let searching = hosted.is_some();
         if let Some(visibility) = hosted {
-            builder
-                .tool(visibility.map_err(CompactionFailure::failed_source)?)
-                .map_err(CompactionFailure::failed_source)?;
+            visibility
+                .ok()
+                .and_then(|tool| builder.tool(tool).ok())
+                .ok_or(ServerAttemptError::ProviderRefused("hosted-tool-offered"))?;
         }
         let authority = builder.build().map_err(CompactionFailure::failed_source)?;
         Ok((authority, searching))
@@ -660,15 +678,7 @@ fn validated_compaction(
                 grapt_engine::continuation::compaction_recovery::fallback_reason(failure.reason()),
             )
         }
-        // The summary owner refuses a tool effect (nothing runs: the call's
-        // runner is NoSummaryTools), more items than one compaction may
-        // commit, and text past its bound.
-        StepOutcome::OwnerRejected { .. } => {
-            return Err(match owner.rejection() {
-                Some(_) => single(owner.rejection_reason()),
-                None => "rejected",
-            })
-        }
+        StepOutcome::OwnerRejected { .. } => return Err("rejected"),
     }
     if owner.compaction_states().is_empty() {
         return Err(single("no item"));
@@ -830,6 +840,8 @@ enum ProviderCutError {
 
 #[derive(Debug, thiserror::Error)]
 enum ServerAttemptError {
+    #[error("provider compaction held open past its deadline")]
+    Held,
     #[error("{0}")]
     Terminal(#[from] CompactionFailure),
     #[error("{0}")]

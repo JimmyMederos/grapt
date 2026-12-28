@@ -381,12 +381,12 @@ impl ProductPlan {
         };
         let read_history = offers(READ_HISTORY_TOOL);
         if let PlanContext::Durable(continuation) = &self.context {
-            continuation.select_history_tools(
+            continuation.select_history_tools(Some(
                 grapt_engine::continuation::deterministic_fallback::HistoryTools {
                     history: offers(HISTORY_TOOL),
                     read_history,
                 },
-            );
+            ));
         }
         read_history
     }
@@ -412,9 +412,7 @@ impl ProductPlan {
         tools: &[grapt_provider::ToolDefinition],
     ) -> bool {
         let vocab = compiled_lens.vocabulary().retain_offered(tools);
-        let force = self.sync_lens_vocab(compiled_lens.pin(), &vocab, target, !tools.is_empty());
-        self.select_history_tool(tools, &vocab);
-        force
+        self.sync_lens_vocab(compiled_lens.pin(), &vocab, target, !tools.is_empty())
     }
 
     pub(in crate::production) fn sync_lens_vocab(

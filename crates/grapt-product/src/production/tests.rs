@@ -1469,6 +1469,15 @@ fn only_real_usage_at_or_above_a_body_limit_clears_it() -> Result<(), String> {
     Ok(())
 }
 
+pub(crate) fn checkpoint_tools(
+    plan: &ProductPlan,
+) -> grapt_engine::continuation::deterministic_fallback::HistoryTools {
+    match &plan.context {
+        PlanContext::Durable(continuation) => continuation.history_tools(),
+        PlanContext::Transient(_) => Default::default(),
+    }
+}
+
 /// What a compaction rebuilds names `read_history` only where the request
 /// as sent offers it: the final tool list, after a context hook removed it,
 /// decides, not the list the hook was shown.
@@ -1505,13 +1514,11 @@ fn read_history_follows_the_tool_list_a_hook_leaves() -> Result<(), String> {
             .iter()
             .any(|tool| tool.name == READ_HISTORY_TOOL);
         assert_eq!(offered, !removed);
-        let PlanContext::Durable(continuation) = &plan.context else {
-            return Err("durable plan".into());
-        };
-        assert_eq!(continuation.history_tools().read_history, !removed);
-        assert_eq!(continuation.history_tools().history, !removed);
+        let available = checkpoint_tools(&plan);
+        assert_eq!(available.read_history, !removed);
+        assert_eq!(available.history, !removed);
         assert_eq!(
-            continuation.history_tools().history,
+            available.history,
             planned
                 .request
                 .tools()
