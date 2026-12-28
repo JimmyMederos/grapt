@@ -47,10 +47,7 @@ impl<'a> Document<'a> {
                 }
                 _ => return Err(PdfError::Encrypted),
             };
-            doc.security = Some(Security::open(
-                &dict,
-                doc.index.id.as_deref().ok_or(PdfError::Encrypted)?,
-            )?);
+            doc.security = Some(Security::open(&dict, doc.index.id.as_deref())?);
         }
         Ok(doc)
     }
@@ -157,7 +154,16 @@ impl<'a> Document<'a> {
             _ => return Err(PdfError::Malformed("missing endobj or stream")),
         };
         if let Some(security) = &self.security {
-            security.strings(id, &mut value)?;
+            // Cross-reference streams also carry unencrypted trailer strings (ID).
+            let xref = stream.is_some()
+                && value
+                    .dict()
+                    .and_then(|dict| dict.get(b"Type".as_slice()))
+                    .and_then(Value::name)
+                    == Some(b"XRef");
+            if !xref {
+                security.strings(id, &mut value)?;
+            }
         }
         Ok(Object { id, value, stream })
     }
