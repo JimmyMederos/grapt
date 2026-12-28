@@ -169,19 +169,33 @@ fn transient(status: u16) -> Script {
     }
 }
 
+fn frame(event: serde_json::Value) -> String {
+    format!("data: {event}\n\n")
+}
+
 fn rejected_stream() -> Script {
-    let delta = |value: &str| {
-        format!(
-            "data: {}\n\n",
-            serde_json::json!({
-                "type":"response.output_text.delta","delta":value
-            })
-        )
-    };
+    use serde_json::json;
+    let delta = |value: &str| frame(json!({"type":"response.output_text.delta","delta":value}));
     let mut stream = delta(&"x".repeat(65_537));
     stream.push_str(&delta("more").repeat(100));
     stream.push_str("data: {\"type\":\"response.output_text.done\"}\n\ndata: {\"type\":\"response.completed\"}\n\n");
     Script::Raw(stream)
+}
+
+fn tool_drain_cutoff() -> Script {
+    use serde_json::json;
+    let delta = |text: &str| {
+        frame(json!({"type":"response.function_call_arguments.delta","item_id":"it","delta":text}))
+    };
+    Script::Raw([
+        frame(json!({"type":"response.output_text.delta","delta":"Partial summary"})),
+        frame(json!({"type":"response.output_text.done"})),
+        frame(json!({"type":"response.output_item.added","item":{"type":"function_call","id":"it","call_id":"call_cut","name":"read"}})),
+        delta(" ").repeat(64),
+        delta(r#"{"path":"a.txt"}"#),
+        frame(json!({"type":"response.function_call_arguments.done","item_id":"it"})),
+        frame(json!({"type":"response.completed","response":{}})),
+    ].concat())
 }
 
 #[test]
@@ -212,6 +226,7 @@ fn automatic_summary_retries_then_recovers_according_to_the_actual_window() {
         ("oversize", 128_000, vec![Script::Output(56_000)], None),
         ("empty", 128_000, vec![Script::SuccessText("")], None),
         ("stream-cutoff", 128_000, vec![rejected_stream()], None),
+        ("tool-cutoff", 128_000, vec![tool_drain_cutoff()], None),
         (
             "hard-stream-cutoff",
             70_000,
@@ -244,14 +259,14 @@ fn automatic_summary_retries_then_recovers_according_to_the_actual_window() {
             None,
             Some(window),
         );
-        assert_eq!(
-            (calls, summary_calls),
-            (expected + 2, expected),
-            "{case}: {stderr}"
-        );
+        assert_eq!(calls, expected + 2, "{case}: {stderr}");
+        assert_eq!(summary_calls, expected, "{case}: {stderr}");
         assert!(bodies[1..=expected]
             .iter()
             .all(|body| body.contains(SUMMARY_REQUEST)));
+        if case == "tool-cutoff" {
+            assert!(stderr.contains("64-fragment drain bound"), "{stderr}");
+        }
         let coding = &bodies[expected + 1];
         assert!(
             !coding.contains(SUMMARY_REQUEST)
@@ -259,11 +274,11 @@ fn automatic_summary_retries_then_recovers_according_to_the_actual_window() {
             "{case}: {history}"
         );
         let plans = PLANS.with(|last| last.borrow().clone());
-        assert_eq!(plans.len(), usize::from(plan.is_some()), "{case}");
-        if let Some(plan) = plan {
-            assert_eq!(plans[0], plan, "{case}");
+        assert_eq!(plans, plan.as_slice(), "{case}");
+        if plan.is_some() {
             assert_eq!(triggers, ["policyThreshold"]);
         } else {
+            assert!(triggers.is_empty(), "{case}");
             assert!(
                 coding.contains("call_config_a")
                     && coding.len() > 60_000

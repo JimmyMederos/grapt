@@ -31,22 +31,18 @@ pub(super) fn usable(rejection: Option<Rejection>, text: &str) -> Result<(), Com
 /// an owner rejection (such as a refused tool call).
 pub(super) fn summary_answered(
     rejection: Option<Rejection>,
-    drain_cutoff: bool,
     report: &grapt_runtime::supervisor::AttemptReport,
 ) -> bool {
-    if report.cancelled_by.is_some() || matches!(report.outcome, StepOutcome::Failed { .. }) {
+    if report.cancelled_by.is_some() {
         return false;
     }
-    if matches!(report.outcome, StepOutcome::OwnerRejected { .. }) {
-        return drain_cutoff && rejection.is_some();
+    match report.outcome {
+        StepOutcome::Ended { finish } => {
+            rejection.is_some() || finish == grapt_provider::FinishReason::Stop
+        }
+        // A drain cutoff can leave plausible but incomplete text before a tool call.
+        StepOutcome::Failed { .. } | StepOutcome::OwnerRejected { .. } => false,
     }
-    rejection.is_some()
-        || matches!(
-            report.outcome,
-            StepOutcome::Ended {
-                finish: grapt_provider::FinishReason::Stop
-            }
-        )
 }
 
 /// Why a summary response that did not finish is a retryable shape failure.
@@ -153,11 +149,13 @@ impl Origin {
     }
 }
 
-/// The adapter also enforces its shared cooldown before dispatch.
-pub(super) fn retry_delay(millis: u64, minimum: Option<Duration>) -> Duration {
-    Duration::from_millis(millis)
-        .max(minimum.unwrap_or_default())
-        .min(Duration::from_secs(2))
+const MAX_RETRY_DELAY: Duration = Duration::from_secs(2);
+
+/// A shorter local sleep cannot bypass the adapter's shared cooldown.
+/// Skip the retry if the provider requires a longer wait.
+pub(super) fn retry_delay(millis: u64, minimum: Option<Duration>) -> Option<Duration> {
+    let delay = Duration::from_millis(millis).max(minimum.unwrap_or_default());
+    (delay <= MAX_RETRY_DELAY).then_some(delay)
 }
 
 pub(super) async fn backoff(
@@ -268,7 +266,7 @@ impl ProductCompactor {
                 return Err(CompactionFailure::failed_source(error).into());
             }
         };
-        if !summary_answered(owner.rejection(), owner.drain_bound_exceeded(), &report) {
+        if !summary_answered(owner.rejection(), &report) {
             // The transport detail is the richer source; a watchdog stall
             // leaves it absent and its class travels in the reason alone. A
             // response that simply did not finish is a response-shape
@@ -276,7 +274,7 @@ impl ProductCompactor {
             let cause = unfinished_cause(&report);
             self.failure_cause = Some(cause);
             return Err(SummaryFailure {
-                origin: Origin::from_report(&report, false),
+                origin: Origin::from_report(&report, owner.drain_bound_exceeded()),
                 failure: if report.held_too_long() {
                     failed(HELD_TOO_LONG)
                 } else {
@@ -560,30 +558,15 @@ mod tests {
                 Origin::from_report(&limit, false),
                 Origin::Transient(retry_after)
             );
-            assert_eq!(
-                retry_delay(100, retry_after),
-                Duration::from_secs(seconds.min(2))
-            );
         }
         let rejected = mk(StepOutcome::OwnerRejected {
             error: grapt_runtime::OwnerError {
                 reason: "owner error".into(),
             },
         });
-        for cutoff in [false, true] {
-            assert_eq!(
-                summary_answered(Some(Rejection::TextBound), cutoff, &rejected),
-                cutoff
-            );
-            assert_eq!(
-                Origin::from_report(&rejected, cutoff),
-                if cutoff {
-                    Origin::Unusable
-                } else {
-                    Origin::Terminal
-                }
-            );
-        }
+        assert!(!summary_answered(Some(Rejection::ToolEffect), &rejected));
+        assert_eq!(Origin::from_report(&rejected, true), Origin::Unusable);
+        assert_eq!(Origin::from_report(&rejected, false), Origin::Terminal);
     }
 
     #[test]
@@ -662,10 +645,7 @@ mod tests {
             ),
             (None, StepOutcome::Ended { finish: F::Stop }, None, true),
         ] {
-            assert_eq!(
-                summary_answered(rej, false, &mk(outcome, cancelled_by)),
-                expected
-            );
+            assert_eq!(summary_answered(rej, &mk(outcome, cancelled_by)), expected);
         }
         Ok(())
     }
@@ -683,6 +663,15 @@ mod tests {
             )));
         assert_eq!(bad.origin, Origin::Terminal);
         assert!(!bad.should_activate());
+    }
+
+    #[test]
+    fn retry_after_beyond_two_seconds_skips_the_summary_retry() {
+        let ms = Duration::from_millis;
+        assert_eq!(retry_delay(100, None), Some(ms(100)));
+        assert_eq!(retry_delay(100, Some(ms(500))), Some(ms(500)));
+        assert_eq!(retry_delay(100, Some(ms(2000))), Some(ms(2000)));
+        assert_eq!(retry_delay(100, Some(ms(2001))), None);
     }
 
     #[tokio::test(start_paused = true)]

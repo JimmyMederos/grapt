@@ -553,10 +553,13 @@ impl ProductCompactor {
                     let summary_call::Origin::Transient(minimum) = failure.origin else {
                         return Err(failure);
                     };
-                    let Some(millis) = delays.next().filter(|_| automatic && can_retry) else {
+                    let Some(delay) = delays
+                        .next()
+                        .filter(|_| automatic && can_retry)
+                        .and_then(|millis| summary_call::retry_delay(millis, minimum))
+                    else {
                         return Err(failure);
                     };
-                    let delay = summary_call::retry_delay(millis, minimum);
                     summary_call::backoff(context.cancellation.signal(), delay).await?;
                     // Each call needs a fresh authority. Preserve the plan shape
                     // rather than treating transport pressure as a size refusal.
