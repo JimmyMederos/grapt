@@ -68,6 +68,13 @@ pub(in crate::production) fn openai_replacement_presence(
 /// Detect OpenAI replacement tools excluded by `judge_definitions` (and, after
 /// context hooks, a half-terminal where `exec_command` survived without
 /// `write_stdin`) when `compiled` had omitted the canonical fallback.
+///
+/// Restoring `shell` is only safe when the hook kept `exec_command`
+/// (`before_judge.exec_command`): if a context hook intentionally removes
+/// `exec_command` (keeping only `write_stdin` to poll existing terminals, or
+/// even if `write_stdin` is then dropped by `judge_definitions`), restoring
+/// `shell` would re-grant arbitrary command execution that the hook stripped,
+/// so `shell` must not be restored.
 pub(in crate::production) fn openai_post_filter_drops(
     compiled: &grapt_engine::tool_lens::CompiledLens,
     before_judge: OpenAiReplacementPresence,
@@ -86,7 +93,7 @@ pub(in crate::production) fn openai_post_filter_drops(
         before_judge.apply_patch && !after.apply_patch && vocab.offers_canonical(APPLY_PATCH_TOOL);
     let exec_command = shell_dropped && before_judge.exec_command && !after.exec_command;
     let write_stdin = shell_dropped
-        && ((before_judge.write_stdin && !after.write_stdin)
+        && ((before_judge.exec_command && before_judge.write_stdin && !after.write_stdin)
             || (guard_half_terminal && after.exec_command && !after.write_stdin));
     crate::tools::selection::ExcludedReplacements {
         apply_patch,
@@ -234,13 +241,21 @@ impl ProductPlan {
                     })
                     .cloned()
                     .collect();
+                if let (Some(description), Some(tool)) = (
+                    &self.offerings.shell_description,
+                    restored
+                        .iter_mut()
+                        .find(|tool| tool.name == grapt_extensions::tool_names::EXEC_COMMAND_TOOL),
+                ) {
+                    tool.description = Some(description.clone());
+                }
                 if let Some(policy) = &self.offerings.policy {
                     restored.retain(|tool| {
                         let canonical = recompiled
                             .vocabulary()
                             .canonical_for(&tool.name)
                             .unwrap_or(tool.name.as_str());
-                        !policy.withholds(canonical)
+                        crate::tools::selection::policy_permits_builtin(policy, canonical)
                     });
                 }
                 image_input::filter_tools(

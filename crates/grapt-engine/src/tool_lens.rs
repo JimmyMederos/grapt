@@ -1850,6 +1850,70 @@ mod tests {
     }
 
     #[test]
+    fn openai_shell_only_requires_usable_shell_definitions_before_dropping_read_tools(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let base: Vec<ToolDefinition> = [
+            "read",
+            "apply_patch",
+            "shell",
+            "exec_command",
+            "write_stdin",
+            "glob",
+            "grep",
+            "list",
+            "view_image",
+        ]
+        .into_iter()
+        .map(def)
+        .collect();
+        let without = |omit: &str| -> Vec<ToolDefinition> {
+            base.iter().filter(|d| d.name != omit).cloned().collect()
+        };
+        let persistent = wire_capabilities(
+            ProtocolFamily::OpenAiResponses,
+            true,
+            true,
+            false,
+            false,
+            true,
+        );
+        for omit in ["write_stdin", "exec_command"] {
+            let kept = CompiledLens::compile_openai_with_policy(
+                HostShell::PosixSh,
+                &persistent,
+                without(omit),
+                true,
+                LensDropPolicy::allow_all(),
+            )?;
+            assert!(
+                ["shell", "read", "glob", "grep", "list"]
+                    .iter()
+                    .all(|n| lens_names(&kept).contains(n)),
+                "omit {omit} blinded openai-shell@1"
+            );
+        }
+        let ephemeral = wire_capabilities(
+            ProtocolFamily::OpenAiResponses,
+            true,
+            true,
+            false,
+            true,
+            false,
+        );
+        let eph_no_shell = CompiledLens::compile_openai_with_policy(
+            HostShell::PosixSh,
+            &ephemeral,
+            without("shell"),
+            true,
+            LensDropPolicy::allow_all(),
+        )?;
+        assert!(["read", "glob", "grep", "list"]
+            .iter()
+            .all(|n| lens_names(&eph_no_shell).contains(n)));
+        Ok(())
+    }
+
+    #[test]
     fn google_lens_windows_auto_and_version_guard() -> Result<(), Box<dyn std::error::Error>> {
         let caps = wire_capabilities(
             ProtocolFamily::GoogleGemini,

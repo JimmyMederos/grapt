@@ -2622,124 +2622,284 @@ fn mid_turn_effort_update_stays_after_truncation_cue_and_matches_replay_verbatim
     Ok(())
 }
 
+fn openai_test_policy(allow: Option<&[&str]>) -> crate::permission_preset::ResolvedPolicy {
+    let pol = crate::permission_preset::ResolvedPolicy::for_test(
+        grapt_permission::preset::Preset::Maintainer,
+        grapt_types::SessionMode::Implement,
+        grapt_permission::preset::ShellContainment::Contained,
+    );
+    allow.map_or(pol.clone(), |tools| pol.with_agent_tools(tools))
+}
+
+fn openai_plan_tools(
+    lens: grapt_types::tool_lens::LensId,
+    policy: crate::permission_preset::ResolvedPolicy,
+    shell_desc: Option<String>,
+    hook: Option<fn(&mut Vec<grapt_provider::ToolDefinition>)>,
+    text_only: bool,
+    with_external: bool,
+) -> Result<
+    (
+        Vec<grapt_provider::ToolDefinition>,
+        grapt_engine::tool_lens::LensVocabulary,
+    ),
+    Box<dyn std::error::Error>,
+> {
+    let step = StepNumber::new(1).ok_or("step")?;
+    let concrete = targets(ProtocolFamily::OpenAiResponses)?;
+    let first = concrete.issue()?;
+    let (continuation, _scratch) =
+        DurableContinuation::with_prompt_for_test("openai-guard", "run tests")?;
+    let vocab_handle = continuation.lens_vocabulary_handle();
+    let mut published = grapt_extensions::mcp::PublishedTools::default();
+    if with_external {
+        published.definitions.push(grapt_provider::ToolDefinition {
+            input_format: grapt_provider::ToolInputFormat::Json,
+            name: "ext_mcp_tool".into(),
+            description: Some("external tool".into()),
+            input_schema: r#"{"type":"object","properties":{}}"#.into(),
+        });
+    }
+    let mut plan = ProductPlan::new(
+        PlanRoute {
+            family: ProtocolFamily::OpenAiResponses,
+            first_target: Some(first),
+            targets: concrete,
+        },
+        "run tests".into(),
+        cache_key("openai_guard")?,
+        Arc::new(published),
+        continuation,
+        step,
+    )
+    .with_tool_lens(grapt_types::tool_lens::LensSelection::Pinned(lens))
+    .with_policy(policy);
+    if let Some(desc) = shell_desc {
+        plan = plan.with_shell_description(desc);
+    }
+    if let Some(edit) = hook {
+        plan = plan.with_hook_tools(edit);
+    }
+    if text_only {
+        plan = plan.text_only();
+    }
+    let planned = plan
+        .plan(step, 1, HistoryGeneration::new(1))
+        .map_err(|e| e.detail)?;
+    Ok((planned.request.tools().to_vec(), vocab_handle()))
+}
+
 #[test]
 fn openai_lens_coding_request_retains_shell_when_write_stdin_withheld_or_exec_ineligible(
-) -> Result<(), String> {
-    use grapt_permission::preset::{Preset, ShellContainment};
-    use grapt_types::{
-        tool_lens::{HostShell, LensId, LensSelection},
-        SessionMode,
-    };
-    let step = StepNumber::new(1).ok_or("step")?;
-    let pol = || {
-        crate::permission_preset::ResolvedPolicy::for_test(
-            Preset::Maintainer,
-            SessionMode::Implement,
-            ShellContainment::Contained,
-        )
-    };
-    let build_tools = |policy, shell_desc: Option<String>| -> Result<Vec<String>, String> {
-        let concrete = targets(ProtocolFamily::OpenAiResponses)?;
-        let first = concrete.issue().map_err(|e| e.to_string())?;
-        let mut plan = ProductPlan::transient(
-            PlanRoute {
-                family: ProtocolFamily::OpenAiResponses,
-                first_target: Some(first),
-                targets: concrete,
-            },
-            "run tests".into(),
-            cache_key("openai_guard")?,
-            Arc::new(grapt_extensions::mcp::PublishedTools::default()),
-            Vec::new(),
-            step,
-        )
-        .with_tool_lens(LensSelection::Pinned(LensId::OpenAi))
-        .with_policy(policy);
-        if let Some(desc) = shell_desc {
-            plan = plan.with_shell_description(desc);
-        }
-        let planned = plan
-            .plan(step, 1, HistoryGeneration::new(1))
-            .map_err(|e| e.detail)?;
-        Ok(planned
-            .request
-            .tools()
-            .iter()
-            .map(|t| t.name.clone())
-            .collect())
-    };
-    let no_stdin = build_tools(
-        pol().with_agent_tools(&["read", "apply_patch", "exec_command", "shell"]),
+) -> Result<(), Box<dyn std::error::Error>> {
+    use grapt_types::tool_lens::{HostShell, LensId};
+    fn names(defs: &[grapt_provider::ToolDefinition]) -> Vec<&str> {
+        defs.iter().map(|t| t.name.as_str()).collect()
+    }
+    let (no_stdin, _) = openai_plan_tools(
+        LensId::OpenAi,
+        openai_test_policy(Some(&["read", "apply_patch", "exec_command", "shell"])),
         None,
+        None,
+        false,
+        false,
     )?;
     assert!(
-        no_stdin.iter().any(|n| n == "shell")
-            && no_stdin.iter().any(|n| n == "exec_command")
-            && !no_stdin.iter().any(|n| n == "write_stdin"),
-        "{no_stdin:?}"
+        names(&no_stdin).contains(&"shell")
+            && names(&no_stdin).contains(&"exec_command")
+            && !names(&no_stdin).contains(&"write_stdin")
     );
-    let both = build_tools(
-        pol().with_agent_tools(&[
+    let (both, _) = openai_plan_tools(
+        LensId::OpenAi,
+        openai_test_policy(Some(&[
             "read",
             "apply_patch",
             "exec_command",
             "write_stdin",
             "shell",
-        ]),
+        ])),
         None,
+        None,
+        false,
+        false,
     )?;
     assert_eq!(
-        both.iter().any(|n| n == "shell"),
-        HostShell::current_default() != HostShell::PosixSh,
-        "{both:?}"
+        names(&both).contains(&"shell"),
+        HostShell::current_default() != HostShell::PosixSh
     );
-    let recovered = build_tools(
-        pol(),
+    let (recovered, _) = openai_plan_tools(
+        LensId::OpenAi,
+        openai_test_policy(None),
         Some("x".repeat(grapt_provider::tool_eligibility::MAX_TOOL_DESCRIPTION_BYTES + 1)),
+        None,
+        false,
+        false,
     )?;
-    assert!(
-        recovered.iter().any(|n| n == "shell") && !recovered.iter().any(|n| n == "exec_command"),
-        "{recovered:?}"
-    );
+    assert!(names(&recovered).contains(&"shell") && !names(&recovered).contains(&"exec_command"));
     Ok(())
 }
 
 #[test]
-fn openai_post_hook_drop_detection_recovers_judge_drops_and_half_terminals() -> Result<(), String> {
+fn openai_post_hook_restores_fallbacks_and_preserves_edits_end_to_end(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use grapt_types::tool_lens::{HostShell, LensId};
+    fn drop_stdin_edit_read(tools: &mut Vec<grapt_provider::ToolDefinition>) {
+        tools.retain(|t| t.name != "write_stdin");
+        if let Some(read) = tools.iter_mut().find(|t| t.name == "read") {
+            read.description = Some("hook-edited-read".into());
+        }
+    }
+    // 1. Half-terminal on openai@1 restores `shell`, preserves hook edit on `read`,
+    //    keeps restored built-ins ahead of external tools, and syncs `final_vocab`.
+    let (half, vocab) = openai_plan_tools(
+        LensId::OpenAi,
+        openai_test_policy(None),
+        None,
+        Some(drop_stdin_edit_read),
+        false,
+        true,
+    )?;
+    let shell_pos = half.iter().position(|t| t.name == "shell").ok_or("shell")?;
+    let ext_pos = half
+        .iter()
+        .position(|t| t.name == "ext_mcp_tool")
+        .ok_or("ext")?;
+    assert!(shell_pos < ext_pos && !half.iter().any(|t| t.name == "write_stdin"));
+    assert_eq!(
+        half.iter()
+            .find(|t| t.name == "read")
+            .and_then(|t| t.description.as_deref()),
+        Some("hook-edited-read")
+    );
+    assert!(
+        vocab.offers_canonical("shell")
+            && vocab.offers_canonical("exec_command")
+            && !vocab.offers_canonical("write_stdin")
+    );
+    // 2. Half-terminal on openai-shell@1 (POSIX) also restores read/glob/grep/list.
+    if HostShell::current_default() == HostShell::PosixSh {
+        let (shell_arm, _) = openai_plan_tools(
+            LensId::OpenAiShell,
+            openai_test_policy(None),
+            None,
+            Some(drop_stdin_edit_read),
+            false,
+            false,
+        )?;
+        assert!(["shell", "read", "glob", "grep", "list"]
+            .iter()
+            .all(|n| shell_arm.iter().any(|t| t.name == *n)));
+    }
+    // 3. Post-hook `apply_patch` judge-drop restores `edit`/`write`/`patch` + vocab.
+    let (patch_rec, patch_vocab) = openai_plan_tools(
+        LensId::OpenAi,
+        openai_test_policy(None),
+        None,
+        Some(|tools| {
+            if let Some(patch) = tools.iter_mut().find(|t| t.name == "apply_patch") {
+                patch.description = Some(String::new());
+            }
+        }),
+        false,
+        false,
+    )?;
+    assert!(!patch_rec.iter().any(|t| t.name == "apply_patch"));
+    for fallback in ["edit", "write", "patch"] {
+        assert!(
+            patch_rec.iter().any(|t| t.name == fallback) && patch_vocab.offers_canonical(fallback),
+            "{fallback}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn openai_post_hook_blocks_escalation_intentional_removals_and_policy_bypass(
+) -> Result<(), Box<dyn std::error::Error>> {
     use coding_request::provider_request::{openai_post_filter_drops, openai_replacement_presence};
     use grapt_types::tool_lens::{HostShell, LensId, LensPin, LensVersion};
-    let pin = LensPin::new(LensId::OpenAi, LensVersion::V1, HostShell::PosixSh);
+    fn drop_exec_keep_stdin(tools: &mut Vec<grapt_provider::ToolDefinition>) {
+        tools.retain(|t| t.name != "exec_command");
+    }
+    fn drop_exec_corrupt_stdin(tools: &mut Vec<grapt_provider::ToolDefinition>) {
+        tools.retain(|t| t.name != "exec_command");
+        if let Some(stdin) = tools.iter_mut().find(|t| t.name == "write_stdin") {
+            stdin.description = Some(String::new());
+        }
+    }
+    fn drop_both_terminals(tools: &mut Vec<grapt_provider::ToolDefinition>) {
+        tools.retain(|t| !matches!(t.name.as_str(), "exec_command" | "write_stdin"));
+    }
+    fn drop_stdin_only(tools: &mut Vec<grapt_provider::ToolDefinition>) {
+        tools.retain(|t| t.name != "write_stdin");
+    }
+    let posix = HostShell::current_default() == HostShell::PosixSh;
+    for hook in [
+        drop_exec_keep_stdin as fn(&mut Vec<grapt_provider::ToolDefinition>),
+        drop_exec_corrupt_stdin,
+        drop_both_terminals,
+    ] {
+        let (tools, vocab) = openai_plan_tools(
+            LensId::OpenAi,
+            openai_test_policy(None),
+            None,
+            Some(hook),
+            false,
+            false,
+        )?;
+        assert_eq!(tools.iter().any(|t| t.name == "shell"), !posix);
+        assert_eq!(vocab.offers_canonical("shell"), !posix);
+    }
+    // `text_only` suppression must never restore tools.
+    let (text_tools, _) = openai_plan_tools(
+        LensId::OpenAi,
+        openai_test_policy(None),
+        None,
+        Some(drop_stdin_only),
+        true,
+        false,
+    )?;
+    assert!(text_tools.is_empty());
+    // Restricted agent withholding `shell` must never have `shell` restored by hook recovery.
+    let (restricted, restricted_vocab) = openai_plan_tools(
+        LensId::OpenAi,
+        openai_test_policy(Some(&[
+            "read",
+            "apply_patch",
+            "exec_command",
+            "write_stdin",
+        ])),
+        None,
+        Some(drop_stdin_only),
+        false,
+        false,
+    )?;
+    assert!(
+        !restricted.iter().any(|t| t.name == "shell")
+            && !restricted_vocab.offers_canonical("shell")
+    );
+    // Cross-platform explicit PosixSh check of the no-escalation guard on write_stdin judge-drop.
     let compiled = crate::tools::selection::compile_builtin_lens_for_pin(
-        pin,
+        LensPin::new(LensId::OpenAi, LensVersion::V1, HostShell::PosixSh),
         ProtocolFamily::OpenAiResponses,
         false,
         None,
-    )
-    .map_err(|e| e.to_string())?;
-    let pre = openai_replacement_presence(&compiled, compiled.definitions());
-    let without = |omit: &[&str]| -> Vec<_> {
-        compiled
-            .definitions()
-            .iter()
-            .filter(|d| !omit.contains(&d.name.as_str()))
-            .cloned()
-            .collect()
-    };
-    let d_patch = openai_post_filter_drops(&compiled, pre, &without(&["apply_patch"]), true);
-    assert!(d_patch.apply_patch && !d_patch.exec_command && !d_patch.write_stdin);
-    let half_term = without(&["write_stdin"]);
-    let d_half = openai_post_filter_drops(
-        &compiled,
-        openai_replacement_presence(&compiled, &half_term),
-        &half_term,
-        true,
-    );
-    assert!(d_half.write_stdin && !d_half.apply_patch);
-    let no_term = without(&["exec_command", "write_stdin"]);
+    )?;
+    let stdin_only: Vec<_> = compiled
+        .definitions()
+        .iter()
+        .filter(|d| d.name != "exec_command")
+        .cloned()
+        .collect();
+    let after_judge: Vec<_> = stdin_only
+        .iter()
+        .filter(|d| d.name != "write_stdin")
+        .cloned()
+        .collect();
     assert!(!openai_post_filter_drops(
         &compiled,
-        openai_replacement_presence(&compiled, &no_term),
-        &no_term,
+        openai_replacement_presence(&compiled, &stdin_only),
+        &after_judge,
         true,
     )
     .any());

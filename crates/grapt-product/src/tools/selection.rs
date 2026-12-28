@@ -137,6 +137,19 @@ pub(crate) fn compile_session_lens(
     )
 }
 
+/// Whether `policy` permits `canonical` under the active agent allowlist,
+/// permission layers, and Plan mode. Shared by lens compilation and post-hook
+/// fallback restoration so restored built-ins can never bypass policy or mode.
+pub(crate) fn policy_permits_builtin(
+    policy: &crate::permission_preset::ResolvedPolicy,
+    canonical: &str,
+) -> bool {
+    let plan_mode = policy.mode == grapt_types::SessionMode::Plan;
+    policy.permits_agent_tool(canonical)
+        && !policy.withholds(canonical)
+        && (!plan_mode || super::plan_mode::allows_tool(canonical))
+}
+
 fn lens_drop_policy(
     policy: Option<&crate::permission_preset::ResolvedPolicy>,
     ephemeral: bool,
@@ -145,11 +158,7 @@ fn lens_drop_policy(
     let plan_mode = policy.is_some_and(|p| p.mode == grapt_types::SessionMode::Plan);
     let available = |tool: &str| {
         builtins.iter().any(|d| d.name == tool)
-            && policy.is_none_or(|p| {
-                p.permits_agent_tool(tool)
-                    && !p.withholds(tool)
-                    && (!plan_mode || super::plan_mode::allows_tool(tool))
-            })
+            && policy.is_none_or(|p| policy_permits_builtin(p, tool))
     };
     let allow_shell = available(super::SHELL_TOOL);
     let allow_exec_command = available(super::EXEC_COMMAND);

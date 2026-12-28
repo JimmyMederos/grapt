@@ -192,6 +192,7 @@ impl CompiledLens {
     ) -> Result<Self, ToolLensError> {
         let all_builtin_names: Vec<String> = definitions.iter().map(|d| d.name.clone()).collect();
         let has_apply_patch = definitions.iter().any(|tool| tool.name == APPLY_PATCH_TOOL);
+        let has_shell = definitions.iter().any(|tool| tool.name == SHELL_TOOL);
         let has_exec = definitions
             .iter()
             .any(|tool| tool.name == EXEC_COMMAND_TOOL);
@@ -204,10 +205,16 @@ impl CompiledLens {
             has_exec && has_write_stdin && policy.allow_exec_command && policy.allow_write_stdin;
         let drop_shell =
             !caps.ephemeral && host == HostShell::PosixSh && !policy.plan_mode && has_terminal_pair;
+        let has_posix_read_shell = if caps.ephemeral {
+            has_shell && policy.allow_shell
+        } else {
+            has_terminal_pair
+        };
         let drop_posix_read_tools = shell_only_posix
             && host == HostShell::PosixSh
             && !policy.plan_mode
-            && policy.allow_shell_read;
+            && policy.allow_shell_read
+            && has_posix_read_shell;
         let drop_view_image = !drop_posix_read_tools && policy.allow_multimodal_read;
         definitions.retain(|tool| {
             let name = tool.name.as_str();
