@@ -26,7 +26,6 @@ pub use epoch::update as epoch_update;
 pub use lens_epoch::{LensChoice, LensEpoch};
 pub use refresh_error::{InstructionsError, RefreshError};
 use source::{read_file, read_scoped_relative};
-pub use workspace::withdraw_shell_notice;
 
 /// The base guidance every lens shares. `{TOOLS}` and
 /// `{SPAWN_TOOL}` are filled with the names a lens offers by
@@ -396,7 +395,7 @@ pub fn scoped_for_read(root: &Path, file: &Path) -> ScopedRead {
             path.strip_prefix(root)
                 .ok()
                 .and_then(Path::to_str)
-                .map(|relative| relative.replace('\\', "/"))
+                .map(|relative| relative.replace(std::path::MAIN_SEPARATOR, "/"))
         };
         if checked == MAX_FILES {
             found.unchecked = Some(relative(directory).unwrap_or_else(|| "a parent".to_owned()));

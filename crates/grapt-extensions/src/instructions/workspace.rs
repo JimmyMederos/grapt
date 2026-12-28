@@ -34,40 +34,91 @@ fn repository(directory: &Path) -> &'static str {
             return "unknown (ancestor limit)";
         }
         let path = ancestor.join(".git");
-        #[cfg(target_os = "linux")]
-        match grapt_sandbox::Bwrap::target_entry(&path) {
-            Ok(grapt_sandbox::TargetEntry::Present) => return "yes",
-            Ok(grapt_sandbox::TargetEntry::Placeholder | grapt_sandbox::TargetEntry::Absent) => {}
+        let metadata = match std::fs::symlink_metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
             Err(_) => return "temporarily unavailable",
+        };
+        if metadata.is_dir() {
+            #[cfg(target_os = "linux")]
+            match grapt_sandbox::Bwrap::target_entry(&path) {
+                Ok(grapt_sandbox::TargetEntry::Present) => {}
+                Ok(
+                    grapt_sandbox::TargetEntry::Placeholder | grapt_sandbox::TargetEntry::Absent,
+                ) => continue,
+                Err(_) => return "temporarily unavailable",
+            }
+            return "yes";
         }
-        #[cfg(not(target_os = "linux"))]
-        match std::fs::symlink_metadata(path) {
-            Ok(_) => return "yes",
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(_) => return "temporarily unavailable",
-        }
+        return if metadata.is_file() && git_pointer(&path).unwrap_or(false) {
+            "yes"
+        } else {
+            "temporarily unavailable"
+        };
     }
     "no"
 }
 
-/// A context hook can remove execution tools after the journal is sampled.
-/// Suppress just the notice in the outgoing system prefix in that case.
-/// Never touch the pinned observation, historical updates or tool results.
-pub fn withdraw_shell_notice(input: &mut [super::CodexInputItem]) {
-    for item in input {
-        let super::CodexInputItem::Message(message) = item else {
-            break;
-        };
-        if message.role != super::MessageRole::System {
-            break;
+/// Match the sandbox's bounded pointer read, including if the entry changes
+/// between the metadata check and open. Never follow the pointer itself.
+fn git_pointer(path: &Path) -> std::io::Result<bool> {
+    use std::io::Read;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(
+        &mut options,
+        nix::libc::O_NONBLOCK | nix::libc::O_NOFOLLOW,
+    );
+    let file = options.open(path)?;
+    if !file.metadata()?.is_file() {
+        return Ok(false);
+    }
+    let mut text = String::new();
+    file.take(4097).read_to_string(&mut text)?;
+    let line = text
+        .strip_suffix("\r\n")
+        .or_else(|| text.strip_suffix('\n'))
+        .unwrap_or(&text);
+    Ok(text.len() <= 4096
+        && !line.contains(['\n', '\r', '\0'])
+        && line
+            .strip_prefix("gitdir:")
+            .is_some_and(|target| !target.trim().is_empty()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn linked_worktrees_require_a_bounded_gitdir_line() -> std::io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let git = dir.path().join(".git");
+        for invalid in [
+            "bogus",
+            "gitdir:  ",
+            "gitdir: target\nsecond",
+            &format!("gitdir: {}", "x".repeat(4096)),
+        ] {
+            std::fs::write(&git, invalid)?;
+            assert_eq!(repository(dir.path()), "temporarily unavailable");
         }
-        let text = &mut message.content;
-        let facts = text
-            .strip_prefix("Instruction source core/workspace:\n")
-            .unwrap_or(text);
-        if facts.starts_with("Git repository: ") && facts.ends_with(SHELL_NOTICE) {
-            text.truncate(text.len() - SHELL_NOTICE.len());
-            break;
-        }
+        std::fs::write(git, "gitdir: ../repo/.git/worktrees/sub\r\n")?;
+        assert_eq!(repository(dir.path()), "yes");
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dangling_links_and_fifos_are_not_repositories() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let git = dir.path().join(".git");
+        std::os::unix::fs::symlink("missing", &git)?;
+        assert_eq!(repository(dir.path()), "temporarily unavailable");
+        std::fs::remove_file(&git)?;
+        nix::unistd::mkfifo(&git, nix::sys::stat::Mode::S_IRUSR)?;
+        assert_eq!(repository(dir.path()), "temporarily unavailable");
+        Ok(())
     }
 }

@@ -163,7 +163,17 @@ impl ProductPlan {
             (excluded_replacements, reserved, catalog),
             (&mut compiled_lens, &mut tools, &mut excluded),
         )?;
-        self.sync_tool_guidance(&tools, &final_vocab, &mut input, &boundary);
+        // What a compaction of this request rebuilds names `read_history`
+        // only where the request as sent offers it, after any hook removed it,
+        // and so does the history this request already rendered.
+        if !self.select_history_tool(&tools, &final_vocab) {
+            grapt_engine::continuation::retained_users::withdraw_history_tool(
+                &mut input,
+                &boundary.shortened_retained_users,
+                &boundary.provenance.mail,
+                &boundary.provenance.references,
+            );
+        }
         let authority = tool_authority(&tools, web_search.is_some())?;
         self.announce_exclusions(&excluded);
         if let Some(hooks) = &self.lifecycle {
@@ -339,18 +349,13 @@ impl ProductPlan {
         overlay.extend_from_slice(&input[cues..]);
     }
 
-    /// Keep tool references in the outgoing request and the history a
-    /// compaction rebuilds consistent with the definitions left after hooks.
-    fn sync_tool_guidance(
+    /// Whether `tools` offers `read_history`, shared with the compactor.
+    fn select_history_tool(
         &self,
         tools: &[grapt_provider::ToolDefinition],
         vocabulary: &grapt_engine::tool_lens::LensVocabulary,
-        input: &mut [grapt_provider::CodexInputItem],
-        boundary: &RequestBoundary,
-    ) {
-        use grapt_extensions::tool_names::{
-            EXEC_COMMAND_TOOL, HISTORY_TOOL, READ_HISTORY_TOOL, SHELL_TOOL,
-        };
+    ) -> bool {
+        use grapt_extensions::tool_names::{HISTORY_TOOL, READ_HISTORY_TOOL};
         let offers = |name| {
             tools.iter().any(|tool| {
                 vocabulary
@@ -368,17 +373,7 @@ impl ProductPlan {
                 },
             ));
         }
-        if !read_history {
-            grapt_engine::continuation::retained_users::withdraw_history_tool(
-                input,
-                &boundary.shortened_retained_users,
-                &boundary.provenance.mail,
-                &boundary.provenance.references,
-            );
-        }
-        if !offers(SHELL_TOOL) && !offers(EXEC_COMMAND_TOOL) {
-            grapt_extensions::instructions::withdraw_shell_notice(input);
-        }
+        read_history
     }
 
     pub(in crate::production) fn should_force_muse_reasoning(

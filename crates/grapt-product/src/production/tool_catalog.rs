@@ -390,16 +390,19 @@ mod tests {
         tools.text_only = true;
         assert!(!tools.sandboxed_shell(false));
         tools.text_only = false;
-        let policy = crate::permission_preset::ResolvedPolicy::for_test(
+        let mut policy = crate::permission_preset::ResolvedPolicy::for_test(
             grapt_permission::preset::Preset::Maintainer,
             grapt_types::SessionMode::Implement,
             grapt_permission::preset::ShellContainment::Contained,
         );
         tools.policy = Some(policy.clone().with_agent_tools(&["read"]));
         assert!(!tools.sandboxed_shell(false));
-        tools.policy = Some(policy.with_agent_tools(&["exec_command"]));
+        tools.policy = Some(policy.clone().with_agent_tools(&["exec_command"]));
         assert!(tools.sandboxed_shell(false));
         assert!(!tools.sandboxed_shell(true));
+        policy.mode = grapt_types::SessionMode::Plan;
+        tools.policy = Some(policy);
+        assert!(!tools.sandboxed_shell(false));
     }
 
     #[test]

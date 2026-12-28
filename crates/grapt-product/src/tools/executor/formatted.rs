@@ -6,18 +6,18 @@ use crate::tools::coding::file_effects::PreparedFile;
 use crate::tools::coding::patch;
 use crate::tools::mcp_call::EffectFailure;
 use crate::tools::{diagnostics, formatting};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 mod scoped;
 
-pub(in crate::tools) async fn run_formatted(
+pub(super) async fn run_formatted(
     context: Option<FileContext<'_>>,
     root: &Path,
     plan: &patch::PatchPlan,
     input: &grapt_runtime::BoundedToolInput,
     formatter: formatting::Context<'_>,
     diagnostics: diagnostics::Context<'_>,
-) -> Result<Vec<u8>, EffectFailure> {
+) -> Result<Published, EffectFailure> {
     let planned = blocking(|| patch::planned_files(root, plan, input))?;
     run_planned(
         context,
@@ -30,13 +30,13 @@ pub(in crate::tools) async fn run_formatted(
     .await
 }
 
-pub(in crate::tools) async fn run_file_formatted(
+pub(super) async fn run_file_formatted(
     context: Option<FileContext<'_>>,
     root: &Path,
     file: PreparedFile,
     formatter: formatting::Context<'_>,
     diagnostics: diagnostics::Context<'_>,
-) -> Result<Vec<u8>, EffectFailure> {
+) -> Result<Published, EffectFailure> {
     let planned = file.planned(root)?;
     run_planned(
         context,
@@ -58,7 +58,7 @@ async fn run_planned(
     ) -> Result<patch::FileExecution, patch::PatchError>,
     formatter: formatting::Context<'_>,
     diagnostics: diagnostics::Context<'_>,
-) -> Result<Vec<u8>, EffectFailure> {
+) -> Result<Published, EffectFailure> {
     // Prepare formatting before mutation. Diagnostics run after the receipt settles.
     let formatter = formatter.prepare(planned).await;
     let (result, images) = publish(context, root, planned, effect, |execution| {
@@ -67,13 +67,46 @@ async fn run_planned(
         (formatted, images)
     })
     .await?;
-    match result {
-        Ok(output) => {
-            let output = diagnostics.annotate(output, images).await;
-            Ok(blocking(|| {
-                scoped::annotate(root, &planned.paths(), output)
-            }))
+    Ok(Published {
+        output: diagnostics.annotate(result?, images).await,
+        workspace_paths: Some(planned.paths()),
+    })
+}
+
+/// Finish the receipt only once all notices that consume its budget are known.
+/// External files have no workspace scopes or checkpoint coverage.
+pub(super) struct Published {
+    output: Vec<u8>,
+    workspace_paths: Option<Vec<PathBuf>>,
+}
+
+impl Published {
+    pub(super) fn external(output: Vec<u8>) -> Self {
+        Self {
+            output,
+            workspace_paths: None,
         }
-        Err(failure) => Err(failure),
+    }
+
+    pub(super) fn finish(
+        self,
+        root: &Path,
+        ephemeral: bool,
+        stale: Option<String>,
+    ) -> Result<Vec<u8>, EffectFailure> {
+        use crate::tools::{coding::checkpoints, read_awareness};
+        let output = match &self.workspace_paths {
+            None => checkpoints::without_undo_external(self.output),
+            Some(_) if ephemeral => checkpoints::without_undo(self.output),
+            Some(_) => Ok(self.output),
+        };
+        let output = read_awareness::prepend_stale_notice(output, stale)?;
+        Ok(blocking(|| {
+            scoped::annotate(
+                root,
+                self.workspace_paths.as_deref().unwrap_or_default(),
+                output,
+            )
+        }))
     }
 }

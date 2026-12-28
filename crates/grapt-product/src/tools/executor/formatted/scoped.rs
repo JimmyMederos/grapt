@@ -13,6 +13,7 @@ const INCOMPLETE: &str =
 /// Match rules for each file independently, then charge each source once.
 /// Record applicability because a rule's glob may match only some siblings.
 pub(super) fn annotate(root: &Path, paths: &[PathBuf], output: Vec<u8>) -> Vec<u8> {
+    let output = bound_base(output);
     let mut rows = Vec::<Value>::new();
     let mut seen = BTreeMap::<String, usize>::new();
     let mut remaining = MAX_SCOPED_BYTES;
@@ -23,7 +24,9 @@ pub(super) fn annotate(root: &Path, paths: &[PathBuf], output: Vec<u8>) -> Vec<u
         if let Some(detail) = read.incomplete() {
             incomplete.get_or_insert(detail);
         }
-        let target = path.to_string_lossy().replace('\\', "/");
+        let target = path
+            .to_string_lossy()
+            .replace(std::path::MAIN_SEPARATOR, "/");
         for instruction in read.instructions {
             let cost = target.len() + instruction.path.len();
             let Some(left) = metadata.checked_sub(cost) else {
@@ -80,10 +83,101 @@ pub(super) fn annotate(root: &Path, paths: &[PathBuf], output: Vec<u8>) -> Vec<u
     })
 }
 
+/// Even without guidance, an annotated receipt can exhaust the wire budget.
+/// Preserve the completion and user-facing notices before optional detail.
+fn bound_base(output: Vec<u8>) -> Vec<u8> {
+    if output.len() <= OUTPUT_BYTES {
+        return output;
+    }
+    if let Ok(Value::Object(mut receipt)) = serde_json::from_slice(&output) {
+        receipt.retain(|key, _| {
+            matches!(
+                key.as_str(),
+                "complete" | "undoUnavailable" | "staleNotice" | "path" | "sha256"
+            )
+        });
+        receipt.insert(
+            "receiptIncomplete".into(),
+            "File mutation completed. Receipt details exceeded the output bound.".into(),
+        );
+        if let Ok(bytes) = serde_json::to_vec(&receipt) {
+            if bytes.len() <= OUTPUT_BYTES {
+                return bytes;
+            }
+        }
+    }
+    br#"{"receiptIncomplete":"File mutation completed. Receipt exceeded the output bound."}"#
+        .to_vec()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::fs;
+
+    #[cfg(unix)]
+    #[test]
+    fn patch_keeps_literal_backslashes_distinct_from_separators(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use crate::tools::{
+            coding::{patch, CodingTarget},
+            EffectTarget,
+        };
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().canonicalize()?;
+        for name in ["a/b", r"a\b"] {
+            fs::create_dir_all(root.join(name))?;
+            fs::write(root.join(name).join("AGENTS.md"), name)?;
+        }
+        let patch = "*** Begin Patch\n*** Add File: a/b/file\n+one\n*** Add File: a\\b/file\n+two\n*** End Patch";
+        let input =
+            grapt_runtime::BoundedToolInput::new(serde_json::to_vec(&json!({"input": patch}))?)?;
+        let prepared = patch::apply_patch::prepare(&root, &input)?;
+        let EffectTarget::Coding(CodingTarget::Patch(plan)) = prepared.target else {
+            return Err("expected patch".into());
+        };
+        let paths = patch::planned_files(&root, &plan, &input)?.paths();
+        let output = patch::run_observed(&root, &plan, &input, None)?.output?;
+        let result: Value = serde_json::from_slice(&annotate(&root, &paths, output))?;
+        let rows = result["scopedInstructions"]
+            .as_array()
+            .ok_or("instructions")?;
+        assert_eq!(rows.len(), 2);
+        for (row, name) in rows.iter().zip(["a/b", r"a\b"]) {
+            assert_eq!(row["path"], format!("{name}/AGENTS.md"));
+            assert_eq!(row["content"], name);
+            assert_eq!(row["appliesTo"], json!([format!("{name}/file")]));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn final_budget_counts_undo_and_stale_notices_before_escaped_guidance(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use crate::tools::executor::formatted::Published;
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        fs::create_dir(root.join("sub"))?;
+        fs::write(root.join("sub/AGENTS.md"), "\x01".repeat(40_000))?;
+        let paths = vec![PathBuf::from("sub/file")];
+        let receipt = |len| serde_json::to_vec(&json!({"complete":true, "diff":"x".repeat(len)}));
+        let size = annotate(root, &paths, receipt(0)?).len();
+        assert!(size > 240_000);
+        let output = receipt(OUTPUT_BYTES - size)?;
+        assert_eq!(annotate(root, &paths, output.clone()).len(), OUTPUT_BYTES);
+        let published = Published {
+            output,
+            workspace_paths: Some(paths),
+        };
+        let bytes = published.finish(root, true, Some("stale".into()))?;
+        assert!(bytes.len() <= OUTPUT_BYTES);
+        let result: Value = serde_json::from_slice(&bytes)?;
+        assert_eq!(result["complete"], true);
+        assert!(result["undoUnavailable"].is_string());
+        assert_eq!(result["staleNotice"], "stale");
+        assert_eq!(result["scopedIncomplete"], INCOMPLETE);
+        Ok(())
+    }
 
     #[test]
     fn one_budget_covers_distinct_scopes_and_never_loses_the_edit_receipt(

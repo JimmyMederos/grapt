@@ -919,10 +919,53 @@ fn workspace_is_sampled_for_the_next_epoch_without_changing_the_open_one() -> Te
         updated.contains("Sandbox: Linux (bwrap)"),
         cfg!(target_os = "linux")
     );
-    let mut prefix = compacted.prefix(false, true);
-    grapt_extensions::instructions::withdraw_shell_notice(&mut prefix);
-    assert!(says(&prefix, "Git repository: yes") && !says(&prefix, "Sandbox: Linux (bwrap)"));
-    assert_eq!(facts()?, updated);
+    assert!(says(&compacted.prefix(false, true), &updated));
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_hook_removing_shell_tools_preserves_the_workspace_prefix() -> TestResult {
+    use grapt_provider::{ProtocolFamily::ChatGptCodex, ProviderRequest};
+    let fixture = Fixture::new()?;
+    let request = |filter: bool| -> TestResult<_> {
+        let route = (
+            ChatGptCodex,
+            crate::production::tests::projection_targets(ChatGptCodex)?,
+        );
+        let environment = crate::tools::shell_environment::Environment::read(
+            &fixture.root.join("config"),
+            &fixture.effective.roots.directory,
+            &[],
+        )?;
+        let request = plan_in(
+            &fixture,
+            Default::default(),
+            route,
+            None,
+            Default::default(),
+            |plan| {
+                let plan = plan.with_shell_environment(environment);
+                if filter {
+                    plan.with_hook_tools(|tools| {
+                        tools.retain(|tool| !matches!(tool.name.as_str(), "shell" | "exec_command"))
+                    })
+                } else {
+                    plan
+                }
+            },
+        )?;
+        let ProviderRequest::ChatGptCodex(request) = request else {
+            return Err("wrong family".into());
+        };
+        Ok(request)
+    };
+    let first = request(false)?;
+    let warm = request(true)?;
+    assert!(offers(&first, "shell") || offers(&first, "exec_command"));
+    assert!(!offers(&warm, "shell") && !offers(&warm, "exec_command"));
+    assert!(says(&first.input, "Sandbox: Linux (bwrap)"));
+    assert_eq!(first.input, warm.input);
     Ok(())
 }
 
@@ -1058,7 +1101,7 @@ fn a_compaction_is_sized_with_what_its_new_epoch_takes() -> TestResult {
                 route,
                 context,
                 slot.clone(),
-                false,
+                |plan| plan,
             )?;
             let bytes = slot
                 .rebuilt_wire_bytes(&history)
@@ -1586,7 +1629,7 @@ fn sized_catalog(
         ChatGptCodex,
         crate::production::tests::projection_targets(ChatGptCodex)?,
     );
-    let request = plan_in(fixture, published, route, None, slot.clone(), false)?;
+    let request = plan_in(fixture, published, route, None, slot.clone(), |plan| plan)?;
     let size = slot
         .rebuilt_wire_bytes(&[])
         .map_err(|e| format!("{e:?}"))?
@@ -1715,7 +1758,14 @@ fn new_text_only_epoch_omits_peer_tools_and_guidance() -> TestResult {
     let mut peer = publication("stateengine", catalog("{}"), false)?;
     peer.instructions
         .insert("stateengine".into(), "peer guidance".into());
-    plan_in(&fixture, peer, route, None, Default::default(), true)?;
+    plan_in(
+        &fixture,
+        peer,
+        route,
+        None,
+        Default::default(),
+        crate::production::ProductPlan::text_only,
+    )?;
     assert_eq!(
         held(&fixture, tool_epoch::STATEENGINE)?.as_deref(),
         Some("[]")
@@ -1736,7 +1786,14 @@ fn plan_published(
         ChatGptCodex,
         crate::production::tests::projection_targets(ChatGptCodex)?,
     );
-    match plan_in(fixture, published, route, None, Default::default(), false)? {
+    match plan_in(
+        fixture,
+        published,
+        route,
+        None,
+        Default::default(),
+        |plan| plan,
+    )? {
         ProviderRequest::ChatGptCodex(request) => Ok(request),
         _ => Err("wrong family".into()),
     }
@@ -1752,7 +1809,7 @@ fn plan_in(
     ),
     durable: Option<crate::continuation::DurableContinuation>,
     slot: crate::continuation::admission::DiagnosisSlot,
-    text_only: bool,
+    configure: impl FnOnce(crate::production::ProductPlan) -> crate::production::ProductPlan,
 ) -> TestResult<grapt_provider::ProviderRequest> {
     use crate::production::ProductPlan;
     use grapt_runtime::{AttemptPlan, HistoryGeneration};
@@ -1776,8 +1833,7 @@ fn plan_in(
         Some(durable) => ProductPlan::new(route, "hello".into(), cache, published, durable, step),
         None => ProductPlan::transient(route, "hello".into(), cache, published, Vec::new(), step),
     };
-    let plan = if text_only { plan.text_only() } else { plan };
-    let mut plan = plan
+    let mut plan = configure(plan)
         .with_admission_diagnosis(slot)
         .with_instructions(instructions);
     let planned = plan
