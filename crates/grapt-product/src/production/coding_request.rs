@@ -119,19 +119,14 @@ impl ProductPlan {
             && (!self.route.family.is_anthropic()
                 || grapt_provider::supports_anthropic_system_updates(target.model_ref()));
         let native_epoch_candidate = epochs && self.route.family.is_anthropic();
-        // A compaction ends this epoch, so the request it leaves is sized with
-        // what the next one takes: an update after the baseline, or a longer
-        // prefix.
-        let next_epoch = instructions
-            .as_ref()
-            .map_or(&[][..], |prepared| prepared.next_epoch(epochs));
+        let epoch_update = self.record_next_epoch(instructions.as_ref(), epochs);
         self.record_envelope(
             target,
             instructions.as_ref(),
             &tools,
             &web_search,
             muse_reasoning,
-            next_epoch,
+            epoch_update,
         );
         self.set_trim_floor()?;
         let (history, context, protected_from, indices, overlay) = self.planned_history(
@@ -155,7 +150,7 @@ impl ProductPlan {
         )
         .then(|| input.pop())
         .flatten();
-        boundary.overlay.extend(next_epoch.iter().cloned());
+        boundary.overlay.extend(epoch_update.iter().cloned());
         self.append_continuation_cues(&mut input, &mut boundary.overlay);
         self.prepare_context_hook(target, &mut input, &mut tools, &mut boundary)?;
         // Judge the definitions that will actually be sent, again: a callback

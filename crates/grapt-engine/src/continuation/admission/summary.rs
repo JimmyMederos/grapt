@@ -191,7 +191,7 @@ impl DiagnosisSlot {
         let (request, calibration, encoding, normaliser) = {
             let state = super::lock(&self.0);
             (
-                state.rebuildable().cloned(),
+                state.rebuildable(),
                 state.calibration.clone(),
                 state.encoding.clone(),
                 state.normaliser.clone(),
@@ -258,7 +258,7 @@ impl DiagnosisSlot {
         let (request, encoding, normaliser) = {
             let state = super::lock(&self.0);
             (
-                state.rebuildable().cloned(),
+                state.rebuildable(),
                 state.encoding.clone(),
                 state.normaliser.clone(),
             )
@@ -315,10 +315,20 @@ fn rebuild(
 impl super::diagnosis::DiagnosisState {
     /// The request a compaction's rebuilt request is sized from: the coding
     /// request, or else the trimmed request kept only for sizing, or else
-    /// the instructions and tools of a plan refused before its request.
-    fn rebuildable(&self) -> Option<&super::diagnosis::CodingRequest> {
-        (self.request.as_ref())
+    /// the instructions and tools of a plan refused before its request. Its
+    /// leading instructions are those the next instruction epoch begins with.
+    fn rebuildable(&self) -> Option<super::diagnosis::CodingRequest> {
+        let mut coding = (self.request.as_ref())
             .or(self.sizing.as_ref())
-            .or(self.envelope.as_ref())
+            .or(self.envelope.as_ref())?
+            .clone();
+        let input = input_mut(&mut coding.request);
+        // A start past the input is refused when the history is replaced.
+        if coding.history_start <= input.len() {
+            let start = coding.history_start;
+            input.splice(start..start, self.prefix_growth.iter().cloned());
+            coding.history_start += self.prefix_growth.len();
+        }
+        Some(coding)
     }
 }

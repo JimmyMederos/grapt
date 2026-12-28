@@ -26,6 +26,15 @@ pub(crate) fn projection_targets(
     Ok(targets(family)?)
 }
 
+/// The projection targets serving one named model.
+pub(crate) fn projection_targets_for_model(
+    family: ProtocolFamily,
+    provider: &str,
+    model: &str,
+) -> Result<Arc<dyn ProductTargetAuthority>, String> {
+    Ok(targets_for(family, provider, model)?)
+}
+
 /// The projection targets with the model window `tokens`.
 pub(crate) fn projection_targets_with_window(
     family: ProtocolFamily,

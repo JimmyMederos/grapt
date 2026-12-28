@@ -228,12 +228,13 @@ impl PreparedInstructions {
     }
 
     /// What a request whose prefix is [`Self::prefix`] of `epochs` gains once
-    /// a compaction begins the next epoch, for sizing the request it leaves.
-    pub fn next_epoch(&self, epochs: bool) -> &[CodexInputItem] {
+    /// a compaction begins the next epoch, for sizing the request it leaves:
+    /// the update beside its history, then what its prefix grows by.
+    pub fn next_epoch(&self, epochs: bool) -> (&[CodexInputItem], &[CodexInputItem]) {
         if epochs {
-            &self.next_epoch.update
+            (&self.next_epoch.update, &[])
         } else {
-            &self.next_epoch.growth
+            (&[], &self.next_epoch.growth)
         }
     }
 

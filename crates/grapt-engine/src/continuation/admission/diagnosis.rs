@@ -111,6 +111,9 @@ pub(super) struct DiagnosisState {
     pub(super) envelope: Option<CodingRequest>,
     /// How send prepares image input for the plan's target.
     pub(super) normaliser: Option<InputNormaliser>,
+    /// What this plan's leading instructions grow by once a compaction begins
+    /// the next instruction epoch.
+    pub(super) prefix_growth: Vec<CodexInputItem>,
 }
 
 /// The history a coding request can carry: nothing after the Session head
@@ -425,6 +428,14 @@ impl DiagnosisSlot {
         if let Some(request) = state.request.as_mut().or(state.sizing.as_mut()) {
             request.unknown_notices = notices;
         }
+    }
+
+    /// Record what a compaction adds to the leading instructions of whichever
+    /// request this plan is sized from. It is kept apart from the overlay,
+    /// which follows the history: not every protocol takes a System message
+    /// there.
+    pub fn record_prefix_growth(&self, growth: Vec<CodexInputItem>) {
+        super::lock(&self.0).prefix_growth = growth;
     }
 
     /// The admitted count this plan judged its request by, never a margin

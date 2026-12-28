@@ -59,6 +59,21 @@ impl ProductPlan {
         }
     }
 
+    /// A compaction ends this epoch, so the request it leaves is sized with
+    /// what the next one takes: a longer prefix, recorded here, or an update
+    /// after the baseline, returned for the overlay.
+    pub(super) fn record_next_epoch<'a>(
+        &self,
+        instructions: Option<&'a crate::instructions::PreparedInstructions>,
+        epochs: bool,
+    ) -> &'a [grapt_provider::CodexInputItem] {
+        let (update, growth) =
+            instructions.map_or((&[][..], &[][..]), |prepared| prepared.next_epoch(epochs));
+        let diagnosis = &self.admission.diagnosis;
+        diagnosis.record_prefix_growth(growth.to_vec());
+        update
+    }
+
     /// The post-compaction instructions, tools, and overlay this plan carries,
     /// kept before any history is read: a plan refused before its request is
     /// built (as a structural bound refuses one) still judges `/compact`
@@ -71,14 +86,14 @@ impl ProductPlan {
         tools: &[grapt_provider::ToolDefinition],
         web_search: &Option<grapt_provider::WebSearchSpec>,
         force_reasoning_content: bool,
-        next_epoch: &[grapt_provider::CodexInputItem],
+        epoch_update: &[grapt_provider::CodexInputItem],
     ) {
         let mut input = self.instruction_prefix(instructions, false);
         if let Some(prepared) = instructions {
             input.extend(prepared.notices.iter().cloned());
         }
         let start = input.len();
-        let mut overlay = next_epoch.to_vec();
+        let mut overlay = epoch_update.to_vec();
         if let Some(kind) = self.output_continuation.cue() {
             output_continuation::append(&mut overlay, kind);
         }
