@@ -25,6 +25,7 @@ use super::storage::{load_blob, write_state};
 pub(super) enum ObservationPin {
     Always,
     OncePerEpoch,
+    EpochStart,
     OncePerSession,
 }
 
@@ -36,7 +37,9 @@ pub(super) enum Observed {
         pin: ObservationPin,
     },
     Unavailable,
-    Removed,
+    Removed {
+        pin: ObservationPin,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -137,6 +140,8 @@ pub(super) fn decode_observations(
             let pin = match observation {
                 SourceObservation::AvailableOnce { .. } => ObservationPin::OncePerSession,
                 SourceObservation::AvailableForEpoch { .. } => ObservationPin::OncePerEpoch,
+                SourceObservation::AvailableAtEpochStart { .. }
+                | SourceObservation::RemovedAtEpochStart { .. } => ObservationPin::EpochStart,
                 SourceObservation::Available { .. }
                 | SourceObservation::Unavailable { .. }
                 | SourceObservation::Removed { .. } => ObservationPin::Always,
@@ -144,7 +149,8 @@ pub(super) fn decode_observations(
             let value = match observation {
                 SourceObservation::Available { value, .. }
                 | SourceObservation::AvailableOnce { value, .. }
-                | SourceObservation::AvailableForEpoch { value, .. } => {
+                | SourceObservation::AvailableForEpoch { value, .. }
+                | SourceObservation::AvailableAtEpochStart { value, .. } => {
                     let value = value.stored();
                     Observed::Available {
                         hash: hash_value(&value),
@@ -153,7 +159,8 @@ pub(super) fn decode_observations(
                     }
                 }
                 SourceObservation::Unavailable { .. } => Observed::Unavailable,
-                SourceObservation::Removed { .. } => Observed::Removed,
+                SourceObservation::Removed { .. }
+                | SourceObservation::RemovedAtEpochStart { .. } => Observed::Removed { pin },
             };
             if decoded.insert(key.clone(), value).is_some() {
                 return Err(InstructionError::DuplicateObservation {

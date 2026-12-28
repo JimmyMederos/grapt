@@ -2,9 +2,14 @@ use super::*;
 use crate::application::test_gateway::TestGateway;
 use crate::test_clock::FixedClock;
 use crate::tmp_guard::Dir;
+use grapt_extensions::instructions::ScopedInstruction;
 use grapt_store::{AggregateId, EventStore};
 use grapt_types::{IdToken, Timestamp};
+#[cfg(unix)]
+use std::os::unix::fs::symlink;
 use std::sync::atomic::{AtomicU64, Ordering};
+
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 mod override_tests;
 mod rules_tests;
@@ -23,7 +28,7 @@ struct Fixture {
     inbox: TestGateway,
 }
 impl Fixture {
-    fn new() -> Result<Self, Box<dyn std::error::Error>> {
+    fn new() -> TestResult<Self> {
         let root = Dir::new("scc")?;
         std::fs::create_dir(root.join("project"))?;
         std::fs::create_dir(root.join("project/sub"))?;
@@ -47,6 +52,7 @@ impl Fixture {
             session,
             ids: Arc::new(Ids::default()),
             clock: Arc::new(FixedClock(1_000)),
+            interactive: false,
         };
         Ok(Self {
             root,
@@ -54,10 +60,45 @@ impl Fixture {
             inbox,
         })
     }
-    fn replace_store(&mut self, store: EventStore) -> Result<(), String> {
+    /// One rule at each scope a Session reads, broadest first.
+    fn write_rules(&self) -> std::io::Result<()> {
+        std::fs::write(self.root.join("config/AGENTS.md"), "global rule")?;
+        std::fs::write(self.root.join("project/AGENTS.md"), "project rule")?;
+        std::fs::write(self.root.join("project/sub/AGENTS.md"), "near rule")
+    }
+    /// Reopen the journal with a fresh service and `writer`.
+    fn reopen(&mut self, writer: &str) -> TestResult {
+        let mut store = EventStore::open(&self.root.join("events.sqlite3"), writer)?;
+        store.elect_writer(&AggregateId::Session(self.effective.session.clone()))?;
         self.inbox = TestGateway::start(store)?;
         self.effective.gateway = self.inbox.gateway();
         Ok(())
+    }
+    /// Record what an earlier or later Grapt would have.
+    fn record(
+        &self,
+        event: &'static str,
+        created_ms: i64,
+        observations: Vec<SourceObservation>,
+    ) -> TestResult {
+        let input = RefreshInput {
+            event: event.parse()?,
+            session: self.effective.session.clone(),
+            created_ms,
+            required: Vec::new(),
+            observations,
+        };
+        self.on_writer(move |inbox| {
+            InstructionService::refresh(inbox.store_mut(), input)?;
+            Ok(())
+        })
+    }
+    fn refresh_tools(
+        &self,
+        tools: &[grapt_provider::ToolDefinition],
+        failed: bool,
+    ) -> Result<PreparedInstructions, RefreshError> {
+        self.effective.refresh_with_tools(Some((tools, failed)))
     }
     /// Run fixture work on the inbox writer and wait for it.
     fn on_writer<R: Send + 'static>(
@@ -67,7 +108,7 @@ impl Fixture {
             ) -> Result<R, Box<dyn std::error::Error + Send + Sync>>
             + Send
             + 'static,
-    ) -> Result<R, Box<dyn std::error::Error>> {
+    ) -> TestResult<R> {
         self.inbox
             .on_writer(work)?
             .map_err(|error| error as Box<dyn std::error::Error>)
@@ -98,36 +139,20 @@ fn text(prepared: &PreparedInstructions) -> String {
 }
 
 #[test]
-fn scc_instructions_refresh_preserves_order_epoch_and_restart(
-) -> Result<(), Box<dyn std::error::Error>> {
+fn scc_instructions_refresh_preserves_order_epoch_and_restart() -> TestResult {
     let mut fixture = Fixture::new()?;
-    std::fs::write(fixture.root.join("config/AGENTS.md"), "global rule")?;
-    std::fs::write(fixture.root.join("project/AGENTS.md"), "project rule")?;
-    std::fs::write(fixture.root.join("project/sub/AGENTS.md"), "near rule")?;
+    fixture.write_rules()?;
     std::fs::write(fixture.root.join("AGENTS.md"), "foreign rule")?;
     let first = text(&fixture.effective.refresh()?);
-    assert!(
-        first.contains("global rule")
-            && first.contains("near rule")
-            && first.contains("project rule")
-    );
+    for rule in ["global rule", "near rule", "project rule"] {
+        assert!(first.contains(rule));
+    }
     assert!(first.find("global rule") < first.find("near rule"));
     assert!(first.find("near rule") < first.find("project rule"));
     assert!(!first.contains("foreign rule"));
     assert!(first.contains("Session ID: ses_scc_instructions"));
     assert!(first.contains("You are Grapt"));
-    for guidance in [
-        "Before grouped tool calls, always write a brief 1–2 sentence user-facing preamble",
-        "as ordinary assistant text, then call the tools",
-        "On long tasks, share short progress updates",
-        "do not narrate every call",
-        "Use a tool's optional description field",
-    ] {
-        assert!(
-            first.contains(guidance),
-            "prepared instructions omit {guidance}"
-        );
-    }
+    assert!(first.contains("Batch independent tool calls in a single response"));
     let before = fixture.history()?;
     assert_eq!(first, text(&fixture.effective.refresh()?));
     assert_eq!(before, fixture.history()?);
@@ -139,15 +164,13 @@ fn scc_instructions_refresh_preserves_order_epoch_and_restart(
     assert!(fixture.history()?.through > before.through);
     // Reopen the durable store with a fresh consumer. The old values cannot be
     // supplied by the previous service object or its in-memory projection.
-    let mut store = EventStore::open(&fixture.root.join("events.sqlite3"), "scc-restart")?;
-    store.elect_writer(&AggregateId::Session(fixture.effective.session.clone()))?;
-    fixture.replace_store(store)?;
+    fixture.reopen("scc-restart")?;
     assert_eq!(changed, text(&fixture.effective.refresh()?));
     Ok(())
 }
 
 #[test]
-fn scc_unavailable_is_not_empty_or_removed() -> Result<(), Box<dyn std::error::Error>> {
+fn scc_unavailable_is_not_empty_or_removed() -> TestResult {
     let fixture = Fixture::new()?;
     let file = fixture.root.join("project/AGENTS.md");
     std::fs::create_dir(&file)?;
@@ -176,25 +199,17 @@ fn scc_unavailable_is_not_empty_or_removed() -> Result<(), Box<dyn std::error::E
 }
 
 #[test]
-fn scc_session_context_renders_strings_and_excludes_the_superseded_identity_packet(
-) -> Result<(), Box<dyn std::error::Error>> {
+fn scc_session_context_renders_strings_and_excludes_the_superseded_identity_packet() -> TestResult {
     let fixture = Fixture::new()?;
     let session = fixture.effective.session.clone();
     fixture.on_writer(move |inbox| {
-        InstructionService::put_entry(
-            inbox.store_mut(),
-            &session,
-            &InstructionKey::new("writing").ok_or("key")?,
-            r#""Use concise reports.""#,
-            1,
-        )?;
-        InstructionService::put_entry(
-            inbox.store_mut(),
-            &session,
-            &InstructionKey::new("stateengine-identity").ok_or("key")?,
-            r#"{"scope":"project","project_id":"fixture","agent_id":"agt_fixture","instruction":"Keep the coding task moving","assembled_model_input":"SCC_OLD_PACKET: call resume yourself"}"#,
-            1,
-        )?;
+        for (name, value) in [
+            ("writing", r#""Use concise reports.""#),
+            ("stateengine-identity", r#"{"scope":"project","project_id":"fixture","agent_id":"agt_fixture","instruction":"Keep the coding task moving","assembled_model_input":"SCC_OLD_PACKET: call resume yourself"}"#),
+        ] {
+            let name = InstructionKey::new(name).ok_or("key")?;
+            InstructionService::put_entry(inbox.store_mut(), &session, &name, value, 1)?;
+        }
         Ok(())
     })?;
     let rendered = text(&fixture.effective.refresh()?);
@@ -208,12 +223,9 @@ fn scc_session_context_renders_strings_and_excludes_the_superseded_identity_pack
 // SKILLS-DELEGATION-01 J01: scope, precedence and distinct failure classes.
 
 #[test]
-fn skd_precedence_is_stated_once_and_discovery_order_is_preserved(
-) -> Result<(), Box<dyn std::error::Error>> {
+fn skd_precedence_is_stated_once_and_discovery_order_is_preserved() -> TestResult {
     let fixture = Fixture::new()?;
-    std::fs::write(fixture.root.join("config/AGENTS.md"), "global rule")?;
-    std::fs::write(fixture.root.join("project/AGENTS.md"), "project rule")?;
-    std::fs::write(fixture.root.join("project/sub/AGENTS.md"), "near rule")?;
+    fixture.write_rules()?;
     let rendered = text(&fixture.effective.refresh()?);
     assert_eq!(rendered.matches("AGENTS.md precedence:").count(), 1);
     let precedence = rendered.find("AGENTS.md precedence:");
@@ -224,8 +236,7 @@ fn skd_precedence_is_stated_once_and_discovery_order_is_preserved(
 }
 
 #[test]
-fn skd_absent_instructions_render_no_precedence_statement() -> Result<(), Box<dyn std::error::Error>>
-{
+fn skd_absent_instructions_render_no_precedence_statement() -> TestResult {
     let fixture = Fixture::new()?;
     let rendered = text(&fixture.effective.refresh()?);
     assert!(!rendered.contains("AGENTS.md precedence:"));
@@ -234,7 +245,7 @@ fn skd_absent_instructions_render_no_precedence_statement() -> Result<(), Box<dy
 }
 
 #[test]
-fn skd_non_utf8_instructions_are_unavailable_not_empty() -> Result<(), Box<dyn std::error::Error>> {
+fn skd_non_utf8_instructions_are_unavailable_not_empty() -> TestResult {
     let fixture = Fixture::new()?;
     let file = fixture.root.join("project/AGENTS.md");
     std::fs::write(&file, "last good rule")?;
@@ -242,20 +253,13 @@ fn skd_non_utf8_instructions_are_unavailable_not_empty() -> Result<(), Box<dyn s
     assert!(good.contains("last good rule"));
     std::fs::write(&file, [0xff, 0xfe, 0x00, 0x41])?;
     let after = text(&fixture.effective.refresh()?);
-    assert!(
-        after.contains("last good rule"),
-        "last known good was dropped"
-    );
-    assert!(
-        after.contains("not UTF-8"),
-        "the failure lost its reason: {after}"
-    );
+    assert!(after.contains("last good rule"), "{after}");
+    assert!(after.contains("not UTF-8"), "{after}");
     Ok(())
 }
 
 #[test]
-fn skd_oversized_instructions_are_unavailable_not_truncated(
-) -> Result<(), Box<dyn std::error::Error>> {
+fn skd_oversized_instructions_are_unavailable_not_truncated() -> TestResult {
     let fixture = Fixture::new()?;
     let file = fixture.root.join("project/AGENTS.md");
     std::fs::write(&file, "last good rule")?;
@@ -272,7 +276,7 @@ fn skd_oversized_instructions_are_unavailable_not_truncated(
 }
 
 #[test]
-fn skd_deleted_instructions_are_withdrawn() -> Result<(), Box<dyn std::error::Error>> {
+fn skd_deleted_instructions_are_withdrawn() -> TestResult {
     let fixture = Fixture::new()?;
     let file = fixture.root.join("project/sub/AGENTS.md");
     std::fs::write(&file, "temporary rule")?;
@@ -283,36 +287,36 @@ fn skd_deleted_instructions_are_withdrawn() -> Result<(), Box<dyn std::error::Er
     Ok(())
 }
 
+/// `scoped` was withheld, for the `expected` reason.
+fn assert_refused(scoped: &ScopedInstruction, expected: &str) {
+    match &scoped.content {
+        Err(reason) => assert!(reason.contains(expected), "{reason}"),
+        Ok(content) => panic!("{} was delivered: {content}", scoped.path),
+    }
+}
+
 #[cfg(unix)]
 #[test]
-fn skd_project_instructions_linking_outside_the_project_are_refused(
-) -> Result<(), Box<dyn std::error::Error>> {
+fn skd_project_instructions_linking_outside_the_project_are_refused() -> TestResult {
     let fixture = Fixture::new()?;
     std::fs::write(fixture.root.join("project/AGENTS.md"), "project rule")?;
     let good = text(&fixture.effective.refresh()?);
     assert!(good.contains("project rule"));
     std::fs::write(fixture.root.join("outside.md"), "foreign linked rule")?;
-    std::os::unix::fs::symlink(
+    symlink(
         fixture.root.join("outside.md"),
         fixture.root.join("project/sub/AGENTS.md"),
     )?;
     let after = text(&fixture.effective.refresh()?);
-    assert!(
-        !after.contains("foreign linked rule"),
-        "a foreign file contributed"
-    );
-    assert!(
-        after.contains("project rule"),
-        "last known good was dropped"
-    );
+    assert!(!after.contains("foreign linked rule"), "{after}");
+    assert!(after.contains("project rule"), "{after}");
     assert!(after.contains("resolves outside the directory it governs"));
     Ok(())
 }
 
 #[cfg(unix)]
 #[test]
-fn skd_project_instructions_refuse_in_scope_sibling_and_dangling_symlinks(
-) -> Result<(), Box<dyn std::error::Error>> {
+fn skd_project_instructions_refuse_in_scope_sibling_and_dangling_symlinks() -> TestResult {
     let fixture = Fixture::new()?;
     std::fs::write(fixture.root.join("project/AGENTS.md"), "project rule")?;
     let good = text(&fixture.effective.refresh()?);
@@ -324,66 +328,56 @@ fn skd_project_instructions_refuse_in_scope_sibling_and_dangling_symlinks(
         fixture.root.join("project/sibling/real-rules.txt"),
         "sibling linked rule",
     )?;
-    std::os::unix::fs::symlink(
+    symlink(
         fixture.root.join("project/sibling/real-rules.txt"),
         fixture.root.join("project/sub/AGENTS.override.md"),
     )?;
     let after_sibling = text(&fixture.effective.refresh()?);
-    assert!(
-        !after_sibling.contains("sibling linked rule"),
-        "in-scope sibling symlink contributed"
-    );
+    assert!(!after_sibling.contains("sibling linked rule"));
     assert!(
         after_sibling.contains("must not be a symlink"),
-        "expected symlink refusal, got: {after_sibling}"
+        "{after_sibling}"
     );
 
     // Dangling symlink must also be refused before its target is ever created.
     std::fs::remove_file(fixture.root.join("project/sub/AGENTS.override.md"))?;
-    std::os::unix::fs::symlink(
+    symlink(
         fixture.root.join("project/sibling/future-target.txt"),
         fixture.root.join("project/sub/AGENTS.md"),
     )?;
     let after_dangling = text(&fixture.effective.refresh()?);
     assert!(
         after_dangling.contains("must not be a symlink"),
-        "expected dangling symlink refusal, got: {after_dangling}"
+        "{after_dangling}"
     );
     Ok(())
 }
 
 #[cfg(unix)]
 #[test]
-fn skd_scoped_instructions_refuse_in_scope_sibling_and_dangling_symlinks(
-) -> Result<(), Box<dyn std::error::Error>> {
+fn skd_scoped_instructions_refuse_in_scope_sibling_and_dangling_symlinks() -> TestResult {
     let fixture = Fixture::new()?;
     let session = fixture.root.join("project/sub");
     std::fs::create_dir_all(session.join("a"))?;
     std::fs::create_dir_all(session.join("sibling"))?;
     std::fs::write(session.join("sibling/rules.txt"), "scoped sibling rule")?;
-    std::os::unix::fs::symlink(
+    symlink(
         session.join("sibling/rules.txt"),
         session.join("a/AGENTS.md"),
     )?;
     let canonical = std::fs::canonicalize(&session)?;
     let scoped = scoped_for_read(&canonical, &canonical.join("a/file.rs")).instructions;
     assert_eq!(scoped.len(), 1);
-    match &scoped[0].content {
-        Err(reason) => assert!(reason.contains("must not be a symlink"), "{reason}"),
-        Ok(content) => panic!("in-scope sibling symlink was delivered: {content}"),
-    }
+    assert_refused(&scoped[0], "must not be a symlink");
 
     std::fs::remove_file(session.join("a/AGENTS.md"))?;
-    std::os::unix::fs::symlink(
+    symlink(
         session.join("sibling/dangling.txt"),
         session.join("a/AGENTS.override.md"),
     )?;
     let scoped = scoped_for_read(&canonical, &canonical.join("a/file.rs")).instructions;
     assert_eq!(scoped.len(), 1);
-    match &scoped[0].content {
-        Err(reason) => assert!(reason.contains("must not be a symlink"), "{reason}"),
-        Ok(content) => panic!("dangling symlink was delivered: {content}"),
-    }
+    assert_refused(&scoped[0], "must not be a symlink");
 
     // A scoped `..` import crossing an in-scope directory symlink must still be
     // refused by the link-refusing component walk, while a real directory `..`
@@ -392,42 +386,29 @@ fn skd_scoped_instructions_refuse_in_scope_sibling_and_dangling_symlinks(
     std::fs::create_dir_all(session.join("real_dir"))?;
     std::fs::write(session.join("target.md"), "real parent import target")?;
     std::fs::write(session.join("a/target.md"), "lexical target in a")?;
-    std::os::unix::fs::symlink(session.join("real_dir"), session.join("a/dir_symlink"))?;
+    symlink(session.join("real_dir"), session.join("a/dir_symlink"))?;
     std::fs::write(session.join("a/AGENTS.md"), "@dir_symlink/../target.md\n")?;
     let via_symlink = scoped_for_read(&canonical, &canonical.join("a/file.rs")).instructions;
-    let symlink_contents: Vec<_> = via_symlink.iter().map(|item| &item.content).collect();
-    assert!(
-        via_symlink.iter().any(|item| item
-            .content
-            .as_ref()
-            .is_err_and(|r| r.contains("must not be a symlink"))),
-        "dir_symlink/../target.md was not refused as a symlink: {symlink_contents:?}"
-    );
-    assert!(
-        !via_symlink.iter().any(|item| item
-            .content
-            .as_ref()
-            .is_ok_and(|c| c.contains("real parent import target"))),
-        "dir_symlink/../target.md delivered content through a symlink: {symlink_contents:?}"
-    );
+    let delivered = |scoped: &[ScopedInstruction]| {
+        let texts = scoped.iter().filter_map(|item| item.content.as_ref().ok());
+        texts.cloned().collect::<String>()
+    };
+    let refused = |item: &ScopedInstruction| matches!(&item.content, Err(reason) if reason.contains("must not be a symlink"));
+    assert!(via_symlink.iter().any(refused), "{via_symlink:?}");
+    assert!(!delivered(&via_symlink).contains("real parent import target"));
 
     std::fs::write(session.join("a/AGENTS.md"), "@../target.md\n")?;
     let via_real = scoped_for_read(&canonical, &canonical.join("a/file.rs")).instructions;
-    let real_contents: Vec<_> = via_real.iter().map(|item| &item.content).collect();
     assert!(
-        via_real.iter().any(|item| item
-            .content
-            .as_ref()
-            .is_ok_and(|c| c.contains("real parent import target"))),
-        "real parent import inside scope failed: {real_contents:?}"
+        delivered(&via_real).contains("real parent import target"),
+        "{via_real:?}"
     );
     Ok(())
 }
 
 #[cfg(target_os = "linux")]
 #[test]
-fn skd_scoped_instructions_succeed_beneath_execute_only_ancestor(
-) -> Result<(), Box<dyn std::error::Error>> {
+fn skd_scoped_instructions_succeed_beneath_execute_only_ancestor() -> TestResult {
     use std::os::unix::fs::PermissionsExt as _;
 
     let fixture = Fixture::new()?;
@@ -455,11 +436,10 @@ fn skd_scoped_instructions_succeed_beneath_execute_only_ancestor(
 
 #[cfg(unix)]
 #[test]
-fn skd_global_instructions_may_link_into_a_dotfiles_tree() -> Result<(), Box<dyn std::error::Error>>
-{
+fn skd_global_instructions_may_link_into_a_dotfiles_tree() -> TestResult {
     let fixture = Fixture::new()?;
     std::fs::write(fixture.root.join("dotfiles.md"), "dotfiles rule")?;
-    std::os::unix::fs::symlink(
+    symlink(
         fixture.root.join("dotfiles.md"),
         fixture.root.join("config/AGENTS.md"),
     )?;
@@ -469,8 +449,7 @@ fn skd_global_instructions_may_link_into_a_dotfiles_tree() -> Result<(), Box<dyn
 }
 
 #[test]
-fn skd_scoped_instructions_cover_only_directories_below_the_session(
-) -> Result<(), Box<dyn std::error::Error>> {
+fn skd_scoped_instructions_cover_only_directories_below_the_session() -> TestResult {
     let fixture = Fixture::new()?;
     let session = fixture.root.join("project/sub");
     let deep = session.join("a/b");
@@ -497,8 +476,7 @@ fn skd_scoped_instructions_cover_only_directories_below_the_session(
 }
 
 #[test]
-fn skd_unusable_scoped_instructions_are_reported_not_dropped(
-) -> Result<(), Box<dyn std::error::Error>> {
+fn skd_unusable_scoped_instructions_are_reported_not_dropped() -> TestResult {
     let fixture = Fixture::new()?;
     let session = fixture.root.join("project/sub");
     std::fs::create_dir_all(session.join("a"))?;
@@ -507,35 +485,27 @@ fn skd_unusable_scoped_instructions_are_reported_not_dropped(
     let scoped = scoped_for_read(&session, &session.join("a/file.rs")).instructions;
     assert_eq!(scoped.len(), 1);
     assert_eq!(scoped[0].path, "a/AGENTS.md");
-    match &scoped[0].content {
-        Err(reason) => assert!(reason.contains("not UTF-8"), "{reason}"),
-        Ok(content) => panic!("an unreadable scoped file was delivered: {content}"),
-    }
+    assert_refused(&scoped[0], "not UTF-8");
     Ok(())
 }
 
 #[cfg(unix)]
 #[test]
-fn skd_scoped_instructions_linking_outside_the_session_are_refused(
-) -> Result<(), Box<dyn std::error::Error>> {
+fn skd_scoped_instructions_linking_outside_the_session_are_refused() -> TestResult {
     let fixture = Fixture::new()?;
     let session = fixture.root.join("project/sub");
     std::fs::create_dir_all(session.join("a"))?;
     std::fs::write(fixture.root.join("outside.md"), "foreign scoped rule")?;
-    std::os::unix::fs::symlink(fixture.root.join("outside.md"), session.join("a/AGENTS.md"))?;
+    symlink(fixture.root.join("outside.md"), session.join("a/AGENTS.md"))?;
     let session = std::fs::canonicalize(&session)?;
     let scoped = scoped_for_read(&session, &session.join("a/file.rs")).instructions;
     assert_eq!(scoped.len(), 1);
-    match &scoped[0].content {
-        Err(reason) => assert!(reason.contains("resolves outside"), "{reason}"),
-        Ok(content) => panic!("a foreign scoped file was delivered: {content}"),
-    }
+    assert_refused(&scoped[0], "resolves outside");
     Ok(())
 }
 
 #[test]
-fn skd_scoped_instructions_stop_at_their_aggregate_bound() -> Result<(), Box<dyn std::error::Error>>
-{
+fn skd_scoped_instructions_stop_at_their_aggregate_bound() -> TestResult {
     let fixture = Fixture::new()?;
     let session = fixture.root.join("project/sub");
     let deep = session.join("a/b");
@@ -546,15 +516,12 @@ fn skd_scoped_instructions_stop_at_their_aggregate_bound() -> Result<(), Box<dyn
     let scoped = scoped_for_read(&session, &session.join("a/b/file.rs")).instructions;
     assert_eq!(scoped.len(), 2);
     assert!(scoped[0].content.is_ok());
-    match &scoped[1].content {
-        Err(reason) => assert!(reason.contains("exceed 64 KiB"), "{reason}"),
-        Ok(_) => panic!("the aggregate bound was not enforced"),
-    }
+    assert_refused(&scoped[1], "exceed 64 KiB");
     Ok(())
 }
 
 #[test]
-fn skd_scoped_only_reads_carry_the_precedence_contract() -> Result<(), Box<dyn std::error::Error>> {
+fn skd_scoped_only_reads_carry_the_precedence_contract() -> TestResult {
     let fixture = Fixture::new()?;
     let session = fixture.root.join("project/sub");
     std::fs::create_dir_all(session.join("pkg/deep"))?;
@@ -562,15 +529,9 @@ fn skd_scoped_only_reads_carry_the_precedence_contract() -> Result<(), Box<dyn s
     std::fs::write(session.join("pkg/deep/AGENTS.md"), "child: two spaces")?;
     let session = std::fs::canonicalize(&session)?;
     let rendered = scoped_for_read(&session, &session.join("pkg/deep/file.rs")).render_text();
-    let contract = rendered
-        .find(SCOPED_PRECEDENCE)
-        .ok_or("no precedence contract")?;
-    let child = rendered
-        .find("child: two spaces")
-        .ok_or("child rule missing")?;
-    let parent = rendered
-        .find("parent: four spaces")
-        .ok_or("parent rule missing")?;
+    let at = |needle: &str| rendered.find(needle).ok_or("missing from the read");
+    let contract = at(SCOPED_PRECEDENCE)?;
+    let (child, parent) = (at("child: two spaces")?, at("parent: four spaces")?);
     assert!(contract < child && child < parent, "{rendered}");
     assert!(SCOPED_PRECEDENCE.contains("user gives in this conversation override"));
     assert!(scoped_for_read(&session, &session.join("top.rs"))
@@ -580,7 +541,7 @@ fn skd_scoped_only_reads_carry_the_precedence_contract() -> Result<(), Box<dyn s
 }
 
 #[test]
-fn skd_the_scoped_walk_reports_its_bound_exactly() -> Result<(), Box<dyn std::error::Error>> {
+fn skd_the_scoped_walk_reports_its_bound_exactly() -> TestResult {
     let fixture = Fixture::new()?;
     let session = fixture.root.join("project/sub");
     let at = |depth: usize| vec!["a"; depth].join("/");
@@ -616,7 +577,7 @@ fn skill(id: &str, description: &str) -> crate::catalogs::SkillSummary {
 }
 
 #[test]
-fn skd_skill_guidance_defers_metadata_until_discovery() -> Result<(), Box<dyn std::error::Error>> {
+fn skd_skill_guidance_defers_metadata_until_discovery() -> TestResult {
     let mut fixture = Fixture::new()?;
     fixture.effective.roots.skills =
         SkillsLoad::Loaded(vec![skill("release-notes", "Draft release notes.")]);
@@ -640,8 +601,7 @@ fn skill_count_and_metadata_size_do_not_expand_the_initial_prompt() {
 }
 
 #[test]
-fn skd_an_unreadable_skill_catalog_does_not_stop_a_new_session(
-) -> Result<(), Box<dyn std::error::Error>> {
+fn skd_an_unreadable_skill_catalog_does_not_stop_a_new_session() -> TestResult {
     let mut fixture = Fixture::new()?;
     fixture.effective.roots.skills =
         SkillsLoad::Unavailable("skill frontmatter is malformed".to_owned());
@@ -653,28 +613,23 @@ fn skd_an_unreadable_skill_catalog_does_not_stop_a_new_session(
 }
 
 #[test]
-fn skd_a_broken_skill_catalog_keeps_the_last_guidance() -> Result<(), Box<dyn std::error::Error>> {
+fn skd_a_broken_skill_catalog_keeps_the_last_guidance() -> TestResult {
     let mut fixture = Fixture::new()?;
     fixture.effective.roots.skills =
         SkillsLoad::Loaded(vec![skill("release-notes", "Draft release notes.")]);
     fixture.effective.refresh()?;
     // Restart: the last guidance comes from the durable store, not memory.
-    let mut store = EventStore::open(&fixture.root.join("events.sqlite3"), "skd-restart")?;
-    store.elect_writer(&AggregateId::Session(fixture.effective.session.clone()))?;
-    fixture.replace_store(store)?;
+    fixture.reopen("skd-restart")?;
     fixture.effective.roots.skills =
         SkillsLoad::Unavailable("skill directory is unreadable".to_owned());
     let rendered = text(&fixture.effective.refresh()?);
-    assert!(
-        rendered.contains("1 available skills"),
-        "last guidance dropped"
-    );
+    assert!(rendered.contains("1 available skills"), "{rendered}");
     assert!(rendered.contains("skill directory is unreadable"));
     Ok(())
 }
 
 #[test]
-fn skd_no_offered_skills_withdraws_the_guidance() -> Result<(), Box<dyn std::error::Error>> {
+fn skd_no_offered_skills_withdraws_the_guidance() -> TestResult {
     let mut fixture = Fixture::new()?;
     fixture.effective.roots.skills =
         SkillsLoad::Loaded(vec![skill("release-notes", "Draft release notes.")]);
@@ -686,15 +641,13 @@ fn skd_no_offered_skills_withdraws_the_guidance() -> Result<(), Box<dyn std::err
 }
 
 #[test]
-fn a_session_keeps_its_epochs_base_bytes_and_tools_across_a_rewind(
-) -> Result<(), Box<dyn std::error::Error>> {
+fn a_session_keeps_its_epochs_base_bytes_and_tools_across_a_rewind() -> TestResult {
     let shown = |request: &grapt_provider::ChatGptCodexRequest| {
-        let names: Vec<_> = request.tools.iter().map(|tool| tool.name.clone()).collect();
         let input = format!("{:?}", request.input);
         let base = input.contains("read_lines reads source with line numbers.");
         (
-            names.contains(&"read_lines".to_owned()),
-            names.contains(&"subagent".to_owned()),
+            offers(request, "read_lines"),
+            offers(request, "subagent"),
             base,
         )
     };
@@ -705,23 +658,13 @@ fn a_session_keeps_its_epochs_base_bytes_and_tools_across_a_rewind(
     );
     // A Session that began before the record holds the base it began with.
     let legacy = Fixture::new()?;
-    let observations = vec![SourceObservation::Available {
-        key: key("core/base")?,
-        value: InstructionValue::Text(builtin_epoch::legacy_base()),
-    }];
-    {
-        let input = RefreshInput {
-            event: "evt_legacy_baseline".parse()?,
-            session: legacy.effective.session.clone(),
-            created_ms: 1,
-            required: Vec::new(),
-            observations,
-        };
-        legacy.on_writer(move |inbox| {
-            InstructionService::refresh(inbox.store_mut(), input)?;
-            Ok(())
-        })?;
-    }
+    let base =
+        builtin_epoch::base_for_lens(LensPin::canonical_legacy(HostShell::current_default()));
+    legacy.record(
+        "evt_legacy_baseline",
+        1,
+        vec![held_value("core/base", &base)?],
+    )?;
     rewind(&current)?;
     rewind(&legacy)?;
     // A rewind clears the instructions but not the epoch either began in.
@@ -737,60 +680,33 @@ fn a_session_keeps_its_epochs_base_bytes_and_tools_across_a_rewind(
 }
 
 #[test]
-fn an_epoch_a_newer_grapt_recorded_is_kept_across_a_rewind(
-) -> Result<(), Box<dyn std::error::Error>> {
+fn an_epoch_a_newer_grapt_recorded_is_kept_across_a_rewind() -> TestResult {
     let fixture = Fixture::new()?;
-    let text = |value: &str| InstructionValue::Text(value.to_owned());
-    {
-        let input = RefreshInput {
-            event: "evt_newer_baseline".parse()?,
-            session: fixture.effective.session.clone(),
-            created_ms: 1,
-            required: Vec::new(),
-            observations: vec![
-                SourceObservation::Available {
-                    key: key("core/base")?,
-                    value: text("newer base"),
-                },
-                SourceObservation::Available {
-                    key: key(builtin_epoch::KEY)?,
-                    value: text("3"),
-                },
-            ],
-        };
-        fixture.on_writer(move |inbox| {
-            InstructionService::refresh(inbox.store_mut(), input)?;
-            Ok(())
-        })?;
-    }
+    let base = held_value("core/base", "newer base")?;
+    let epoch = held_value(builtin_epoch::KEY, "3")?;
+    fixture.record("evt_newer_baseline", 1, vec![base, epoch])?;
     // A rewind clears both; the refresh restores the ones the Session held.
     for rewound in [false, true] {
         if rewound {
             rewind(&fixture)?;
         }
         let request = planned_catalog_request(&fixture, Vec::new(), false)?;
-        let names: Vec<_> = request
-            .tools
-            .iter()
-            .map(|tool| tool.name.as_str())
-            .collect();
-        assert!(!names.contains(&"read_lines") && !names.contains(&"subagent"));
+        assert!(!offers(&request, "read_lines") && !offers(&request, "subagent"));
         assert!(format!("{:?}", request.input).contains("newer base"));
-        let current = {
-            let session = fixture.effective.session.clone();
-            fixture
-                .on_writer(move |inbox| Ok(InstructionService::current(inbox.store(), &session)?))?
-                .values
-                .ok_or("no current values")?
-        };
-        let value = |name: &str| {
-            let found = current.iter().find(|value| value.key.as_str() == name);
-            found.map(|value| value.value.clone())
-        };
-        assert_eq!(value("core/base").as_deref(), Some("newer base"));
-        assert_eq!(value(builtin_epoch::KEY).as_deref(), Some("3"));
+        assert_eq!(held(&fixture, "core/base")?.as_deref(), Some("newer base"));
+        assert_eq!(held(&fixture, builtin_epoch::KEY)?.as_deref(), Some("3"));
     }
     Ok(())
+}
+
+/// What `auto` pins for `family` on a POSIX host.
+fn auto_lens(family: ModelToolFamily) -> LensChoice {
+    let selection = grapt_types::tool_lens::LensSelection::Auto;
+    LensChoice {
+        pin: grapt_engine::tool_lens::resolve_pin(selection, family, HostShell::PosixSh, true),
+        family,
+        auto: true,
+    }
 }
 
 /// A clock stopped at the start of one day after the epoch.
@@ -803,9 +719,7 @@ impl ClockAuthority for Day {
 }
 
 #[test]
-fn a_model_switch_moves_an_auto_lens_with_its_guidance_and_date(
-) -> Result<(), Box<dyn std::error::Error>> {
-    use grapt_types::tool_lens::{HostShell, LensSelection, ModelToolFamily};
+fn a_model_switch_moves_an_auto_lens_with_its_guidance_and_date() -> TestResult {
     let mut fixture = Fixture::new()?;
     let mut previous = None;
     // The day, the model's family, then the lens and date the Session shows.
@@ -819,12 +733,8 @@ fn a_model_switch_moves_an_auto_lens_with_its_guidance_and_date(
         (4, ModelToolFamily::Gemini, "google@2+sh", "1970-01-05"),
     ] {
         fixture.effective.clock = Arc::new(Day(day));
-        let (selection, host) = (LensSelection::Auto, HostShell::PosixSh);
-        let choice = LensChoice {
-            pin: grapt_engine::tool_lens::resolve_pin(selection, family, host, true),
-            family,
-            auto: true,
-        };
+        let host = HostShell::PosixSh;
+        let choice = auto_lens(family);
         let through = fixture.history().ok().map(|history| history.through);
         let prepared = fixture.effective.refresh_with_catalog(None, None, choice)?;
         let pin = prepared
@@ -839,7 +749,7 @@ fn a_model_switch_moves_an_auto_lens_with_its_guidance_and_date(
         );
         let reader = match family {
             ModelToolFamily::Claude => "and Read reads",
-            ModelToolFamily::Gemini => "Use read_file (Path",
+            ModelToolFamily::Gemini => "and read_file (Path",
             ModelToolFamily::Muse => "and read reads UTF-8",
             ModelToolFamily::GptCodex | ModelToolFamily::Unknown => "and read reads files",
         };
@@ -848,14 +758,8 @@ fn a_model_switch_moves_an_auto_lens_with_its_guidance_and_date(
         let unmoved = Some(fixture.history()?.through) == through;
         assert_eq!(unmoved, previous == Some(family), "{family:?} on day {day}");
         previous = Some(family);
-        let updates = format!(
-            "{:?}",
-            prepared
-                .updates
-                .iter()
-                .map(epoch_update)
-                .collect::<Vec<_>>()
-        );
+        let updates: Vec<_> = prepared.updates.iter().map(epoch_update).collect();
+        let updates = format!("{updates:?}");
         assert!(!updates.contains("core/tool-lens"), "{updates}");
     }
     Ok(())
@@ -863,20 +767,14 @@ fn a_model_switch_moves_an_auto_lens_with_its_guidance_and_date(
 
 #[test]
 fn core_date_stays_frozen_across_utc_midnight_for_all_lenses_and_refreshes_on_compaction(
-) -> Result<(), Box<dyn std::error::Error>> {
-    use grapt_types::tool_lens::{HostShell, LensSelection, ModelToolFamily};
+) -> TestResult {
     for family in [
         ModelToolFamily::Claude,
         ModelToolFamily::GptCodex,
         ModelToolFamily::Gemini,
     ] {
         let mut fixture = Fixture::new()?;
-        let host = HostShell::PosixSh;
-        let choice = LensChoice {
-            pin: grapt_engine::tool_lens::resolve_pin(LensSelection::Auto, family, host, true),
-            family,
-            auto: true,
-        };
+        let choice = auto_lens(family);
         fixture.effective.clock = Arc::new(Day(1));
         let day1 = fixture.effective.refresh_with_catalog(None, None, choice)?;
         let through1 = fixture.history()?.through;
@@ -890,27 +788,7 @@ fn core_date_stays_frozen_across_utc_midnight_for_all_lenses_and_refreshes_on_co
         assert!(text(&day2).contains("Current UTC date: 1970-01-02"));
 
         // Compaction opens a new epoch and refreshes `core/date` cleanly.
-        let session = fixture.effective.session.clone();
-        fixture.on_writer(move |inbox| {
-            let aggregate = AggregateId::Session(session.clone());
-            let writer = inbox.store().fencing_token(&aggregate)?;
-            let id: EventId = "evt_date_epoch_compacted".parse()?;
-            let data = serde_json::json!({"sessionID":session.as_str(), "reason":"auto", "text":"compacted", "recent":"recent"});
-            let (_, notices) = inbox.store_mut().append(
-                grapt_store::AppendInput {
-                    id: &id,
-                    aggregate,
-                    writer,
-                    kind_name: "session.compaction.ended",
-                    version: grapt_types::EventVersion::new(1).ok_or("version")?,
-                    created_ms: 2 * 86_400_000,
-                    data: &data,
-                },
-                &mut [&mut grapt_session::instruction::InstructionProjector],
-            )?;
-            notices.discard();
-            Ok(())
-        })?;
+        compact(&fixture, "evt_date_epoch_compacted", 2 * 86_400_000)?;
         let compacted = fixture.effective.refresh_with_catalog(None, None, choice)?;
         let through_compacted = fixture.history()?.through;
         assert!(text(&compacted).contains("Current UTC date: 1970-01-03"));
@@ -924,55 +802,242 @@ fn core_date_stays_frozen_across_utc_midnight_for_all_lenses_and_refreshes_on_co
 }
 
 /// Commit a rewind, which clears the Session's instruction history.
-fn rewind(fixture: &Fixture) -> Result<(), Box<dyn std::error::Error>> {
+fn rewind(fixture: &Fixture) -> TestResult {
+    let data = serde_json::json!({"to": "msg_boundary"});
+    begin_epoch(fixture, "session.revert.committed", "evt_rewind", 2, data)
+}
+
+/// Compact the Session, which begins its next instruction epoch.
+fn compact(fixture: &Fixture, event: &'static str, created_ms: i64) -> TestResult {
+    let data = serde_json::json!({"reason":"auto", "text":"compacted", "recent":"recent"});
+    begin_epoch(fixture, "session.compaction.ended", event, created_ms, data)
+}
+
+fn begin_epoch(
+    fixture: &Fixture,
+    kind_name: &'static str,
+    event: &'static str,
+    created_ms: i64,
+    mut data: serde_json::Value,
+) -> TestResult {
     let session = fixture.effective.session.clone();
+    data["sessionID"] = session.as_str().into();
     fixture.on_writer(move |inbox| {
-        let data = serde_json::json!({"sessionID": session.as_str(), "to": "msg_boundary"});
-        let aggregate = AggregateId::Session(session.clone());
-        let writer = inbox.store_mut().fencing_token(&aggregate)?;
+        let aggregate = AggregateId::Session(session);
         let input = grapt_store::AppendInput {
-            id: &"evt_rewind".parse()?,
+            id: &event.parse()?,
+            writer: inbox.store().fencing_token(&aggregate)?,
             aggregate,
-            writer,
-            kind_name: "session.revert.committed",
+            kind_name,
             version: grapt_types::EventVersion::new(1).ok_or("version")?,
-            created_ms: 2,
+            created_ms,
             data: &data,
         };
         let projector = &mut grapt_session::instruction::InstructionProjector;
-        inbox
-            .store_mut()
-            .append(input, &mut [projector])?
-            .1
-            .discard();
+        let appended = inbox.store_mut().append(input, &mut [projector])?;
+        appended.1.discard();
         Ok(())
     })
 }
 
-#[test]
-fn base_guidance_names_only_tools_the_catalog_offers() {
-    for family in [
-        grapt_provider::ProtocolFamily::OpenAiResponses,
-        grapt_provider::ProtocolFamily::ChatGptCodex,
-        grapt_provider::ProtocolFamily::AnthropicMessages,
-        grapt_provider::ProtocolFamily::OpenAiCompatible,
-    ] {
-        let offered =
-            crate::tools::offered_definitions(family, BuiltinEpoch::Current.retires_tools());
-        for name in ["glob", "grep", "list", "read", "shell", "edit", "write"] {
-            assert!(BASE.contains(name), "base guidance no longer names {name}");
-            assert!(
-                offered.iter().any(|tool| tool.name == name),
-                "base guidance names {name}, which the tool catalog does not offer"
-            );
-        }
+/// `name` recorded as `value`, whatever it held.
+fn held_value(name: &str, value: &str) -> TestResult<SourceObservation> {
+    Ok(SourceObservation::Available {
+        key: key(name)?,
+        value: InstructionValue::Text(value.to_owned()),
+    })
+}
+
+use grapt_types::tool_lens::{HostShell, LensId, LensPin, LensVersion, ModelToolFamily};
+
+fn lens(id: LensId, host: HostShell, family: ModelToolFamily) -> LensChoice {
+    let pin = match id {
+        LensId::Canonical => LensPin::canonical_current(host),
+        _ => LensPin::new(id, LensVersion::V1, host),
+    };
+    LensChoice {
+        pin,
+        family,
+        auto: true,
     }
-    assert!(BASE.contains("use the offered patch tool"));
+}
+
+/// The text the Session currently holds for `name`.
+fn held(fixture: &Fixture, name: &str) -> TestResult<Option<String>> {
+    let (session, name) = (fixture.effective.session.clone(), key(name)?);
+    fixture.on_writer(move |inbox| {
+        let current = InstructionService::current(inbox.store(), &session)?;
+        let mut values = current.values.unwrap_or_default().into_iter();
+        Ok(values.find(|row| row.key == name).map(|row| row.value))
+    })
+}
+
+const OLD_BASE: &str = "the base an earlier Grapt recorded";
+
+/// An open Session as an earlier Grapt left it: its own base, no surface.
+fn upgraded(choice: LensChoice) -> TestResult<Fixture> {
+    let mut fixture = Fixture::new()?;
+    fixture.effective.refresh_with_catalog(None, None, choice)?;
+    let base = held_value("core/base", OLD_BASE)?;
+    fixture.record("evt_earlier_grapt", 1_000, vec![base])?;
+    fixture.effective.interactive = true;
+    Ok(fixture)
 }
 
 #[test]
-fn epoch_prefix_survives_replacement_removal_and_reopen() -> Result<(), Box<dyn std::error::Error>>
+fn an_open_session_keeps_its_base_across_an_upgrade_until_its_lens_or_epoch_changes() -> TestResult
 {
+    use ModelToolFamily::{Claude, Gemini, GptCodex};
+    const SH: HostShell = HostShell::PosixSh;
+    let base = |choice: LensChoice| Some(builtin_epoch::base_for_lens(choice.pin));
+    for choice in [
+        lens(LensId::Canonical, SH, GptCodex),
+        lens(LensId::Anthropic, SH, Claude),
+    ] {
+        let fixture = upgraded(choice)?;
+        let through = fixture.history()?.through;
+        for _ in 0..2 {
+            fixture.effective.refresh_with_catalog(None, None, choice)?;
+            // Not one event: neither the base nor a surface moves the prefix.
+            assert_eq!(fixture.history()?.through, through);
+        }
+        assert_eq!(held(&fixture, "core/base")?.as_deref(), Some(OLD_BASE));
+        assert_eq!(held(&fixture, "core/surface")?, None);
+        // A new epoch takes both.
+        compact(&fixture, "evt_upgraded_compacted", 2_000)?;
+        fixture.effective.refresh_with_catalog(None, None, choice)?;
+        assert_eq!(held(&fixture, "core/base")?, base(choice));
+        assert_eq!(held(&fixture, "core/surface")?.as_deref(), Some(SURFACE));
+
+        // The model changes family, so the recorded base names absent tools.
+        let moved = lens(LensId::Google, SH, Gemini);
+        let fixture = upgraded(choice)?;
+        fixture.effective.refresh_with_catalog(None, None, moved)?;
+        assert_eq!(held(&fixture, "core/base")?, base(moved));
+        assert_eq!(held(&fixture, "core/surface")?.as_deref(), Some(SURFACE));
+    }
+    // The record keeps its host, but the base follows the shell offered now,
+    // there and back again.
+    let fixture = upgraded(lens(LensId::Anthropic, SH, Claude))?;
+    for host in [HostShell::WindowsCmd, SH] {
+        let choice = lens(LensId::Anthropic, host, Claude);
+        fixture.effective.refresh_with_catalog(None, None, choice)?;
+        assert_eq!(held(&fixture, "core/base")?, base(choice), "{host}");
+    }
+    Ok(())
+}
+
+/// A resume on another host leaves the record naming the first one. Only the
+/// request that replaces the base there may bring the surface with it.
+#[test]
+fn a_window_attached_after_a_cross_host_resume_waits_for_the_next_epoch() -> TestResult {
+    use HostShell::{PosixSh, WindowsCmd};
+    let on = |host| lens(LensId::Anthropic, host, ModelToolFamily::Claude);
+    let mut fixture = Fixture::new()?;
+    let refresh = |fixture: &Fixture, host| {
+        fixture
+            .effective
+            .refresh_with_catalog(None, None, on(host))
+            .map(drop)
+    };
+    for host in [PosixSh, WindowsCmd] {
+        refresh(&fixture, host)?;
+    }
+    let through = fixture.history()?.through;
+    fixture.effective.interactive = true;
+    refresh(&fixture, WindowsCmd)?;
+    assert_eq!(fixture.history()?.through, through, "the prefix moved");
+    assert_eq!(held(&fixture, "core/surface")?, None);
+    // Back on the first host the base is replaced, and the surface joins it.
+    refresh(&fixture, PosixSh)?;
+    assert_eq!(held(&fixture, "core/surface")?.as_deref(), Some(SURFACE));
+    Ok(())
+}
+
+/// The request a compaction leaves carries what its new epoch takes. The one
+/// before it is sized with that, so what admission accepted still fits.
+#[test]
+fn a_compaction_is_sized_with_what_its_new_epoch_takes() -> TestResult {
+    use crate::continuation::{admission::DiagnosisSlot, DurableContinuation};
+    use crate::production::tests::projection_targets_for_model;
+    use grapt_provider::ProtocolFamily::{AnthropicMessages, ChatGptCodex};
+    use ModelToolFamily::{Claude, GptCodex};
+    let codex = (ChatGptCodex, "openai", "gpt-5-codex");
+    // Takes no System message once the conversation has begun.
+    let claude = (AnthropicMessages, "anthropic", "claude-haiku-4-5");
+    let host = HostShell::current_default();
+    let canonical = lens(LensId::Canonical, host, GptCodex);
+    let anthropic = lens(LensId::Anthropic, host, Claude);
+    // A provider that takes updates keeps the old base beside the new one.
+    // The others carry the new one in its place, ahead of the conversation.
+    for ((family, provider, model), choice, durable) in [
+        (codex, canonical, true),
+        (codex, canonical, false),
+        (claude, anthropic, true),
+    ] {
+        let fixture = upgraded(choice)?;
+        compact(&fixture, "evt_sized_first", 2_000)?;
+        // An epoch an earlier Grapt began, so its baseline is the old base.
+        let base = SourceObservation::AvailableForEpoch {
+            key: key("core/base")?,
+            value: InstructionValue::Text(OLD_BASE.to_owned()),
+        };
+        fixture.record("evt_sized_begun", 2_001, vec![base])?;
+        let history = [CodexInputItem::Message(InputMessage {
+            role: MessageRole::User,
+            content: "hello".into(),
+        })];
+        let sized = || -> TestResult<(String, u64)> {
+            let slot = DiagnosisSlot::default();
+            let (continuation, _scratch) = DurableContinuation::empty_for_test("sized-epoch")?;
+            let targets = projection_targets_for_model(family, provider, model)?;
+            let context = durable.then_some(continuation);
+            let route = (family, targets);
+            let request = plan_in(&fixture, Default::default(), route, context, slot.clone())?;
+            let bytes = slot
+                .rebuilt_wire_bytes(&history)
+                .map_err(|error| format!("{error:?}"))?;
+            Ok((format!("{request:?}"), bytes.ok_or("no recorded request")?))
+        };
+        let (open, expected) = sized()?;
+        assert!(open.contains(OLD_BASE) && !open.contains("core/surface"));
+        compact(&fixture, "evt_sized_second", 3_000)?;
+        let (_, actual) = sized()?;
+        let new = held(&fixture, "core/base")?.ok_or("base")?;
+        assert!(new.len() > OLD_BASE.len() + 1_000);
+        assert_eq!(held(&fixture, "core/surface")?.as_deref(), Some(SURFACE));
+        assert!(
+            (actual..actual + 200).contains(&expected),
+            "{model} durable {durable}: sized {expected}, sent {actual}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn only_an_interactive_session_is_told_of_the_terminal() -> TestResult {
+    // `plan` is an agent under `/agents`; there is no `/plan` command.
+    assert!(SURFACE.contains("`/agents`") && !SURFACE.contains("/plan"));
+    for interactive in [true, false] {
+        let mut fixture = Fixture::new()?;
+        fixture.effective.interactive = interactive;
+        let first = fixture.effective.refresh()?;
+        assert_eq!(text(&first).contains(SURFACE), interactive);
+        // Who watches a later turn never moves the open epoch's prefix.
+        fixture.effective.interactive = !interactive;
+        assert_eq!(text(&first), text(&fixture.effective.refresh()?));
+        // The next epoch follows who watches it.
+        compact(&fixture, "evt_surface_compacted", 2_000)?;
+        for _ in 0..2 {
+            let next = fixture.effective.refresh()?;
+            assert_eq!(text(&next).contains(SURFACE), !interactive);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn epoch_prefix_survives_replacement_removal_and_reopen() -> TestResult {
     let mut fixture = Fixture::new()?;
     let path = fixture.root.join("project/AGENTS.md");
     std::fs::write(&path, "original project rule")?;
@@ -1001,9 +1066,7 @@ fn epoch_prefix_survives_replacement_removal_and_reopen() -> Result<(), Box<dyn 
     assert!(source_text(&[epoch_update(update)])
         .join("\n")
         .contains("no longer applies"));
-    let mut store = EventStore::open(&fixture.root.join("events.sqlite3"), "epoch-reopen")?;
-    store.elect_writer(&AggregateId::Session(fixture.effective.session.clone()))?;
-    fixture.replace_store(store)?;
+    fixture.reopen("epoch-reopen")?;
     let reopened = fixture.effective.refresh()?;
     assert_eq!(source_text(&first.initial), source_text(&reopened.initial));
     assert_eq!(removed.updates, reopened.updates);
@@ -1011,17 +1074,14 @@ fn epoch_prefix_survives_replacement_removal_and_reopen() -> Result<(), Box<dyn 
 }
 
 #[test]
-fn cache04_session_partition_uses_typed_identity_without_demoting_system_authority(
-) -> Result<(), Box<dyn std::error::Error>> {
+fn cache04_session_partition_uses_typed_identity_without_demoting_system_authority() -> TestResult {
     let fixture = Fixture::new()?;
     std::fs::write(
         fixture.root.join("project/AGENTS.md"),
         "Session ID: quoted repository text stays in the stable policy",
     )?;
     let tools = catalog("{}");
-    let prepared = fixture
-        .effective
-        .refresh_with_tools(Some((&tools, false)))?;
+    let prepared = fixture.refresh_tools(&tools, false)?;
     for epochs in [false, true] {
         assert_eq!(
             prepared.session_context(),
@@ -1038,16 +1098,25 @@ fn cache04_session_partition_uses_typed_identity_without_demoting_system_authori
         }
         assert!(text.contains("Session ID: quoted repository text"));
         assert!(!text.contains("ses_scc_instructions"));
-        assert_eq!(
-            prepared.prefix(epochs, true),
-            if epochs {
-                prepared.initial.clone()
-            } else {
-                prepared.current.clone()
-            }
-        );
+        let whole = if epochs {
+            &prepared.initial
+        } else {
+            &prepared.current
+        };
+        assert_eq!(&prepared.prefix(epochs, true), whole);
     }
     Ok(())
+}
+
+fn says(items: &[CodexInputItem], needle: &str) -> bool {
+    items.iter().any(
+        |item| matches!(item, CodexInputItem::Message(message) if message.content.contains(needle)),
+    )
+}
+
+/// Whether `request` offers the tool `name`.
+fn offers(request: &grapt_provider::ChatGptCodexRequest, name: &str) -> bool {
+    request.tools.iter().any(|tool| tool.name == name)
 }
 
 fn catalog(schema: &str) -> Vec<grapt_provider::ToolDefinition> {
@@ -1060,23 +1129,18 @@ fn catalog(schema: &str) -> Vec<grapt_provider::ToolDefinition> {
 }
 
 #[test]
-fn mcp_tool_epoch_keeps_the_header_and_orders_changes_across_failure_and_reopen(
-) -> Result<(), Box<dyn std::error::Error>> {
+fn mcp_tool_epoch_keeps_the_header_and_orders_changes_across_failure_and_reopen() -> TestResult {
     let mut fixture = Fixture::new()?;
     let original = catalog(r#"{"type":"object","properties":{"old":{"type":"string"}}}"#);
     let replacement = catalog(r#"{"type":"object","properties":{"new":{"type":"string"}}}"#);
-    let first = fixture
-        .effective
-        .refresh_with_tools(Some((&original, false)))?;
+    let first = fixture.refresh_tools(&original, false)?;
     assert_eq!(first.tools.frozen.as_ref(), Some(&original));
     assert!(first.updates.is_empty());
     assert!(
         !text(&first).contains("fixture_lookup"),
         "header metadata is not repeated in system text"
     );
-    let changed = fixture
-        .effective
-        .refresh_with_tools(Some((&replacement, false)))?;
+    let changed = fixture.refresh_tools(&replacement, false)?;
     assert_eq!(changed.tools.frozen.as_ref(), Some(&original));
     assert_eq!(first.initial, changed.initial);
     assert_eq!(changed.updates.len(), 1);
@@ -1087,22 +1151,18 @@ fn mcp_tool_epoch_keeps_the_header_and_orders_changes_across_failure_and_reopen(
     assert!(update_text.content.contains("MCP catalog update"));
     assert!(update_text.content.contains("new"));
     assert!(!update_text.content.contains(tool_epoch::FROZEN));
-    let unavailable = fixture.effective.refresh_with_tools(Some((&[], true)))?;
+    let unavailable = fixture.refresh_tools(&[], true)?;
     assert_eq!(unavailable.tools.frozen, changed.tools.frozen);
     assert_eq!(
         unavailable.updates, changed.updates,
         "failed refresh keeps the last good catalog"
     );
     assert!(text(&unavailable).contains("MCP discovery is temporarily incomplete"));
-    let mut store = EventStore::open(&fixture.root.join("events.sqlite3"), "mcp-epoch-reopen")?;
-    store.elect_writer(&AggregateId::Session(fixture.effective.session.clone()))?;
-    fixture.replace_store(store)?;
-    let reopened = fixture
-        .effective
-        .refresh_with_tools(Some((&replacement, false)))?;
+    fixture.reopen("mcp-epoch-reopen")?;
+    let reopened = fixture.refresh_tools(&replacement, false)?;
     assert_eq!(reopened.tools.frozen, first.tools.frozen);
     assert_eq!(reopened.updates, changed.updates);
-    let removed = fixture.effective.refresh_with_tools(Some((&[], false)))?;
+    let removed = fixture.refresh_tools(&[], false)?;
     assert_eq!(removed.tools.frozen, first.tools.frozen);
     assert_eq!(
         removed.updates.len(),
@@ -1110,86 +1170,63 @@ fn mcp_tool_epoch_keeps_the_header_and_orders_changes_across_failure_and_reopen(
         "a confirmed empty catalog is a real chronological change"
     );
     assert!(text(&removed).contains("MCP catalog update"));
-    let session = fixture.effective.session.clone();
-    fixture.on_writer(move |inbox| {
-        let aggregate = AggregateId::Session(session.clone());
-        let writer = inbox.store().fencing_token(&aggregate)?;
-        let id: EventId = "evt_mcp_epoch_compacted".parse()?;
-        let data = serde_json::json!({"sessionID":session.as_str(), "reason":"auto", "text":"compacted", "recent":"recent"});
-        let (_, notices) = inbox.store_mut().append(
-            grapt_store::AppendInput {
-                id: &id,
-                aggregate,
-                writer,
-                kind_name: "session.compaction.ended",
-                version: grapt_types::EventVersion::new(1).ok_or("version")?,
-                created_ms: 1_000,
-                data: &data,
-            },
-            &mut [&mut grapt_session::instruction::InstructionProjector],
-        )?;
-        notices.discard();
-        Ok(())
-    })?;
-    let compacted = fixture.effective.refresh_with_tools(Some((&[], false)))?;
+    compact(&fixture, "evt_mcp_epoch_compacted", 1_000)?;
+    let compacted = fixture.refresh_tools(&[], false)?;
     assert_eq!(compacted.tools.frozen, first.tools.frozen);
     assert!(compacted.updates.is_empty());
-    assert!(compacted.initial.iter().any(|item| matches!(item, CodexInputItem::Message(message) if message.content.contains("MCP catalog update"))), "compaction must carry the current catalog into the new epoch baseline");
+    assert!(
+        says(&compacted.initial, "MCP catalog update"),
+        "compaction must carry the current catalog into the new epoch baseline"
+    );
     let other = Fixture::new()?;
     assert_eq!(
-        other
-            .effective
-            .refresh_with_tools(Some((&replacement, false)))?
-            .tools
-            .frozen,
+        other.refresh_tools(&replacement, false)?.tools.frozen,
         Some(replacement)
     );
     Ok(())
 }
 
 #[test]
-fn production_requests_keep_the_tools_header_after_catalog_failure_and_change(
-) -> Result<(), Box<dyn std::error::Error>> {
+fn production_requests_keep_the_tools_header_after_catalog_failure_and_change() -> TestResult {
     let mut fixture = Fixture::new()?;
     let original = catalog(r#"{"type":"object","properties":{"old":{"type":"string"}}}"#);
     let replacement = catalog(r#"{"type":"object","properties":{"new":{"type":"string"}}}"#);
     let mut requests = Vec::new();
-    for (definitions, refresh_failed) in [
+    for (tools, failed) in [
         (original.clone(), false),
         (Vec::new(), true),
         (replacement, false),
     ] {
-        requests.push(planned_catalog_request(
-            &fixture,
-            definitions,
-            refresh_failed,
-        )?);
+        requests.push(planned_catalog_request(&fixture, tools, failed)?);
     }
     assert_eq!(requests[0].tools, requests[1].tools);
     assert_eq!(requests[0].tools, requests[2].tools);
     assert!(requests[0].tools.contains(&original[0]));
     for request in [&requests[0], &requests[2]] {
-        assert!(request.input.iter().any(|item| matches!(item, CodexInputItem::Message(message) if message.content.contains("Use fixture_lookup for exact record identifiers."))));
+        assert!(says(
+            &request.input,
+            "Use fixture_lookup for exact record identifiers."
+        ));
     }
     // The first server is absent from the live publication even while another
     // server's discovery is incomplete. Its old guidance must be withdrawn.
-    assert!(!requests[1].input.iter().any(|item| matches!(item, CodexInputItem::Message(message) if message.content.contains("Use fixture_lookup for exact record identifiers."))));
-    assert!(requests[2].input.iter().any(|item| matches!(item, CodexInputItem::Message(message) if message.content.contains("MCP catalog update"))));
+    assert!(!says(
+        &requests[1].input,
+        "Use fixture_lookup for exact record identifiers."
+    ));
+    assert!(says(&requests[2].input, "MCP catalog update"));
     // The journal is the owner, so recreating it from durable facts retains the header.
-    let mut store = EventStore::open(&fixture.root.join("events.sqlite3"), "mcp-plan-reopen")?;
-    store.elect_writer(&AggregateId::Session(fixture.effective.session.clone()))?;
-    fixture.replace_store(store)?;
+    fixture.reopen("mcp-plan-reopen")?;
     assert_eq!(
-        fixture
-            .effective
-            .refresh_with_tools(Some((&[], true)))?
-            .tools
-            .frozen,
+        fixture.refresh_tools(&[], true)?.tools.frozen,
         Some(original)
     );
     let removed = planned_catalog_request(&fixture, Vec::new(), false)?;
-    assert!(!removed.input.iter().any(|item| matches!(item, CodexInputItem::Message(message) if message.content.contains("Use fixture_lookup for exact record identifiers."))));
-    let current = fixture.effective.refresh_with_tools(Some((&[], false)))?;
+    assert!(!says(
+        &removed.input,
+        "Use fixture_lookup for exact record identifiers."
+    ));
+    let current = fixture.refresh_tools(&[], false)?;
     assert!(current.updates.iter().any(|update| update.changes.iter().any(
         |change| matches!(change, grapt_session::instruction::InstructionChange::Removed { key } if key.as_str() == "core/mcp-guidance")
     )));
@@ -1197,36 +1234,25 @@ fn production_requests_keep_the_tools_header_after_catalog_failure_and_change(
 }
 
 #[test]
-fn first_failed_or_partial_mcp_discovery_recovers_after_reopen(
-) -> Result<(), Box<dyn std::error::Error>> {
+fn first_failed_or_partial_mcp_discovery_recovers_after_reopen() -> TestResult {
     for partial in [Vec::new(), catalog("{}")] {
         let mut fixture = Fixture::new()?;
         let first_request = planned_catalog_request(&fixture, partial.clone(), true)?;
-        assert!(!first_request
-            .tools
-            .iter()
-            .any(|tool| tool.name == "fixture_lookup"));
-        let failed = fixture
-            .effective
-            .refresh_with_tools(Some((&partial, true)))?;
+        assert!(!offers(&first_request, "fixture_lookup"));
+        let failed = fixture.refresh_tools(&partial, true)?;
         assert!(
             failed.tools.frozen.is_none(),
             "a failed snapshot must never install the Session header"
         );
         assert!(text(&failed).contains("Before the first complete discovery"));
-        let mut store =
-            EventStore::open(&fixture.root.join("events.sqlite3"), "first-failure-reopen")?;
-        store.elect_writer(&AggregateId::Session(fixture.effective.session.clone()))?;
-        fixture.replace_store(store)?;
+        fixture.reopen("first-failure-reopen")?;
         let complete = catalog(r#"{"type":"object"}"#);
         let recovered_request = planned_catalog_request(&fixture, complete.clone(), false)?;
         assert!(
             recovered_request.tools.contains(&complete[0]),
             "recovery must offer the direct tool on the existing Session"
         );
-        let recovered = fixture
-            .effective
-            .refresh_with_tools(Some((&complete, false)))?;
+        let recovered = fixture.refresh_tools(&complete, false)?;
         assert_eq!(recovered.tools.frozen, Some(complete));
     }
     Ok(())
@@ -1281,20 +1307,15 @@ async fn sibling_catalogs() -> Result<
 }
 
 #[tokio::test]
-async fn pending_peer_preserves_healthy_tools_on_first_request(
-) -> Result<(), Box<dyn std::error::Error>> {
+async fn pending_peer_preserves_healthy_tools_on_first_request() -> TestResult {
     let (_, published) = sibling_catalogs().await?;
     let request = plan_published(&Fixture::new()?, published)?;
-    assert!(request
-        .tools
-        .iter()
-        .any(|tool| tool.name == "healthy_stateengine_resume"));
+    assert!(offers(&request, "healthy_stateengine_resume"));
     Ok(())
 }
 
 #[tokio::test]
-async fn pending_peer_does_not_restore_frozen_membership() -> Result<(), Box<dyn std::error::Error>>
-{
+async fn pending_peer_does_not_restore_frozen_membership() -> TestResult {
     let (complete, published) = sibling_catalogs().await?;
     let fixture = Fixture::new()?;
     let first = planned_catalog_request(&fixture, catalog("{}"), false)?;
@@ -1302,14 +1323,8 @@ async fn pending_peer_does_not_restore_frozen_membership() -> Result<(), Box<dyn
     assert_ne!(first.tools, updated.tools);
     let pending = plan_published(&fixture, published)?;
     assert_eq!(pending.tools, updated.tools);
-    assert!(pending
-        .tools
-        .iter()
-        .any(|tool| tool.name == "healthy_stateengine_resume"));
-    assert!(!pending
-        .tools
-        .iter()
-        .any(|tool| tool.name == "fixture_lookup"));
+    assert!(offers(&pending, "healthy_stateengine_resume"));
+    assert!(!offers(&pending, "fixture_lookup"));
     Ok(())
 }
 
@@ -1317,7 +1332,7 @@ fn planned_catalog_request(
     fixture: &Fixture,
     definitions: Vec<grapt_provider::ToolDefinition>,
     refresh_failed: bool,
-) -> Result<grapt_provider::ChatGptCodexRequest, Box<dyn std::error::Error>> {
+) -> TestResult<grapt_provider::ChatGptCodexRequest> {
     let mut published = grapt_extensions::mcp::PublishedTools {
         definitions,
         refresh_failed,
@@ -1353,45 +1368,62 @@ fn planned_catalog_request(
 fn plan_published(
     fixture: &Fixture,
     published: grapt_extensions::mcp::PublishedTools,
-) -> Result<grapt_provider::ChatGptCodexRequest, Box<dyn std::error::Error>> {
-    use crate::production::{tests::projection_targets, ProductPlan};
-    use grapt_provider::{ProtocolFamily, ProviderRequest};
+) -> TestResult<grapt_provider::ChatGptCodexRequest> {
+    use grapt_provider::{ProtocolFamily::ChatGptCodex, ProviderRequest};
+    let route = (
+        ChatGptCodex,
+        crate::production::tests::projection_targets(ChatGptCodex)?,
+    );
+    match plan_in(fixture, published, route, None, Default::default())? {
+        ProviderRequest::ChatGptCodex(request) => Ok(request),
+        _ => Err("wrong family".into()),
+    }
+}
+
+/// Plan on `durable` history, or on a transient one, recording to `slot`.
+fn plan_in(
+    fixture: &Fixture,
+    published: grapt_extensions::mcp::PublishedTools,
+    (family, targets): (
+        grapt_provider::ProtocolFamily,
+        Arc<dyn crate::target_authority::ProductTargetAuthority>,
+    ),
+    durable: Option<crate::continuation::DurableContinuation>,
+    slot: crate::continuation::admission::DiagnosisSlot,
+) -> TestResult<grapt_provider::ProviderRequest> {
+    use crate::production::ProductPlan;
     use grapt_runtime::{AttemptPlan, HistoryGeneration};
-    let targets = projection_targets(ProtocolFamily::ChatGptCodex)?;
     let instructions = EffectiveInstructions {
         roots: fixture.effective.roots.clone(),
         gateway: fixture.effective.gateway.clone(),
         session: fixture.effective.session.clone(),
         ids: fixture.effective.ids.clone(),
         clock: fixture.effective.clock.clone(),
+        interactive: fixture.effective.interactive,
     };
     let step = grapt_types::StepNumber::new(1).ok_or("step")?;
     let published = Arc::new(published);
-    let mut plan = ProductPlan::transient(
-        crate::production::PlanRoute {
-            family: ProtocolFamily::ChatGptCodex,
-            first_target: Some(targets.issue()?),
-            targets,
-        },
-        "hello".into(),
-        grapt_provider::PromptCacheKey::for_session(&fixture.effective.session)?,
-        published,
-        Vec::new(),
-        step,
-    )
-    .with_instructions(instructions);
+    let route = crate::production::PlanRoute {
+        family,
+        first_target: Some(targets.issue()?),
+        targets,
+    };
+    let cache = grapt_provider::PromptCacheKey::for_session(&fixture.effective.session)?;
+    let plan = match durable {
+        Some(durable) => ProductPlan::new(route, "hello".into(), cache, published, durable, step),
+        None => ProductPlan::transient(route, "hello".into(), cache, published, Vec::new(), step),
+    };
+    let mut plan = plan
+        .with_admission_diagnosis(slot)
+        .with_instructions(instructions);
     let planned = plan
         .plan(step, 1, HistoryGeneration::new(1))
         .map_err(|error| error.detail)?;
-    let ProviderRequest::ChatGptCodex(request) = planned.request else {
-        return Err("wrong family".into());
-    };
-    Ok(request)
+    Ok(planned.request)
 }
 
 #[test]
-fn mid_session_project_memory_error_emits_no_notice_once_recorded(
-) -> Result<(), Box<dyn std::error::Error>> {
+fn mid_session_project_memory_error_emits_no_notice_once_recorded() -> TestResult {
     let mut fixture = Fixture::new()?;
     let first = fixture.effective.refresh()?;
     assert!(first.notices.is_empty());
@@ -1409,47 +1441,70 @@ fn mid_session_project_memory_error_emits_no_notice_once_recorded(
     Ok(())
 }
 
+/// Every tool name a lens's base spells out is one that lens offers, on every
+/// host. Names that are also English words (`read`, `patch`) are checked where
+/// the base is rendered.
 #[test]
-fn base_instructions_match_real_tool_registry_and_preserve_legacy_reading() {
-    assert!(BASE.starts_with("You are Grapt"));
-    // Do not advertise the non-existent `/plan` slash command (`plan` is an agent via `/agents`).
-    assert!(!BASE.contains("/plan"));
-    // Every built-in tool explicitly named in BASE must exist in the offered catalog.
-    let offered = crate::tools::offered_definitions(
-        grapt_provider::ProtocolFamily::OpenAiResponses,
-        BuiltinEpoch::Current.retires_tools(),
-    );
-    for tool_name in [
-        "glob",
-        "grep",
-        "list",
-        "read",
-        "shell",
-        "edit",
-        "write",
-        "update_plan",
-        "spawn_agent",
-        "view_image",
-        "request_user_input",
-        "read_history",
-        "memory",
-        "skill",
-        "web_fetch",
-        "lsp",
-    ] {
-        assert!(BASE.contains(tool_name), "BASE should name {tool_name}");
-        assert!(
-            offered.iter().any(|tool| tool.name == tool_name),
-            "BASE names `{tool_name}`, which is missing from offered_definitions"
-        );
+fn each_lens_base_names_only_tools_that_lens_offers() -> TestResult {
+    use grapt_provider::ProtocolFamily;
+    let mut surfaces = Vec::new();
+    for &id in LensId::ALL {
+        for (host, version) in [
+            (HostShell::PosixSh, LensVersion::V1),
+            (HostShell::WindowsCmd, LensVersion::V1),
+            (HostShell::PosixSh, LensVersion::V2),
+            (HostShell::WindowsCmd, LensVersion::V2),
+        ] {
+            let pin = LensPin::new(id, version, host);
+            // `canonical@1` offers `read_lines` from the Session's tool epoch.
+            if !pin.is_executable_pin() || pin == LensPin::canonical_legacy(host) {
+                continue;
+            }
+            let route = match id {
+                LensId::Anthropic => ProtocolFamily::AnthropicMessages,
+                LensId::Google => ProtocolFamily::GoogleGemini,
+                LensId::Canonical | LensId::Muse => ProtocolFamily::OpenAiCompatible,
+                LensId::OpenAi | LensId::OpenAiShell => ProtocolFamily::OpenAiResponses,
+            };
+            let compiled =
+                crate::tools::selection::compile_builtin_lens_for_pin(pin, route, false, None)?;
+            let offered: std::collections::BTreeSet<_> = compiled
+                .definitions()
+                .iter()
+                .map(|tool| tool.name.clone())
+                .collect();
+            surfaces.push((pin, offered));
+        }
     }
-    let legacy = builtin_epoch::legacy_base();
-    assert!(
-        legacy.contains("read_lines reads source with line numbers."),
-        "legacy_base must rewrite the reading sentence"
-    );
-    assert!(
-        !legacy.contains("read reads files with line numbers."),
-        "legacy_base must replace the current reading sentence"
-    );
+    let known: std::collections::BTreeSet<_> = surfaces
+        .iter()
+        .flat_map(|(_, offered)| offered.iter().map(String::as_str))
+        .chain(
+            grapt_extensions::tool_names::BUILTIN_TOOL_NAMES
+                .iter()
+                .copied(),
+        )
+        .filter(|name| {
+            name.contains('_') || ["Agent", "Bash", "Glob", "Grep", "WebFetch"].contains(name)
+        })
+        .collect();
+    for (pin, offered) in &surfaces {
+        let base = builtin_epoch::base_for_lens(*pin);
+        let named: std::collections::BTreeSet<_> = base
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .filter(|word| known.contains(word))
+            .collect();
+        for shared in ["request_user_input", "update_plan", "read_history"] {
+            assert!(named.contains(shared), "{pin} omits {shared}");
+        }
+        for name in named {
+            // The OpenAI base says `view_image` may be offered instead of `read`.
+            let conditional = pin.id == LensId::OpenAi || pin.id == LensId::OpenAiShell;
+            assert!(
+                offered.contains(name) || (conditional && name == "view_image"),
+                "{pin} names {name}, which it does not offer"
+            );
+        }
+    }
+    Ok(())
 }

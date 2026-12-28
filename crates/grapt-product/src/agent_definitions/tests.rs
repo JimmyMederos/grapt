@@ -50,6 +50,19 @@ fn configured_and_markdown_agents_keep_project_limits_and_execution_modes() -> T
     Ok(())
 }
 
+/// Several lenses offer no `apply_patch`, so the prompt names no editing tool.
+#[test]
+fn the_plan_agent_prompt_leaves_the_editing_tool_to_the_lens() -> TestResult {
+    let agents = builtins();
+    let plan = agents.get(PLAN_AGENT).ok_or("plan agent")?;
+    let prompt = &plan.developer_instructions;
+    assert!(prompt.contains("Use the offered file-editing tool"));
+    assert!(!prompt.contains("apply_patch"), "{prompt}");
+    // Some of those tools need the parent directory to exist already.
+    assert!(prompt.contains("under plans/") && !prompt.contains("director"));
+    Ok(())
+}
+
 #[test]
 fn project_definitions_replace_user_definitions_and_keep_catalog_order_stable() -> TestResult {
     let root = Root::new()?;

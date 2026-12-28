@@ -757,7 +757,7 @@ pub(super) fn step_failures(root: &Path) -> Vec<String> {
 fn cq_identical_reread_that_no_longer_fits_stops_without_another_summary(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let _journey = process_journey_custody();
-    // 52_000 - 16_384 - 4_096 leaves 31_520 byte-estimated units: one read of
+    // 54_000 - 16_384 - 4_096 leaves 33_520 byte-estimated units: one read of
     // the task file cannot fit, while the rebuilt request still does.
     let files = [("task.txt", text_lines(b't', LARGE_READ))];
     let scripts = vec![
@@ -777,7 +777,7 @@ fn cq_identical_reread_that_no_longer_fits_stops_without_another_summary(
         },
     ];
     let (root, provider, child, addr, ses) =
-        start_session("cq-reread-loop", 500_000, 52_000, &files, scripts)?;
+        start_session("cq-reread-loop", 500_000, 54_000, &files, scripts)?;
     prompt(addr, &ses, "msg_cq_loop", "Report what task.txt asks for.");
     for call in ["call_cq_loop_1", "call_cq_loop_2"] {
         super::compaction_continuity::approve(addr, &ses, call);
@@ -1111,7 +1111,9 @@ fn cq_protected_minimum_unfittable_and_pre_commit_boundary(
     let (root_pre, provider, child, address, session) = start_session(
         "cq-precommit-unfit",
         500_000,
-        49_152,
+        // Holds the instructions, tools and a checkpoint at a token per byte,
+        // and neither the file read nor the summary the model answers with.
+        56_320,
         &[("big.txt", text_lines(b'b', LARGE_READ))],
         vec![
             Script::ToolRead {

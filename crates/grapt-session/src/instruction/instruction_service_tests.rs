@@ -1114,3 +1114,107 @@ fn available_for_epoch_pins_within_epoch_and_refreshes_after_compaction_rewind_a
     assert_eq!(current(&mut store)?.as_deref(), Some("2026-12-24"));
     Ok(())
 }
+
+#[test]
+fn an_epoch_start_value_is_never_added_or_changed_within_an_epoch() -> TestResult {
+    let mut store = EventStore::open_in_memory()?;
+    let session: SessionId = "ses_epoch_start".parse()?;
+    elect(&mut store, &session)?;
+    let surface = key("core/surface")?;
+    let put = |store: &mut EventStore, event: &str, value: &str| {
+        let observation = SourceObservation::AvailableAtEpochStart {
+            key: surface.clone(),
+            value: InstructionValue::Text(value.into()),
+        };
+        refresh(store, event, &session, vec![], vec![observation])
+    };
+    // An open epoch that lacks the source keeps lacking it.
+    let base = vec![available(&key("core/base")?, "base")];
+    refresh(&mut store, "evt_es_1", &session, vec![], base)?;
+    assert_eq!(
+        put(&mut store, "evt_es_2", "one")?,
+        RefreshOutcome::Unchanged
+    );
+    for (boundary, event, first, later) in [
+        ("session.compaction.ended", "evt_es_3", "one", "two"),
+        // The same value again still closes the boundary it was read at.
+        ("session.compaction.ended", "evt_es_4", "one", "two"),
+        ("session.revert.committed", "evt_es_5", "three", "four"),
+    ] {
+        append(&mut store, event, &session, boundary, &session)?;
+        put(&mut store, &format!("{event}_first"), first)?;
+        assert_eq!(
+            put(&mut store, &format!("{event}_later"), later)?,
+            RefreshOutcome::Unchanged
+        );
+        let rows = InstructionService::current(&store, &session)?.values;
+        let mut rows = rows.ok_or("current values")?.into_iter();
+        let held = rows.find(|row| row.key == surface).map(|row| row.value);
+        assert_eq!(held.as_deref(), Some(first), "{event}");
+    }
+    Ok(())
+}
+
+/// An open epoch keeps what the next one removes or replaces, and names it.
+#[test]
+fn an_epoch_start_removal_waits_for_the_next_epoch() -> TestResult {
+    let mut store = EventStore::open_in_memory()?;
+    let session: SessionId = "ses_epoch_removal".parse()?;
+    elect(&mut store, &session)?;
+    let (base, surface) = (key("core/base")?, key("core/surface")?);
+    let first = vec![available(&base, "one"), available(&surface, "terminal")];
+    refresh(&mut store, "evt_er_1", &session, vec![], first)?;
+    let next_epoch = vec![
+        InstructionChange::Value(crate::instruction::ResolvedInstruction {
+            key: base.clone(),
+            value: "two".into(),
+        }),
+        InstructionChange::Removed {
+            key: surface.clone(),
+        },
+    ];
+    let detach = |event: &str, store: &mut EventStore| {
+        InstructionService::refresh_recorded(store, &session, &[], |_| {
+            Ok::<_, InstructionError>(RefreshInput {
+                event: event.parse().map_err(|_| InstructionError::Corruption {
+                    reason: "event".into(),
+                })?,
+                session: session.clone(),
+                created_ms: 1,
+                required: vec![],
+                observations: vec![
+                    SourceObservation::AvailableForEpoch {
+                        key: base.clone(),
+                        value: InstructionValue::Text("two".into()),
+                    },
+                    SourceObservation::RemovedAtEpochStart {
+                        key: surface.clone(),
+                    },
+                ],
+            })
+        })
+    };
+    let open = detach("evt_er_2", &mut store)?;
+    assert_eq!(open.outcome, RefreshOutcome::Unchanged);
+    assert_eq!(open.held_back, next_epoch);
+    append(
+        &mut store,
+        "evt_er_3",
+        &session,
+        "session.compaction.ended",
+        &session,
+    )?;
+    let begun = detach("evt_er_4", &mut store)?;
+    assert!(matches!(
+        begun.outcome,
+        RefreshOutcome::Updated { changed: 2, .. }
+    ));
+    assert!(begun.held_back.is_empty());
+    let after = detach("evt_er_5", &mut store)?;
+    assert_eq!(after.outcome, RefreshOutcome::Unchanged);
+    assert!(after.held_back.is_empty());
+    let history = InstructionService::history(&store, &session)?.ok_or("history")?;
+    let updates: Vec<_> = history.updates.into_iter().map(|row| row.changes).collect();
+    assert_eq!(updates, [next_epoch]);
+    Ok(())
+}

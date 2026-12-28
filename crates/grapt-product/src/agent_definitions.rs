@@ -460,7 +460,7 @@ fn builtins() -> BTreeMap<String, Definition> {
     [
         ("default", "General purpose assistant.", "Carry out the assigned task.", None),
         ("build", "Implement and verify changes.", "Implement the requested changes and run appropriate checks.", None),
-        (PLAN_AGENT, "Inspect the repository and prepare a plan.", "Inspect the relevant code, clarify material ambiguities and prepare an actionable plan. Do not change project files; write plan documents only under plans/. Use apply_patch to create the first plan and its parent directories.", Some(planning_tools())),
+        (PLAN_AGENT, "Inspect the repository and prepare a plan.", "Inspect the relevant code, clarify material ambiguities and prepare an actionable plan. Do not change project files; write plan documents only under plans/. Use the offered file-editing tool to write the plan file under plans/.", Some(planning_tools())),
         ("worker", "Implement a focused task.", "Complete the assigned work; preserve unrelated edits by other workers.", None),
         ("explorer", "Read and explain the codebase.", "Explore the relevant code and report concise findings with file references. Do not modify files.", Some(read_tools.clone())),
         ("reviewer", "Review correctness and maintainability.", "Review the assigned changes. Report concrete defects with file references and explain their consequences. Do not modify files.", Some(read_tools)),

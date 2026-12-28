@@ -14,6 +14,7 @@ pub(super) struct InstructionRefresh {
     pub(super) environment: String,
     pub(super) agents: String,
     pub(super) lens: LensChoice,
+    pub(super) interactive: bool,
 }
 
 impl InstructionRefresh {
@@ -34,6 +35,7 @@ impl InstructionRefresh {
             environment,
             agents,
             lens,
+            interactive,
         } = self;
         let entries_key = key("core/session-entries")?;
         let entry_text = render_session_entries(store, &session)?;
@@ -85,6 +87,7 @@ impl InstructionRefresh {
                             (memory_key, memory_content),
                             date,
                             (agents, catalog),
+                            interactive,
                         )?;
                         observations
                     },
@@ -94,12 +97,17 @@ impl InstructionRefresh {
             .map_err(RefreshError::history)?
             .ok_or("effective instructions have no durable baseline")?;
         warn_skipped(&history.skipped);
-        let memory_notice = project_memory_notice(memory_unavailable, refreshed.1.get(builtin_len));
+        let recorded = &refreshed.recorded;
+        let memory_notice = project_memory_notice(memory_unavailable, recorded.get(builtin_len));
         let [ambient_notice, skill_notice] = notices;
-        let mut prepared = epoch::prepare(history, [ambient_notice, skill_notice, memory_notice])?;
+        let mut prepared = epoch::prepare(
+            history,
+            [ambient_notice, skill_notice, memory_notice],
+            &refreshed.held_back,
+        )?;
         prepared.tools.epoch =
-            BuiltinEpoch::from_recorded(refreshed.1.get(..builtin_len).unwrap_or(&refreshed.1));
-        prepared.tools.lens = LensEpoch::from_recorded(refreshed.1.get(lens_index), lens);
+            BuiltinEpoch::from_recorded(recorded.get(..builtin_len).unwrap_or(recorded));
+        prepared.tools.lens = LensEpoch::from_recorded(recorded.get(lens_index), lens);
         prepared.set_standalone_child_context(standalone_child_context(store, &session)?);
         if catalog_failed {
             prepared.notices.push(CodexInputItem::Message(InputMessage {
@@ -128,6 +136,7 @@ fn append_recorded_observations(
     (memory_key, memory_content): (InstructionKey, Option<String>),
     date: String,
     (agents, catalog): (String, Vec<SourceObservation>),
+    interactive: bool,
 ) -> Result<(), RefreshError> {
     let epoch_recorded = recorded.get(..builtin_len).unwrap_or(recorded);
     let builtin_epoch = BuiltinEpoch::from_recorded(epoch_recorded);
@@ -159,7 +168,22 @@ fn append_recorded_observations(
         key: key("core/agent-guidance")?,
         value: InstructionValue::Text(agent_guidance),
     });
-    observations.extend(builtin_epoch.observations_for_lens(effective_pin)?);
+    // Both are cached ahead of the conversation, so an open Session keeps what
+    // it recorded when Grapt is upgraded and neither gains nor loses either
+    // until its next epoch, or until its lens makes the recorded base wrong.
+    let holds = lens_epoch.keeps_guidance(recorded_lens, effective_pin)
+        && BuiltinEpoch::holds_base(epoch_recorded, effective_pin);
+    observations.extend(builtin_epoch.observations_for_lens(effective_pin, holds)?);
+    // A request that changes the prefix anyway may bring the surface with it.
+    let changes_prefix = lens_epoch.moved_from(recorded_lens)
+        || (!holds && builtin_epoch.replaces_base(epoch_recorded, effective_pin));
+    let key = key("core/surface")?;
+    let value = InstructionValue::Text(SURFACE.to_owned());
+    observations.push(match (interactive, changes_prefix) {
+        (true, true) => SourceObservation::Available { key, value },
+        (true, false) => SourceObservation::AvailableAtEpochStart { key, value },
+        (false, _) => SourceObservation::RemovedAtEpochStart { key },
+    });
     if let Some(lens_obs) = lens_epoch.observation()? {
         observations.push(lens_obs);
     }
@@ -317,6 +341,7 @@ mod tests {
                 (mem_key.clone(), None),
                 "2026-12-22".to_owned(),
                 (raw_agents.to_owned(), Vec::new()),
+                false,
             )?;
             Ok(obs)
         };
@@ -373,6 +398,7 @@ mod tests {
             (mem_key, None),
             "2026-12-23".to_owned(),
             (raw_agents.to_owned(), Vec::new()),
+            false,
         )?;
         assert!(obs_moved.iter().any(|o| matches!(
             o,

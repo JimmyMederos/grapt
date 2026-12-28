@@ -58,6 +58,13 @@ pub enum SourceObservation {
         key: InstructionKey,
         value: InstructionValue,
     },
+    /// Write the value only as an instruction epoch begins: the Session's
+    /// first instructions, or the first after compaction, rewind, or move.
+    /// Within an epoch neither a missing nor a different value is written.
+    AvailableAtEpochStart {
+        key: InstructionKey,
+        value: InstructionValue,
+    },
     Available {
         key: InstructionKey,
         value: InstructionValue,
@@ -68,6 +75,11 @@ pub enum SourceObservation {
     Removed {
         key: InstructionKey,
     },
+    /// Remove the value only as an instruction epoch begins. Within an epoch
+    /// it stays, like one [`Self::AvailableAtEpochStart`] would replace.
+    RemovedAtEpochStart {
+        key: InstructionKey,
+    },
 }
 
 impl SourceObservation {
@@ -76,8 +88,10 @@ impl SourceObservation {
             Self::Available { key, .. }
             | Self::AvailableOnce { key, .. }
             | Self::AvailableForEpoch { key, .. }
+            | Self::AvailableAtEpochStart { key, .. }
             | Self::Unavailable { key }
-            | Self::Removed { key } => key,
+            | Self::Removed { key }
+            | Self::RemovedAtEpochStart { key } => key,
         }
     }
 }
@@ -98,6 +112,16 @@ pub struct RefreshInput {
 pub enum RefreshOutcome {
     Updated { seq: EventSeq, changed: usize },
     Unchanged,
+}
+
+/// A committed refresh and what its input was chosen from.
+#[derive(Debug)]
+pub struct RecordedRefresh {
+    pub outcome: RefreshOutcome,
+    /// What the Session recorded before the refresh, in the order asked for.
+    pub recorded: Vec<RecordedValue>,
+    /// Changes the open epoch does not take, which the next one begins with.
+    pub held_back: Vec<InstructionChange>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -260,6 +284,70 @@ pub enum InstructionError {
     ForkLineage(#[from] ForkLineageError),
 }
 
+/// What a refresh writes and what it leaves to the next instruction epoch.
+#[derive(Default)]
+struct Settled {
+    changed: BTreeMap<InstructionKey, Option<InstructionHash>>,
+    held_back: Vec<InstructionChange>,
+    /// Whether an event must close the boundary even if nothing changed.
+    seal_epoch: bool,
+}
+
+/// Judge each observation against the values `next` begins with, storing the
+/// text of every value it takes.
+fn settle(
+    tx: &rusqlite::Transaction<'_>,
+    observations: BTreeMap<InstructionKey, Observed>,
+    mut next: BTreeMap<InstructionKey, InstructionHash>,
+    mid_epoch: bool,
+    after_compaction: bool,
+) -> Result<Settled, InstructionError> {
+    let mut settled = Settled::default();
+    for (key, observation) in observations {
+        match observation {
+            Observed::Available { hash, value, pin } => {
+                let per_epoch = matches!(
+                    pin,
+                    history::ObservationPin::OncePerEpoch | history::ObservationPin::EpochStart
+                );
+                settled.seal_epoch |= per_epoch && after_compaction;
+                let pinned = match pin {
+                    history::ObservationPin::Always => false,
+                    history::ObservationPin::OncePerSession => next.contains_key(&key),
+                    history::ObservationPin::OncePerEpoch => next.contains_key(&key) && mid_epoch,
+                    history::ObservationPin::EpochStart => mid_epoch,
+                };
+                if next.get(&key) == Some(&hash) {
+                    continue;
+                }
+                if pinned {
+                    if per_epoch {
+                        let change = ResolvedInstruction { key, value };
+                        settled.held_back.push(InstructionChange::Value(change));
+                    }
+                    continue;
+                }
+                insert_blob(tx, hash, &value)?;
+                next.insert(key.clone(), hash);
+                settled.changed.insert(key, Some(hash));
+            }
+            Observed::Unavailable => {}
+            Observed::Removed { pin } => {
+                let per_epoch = pin == history::ObservationPin::EpochStart;
+                settled.seal_epoch |= per_epoch && after_compaction;
+                if per_epoch && mid_epoch {
+                    if next.contains_key(&key) {
+                        settled.held_back.push(InstructionChange::Removed { key });
+                    }
+                } else if next.remove(&key).is_some() {
+                    settled.changed.insert(key, None);
+                }
+            }
+        }
+    }
+    Ok(settled)
+}
+
 #[derive(Debug, Default)]
 pub struct InstructionService;
 
@@ -285,7 +373,8 @@ impl InstructionService {
         input: RefreshInput,
     ) -> Result<RefreshOutcome, InstructionError> {
         let session = input.session.clone();
-        Self::refresh_folded(store, &session, |_, _| Ok((input, ()))).map(|(outcome, ())| outcome)
+        Self::refresh_folded(store, &session, |_, _| Ok((input, Vec::new())))
+            .map(|refreshed| refreshed.outcome)
     }
 
     /// Read what `session` currently records for `key` without mutating the journal.
@@ -308,7 +397,7 @@ impl InstructionService {
         session: &SessionId,
         keys: &[InstructionKey],
         build: impl FnOnce(&[RecordedValue]) -> Result<RefreshInput, E>,
-    ) -> Result<(RefreshOutcome, Vec<RecordedValue>), E> {
+    ) -> Result<RecordedRefresh, E> {
         Self::refresh_folded(store, session, |conn, fold| {
             let recorded = keys
                 .iter()
@@ -318,11 +407,14 @@ impl InstructionService {
         })
     }
 
-    fn refresh_folded<T, E: From<InstructionError>>(
+    fn refresh_folded<E: From<InstructionError>>(
         store: &mut EventStore,
         session: &SessionId,
-        build: impl FnOnce(&rusqlite::Connection, &Fold) -> Result<(RefreshInput, T), E>,
-    ) -> Result<(RefreshOutcome, T), E> {
+        build: impl FnOnce(
+            &rusqlite::Connection,
+            &Fold,
+        ) -> Result<(RefreshInput, Vec<RecordedValue>), E>,
+    ) -> Result<RecordedRefresh, E> {
         let held = store.held_writers();
         let aggregate = AggregateId::Session(session.clone());
         let tx = store
@@ -337,15 +429,19 @@ impl InstructionService {
         if cache != CacheStatus::Present {
             write_folded_state(&tx, session, fold.persistable())?;
         }
-        let (input, chosen) = build(&tx, &fold)?;
+        let (input, recorded) = build(&tx, &fold)?;
         if input.session != *session {
             return Err(InstructionError::Corruption {
                 reason: "refresh input names another Session".into(),
             }
             .into());
         }
-        let outcome = Self::apply_refresh(tx, held, aggregate, fold, input)?;
-        Ok((outcome, chosen))
+        let (outcome, held_back) = Self::apply_refresh(tx, held, aggregate, fold, input)?;
+        Ok(RecordedRefresh {
+            outcome,
+            recorded,
+            held_back,
+        })
     }
 
     fn apply_refresh(
@@ -354,7 +450,7 @@ impl InstructionService {
         aggregate: AggregateId,
         fold: Fold,
         input: RefreshInput,
-    ) -> Result<RefreshOutcome, InstructionError> {
+    ) -> Result<(RefreshOutcome, Vec<InstructionChange>), InstructionError> {
         let after_compaction = fold.after_compaction;
         let truth = fold.history;
         let required = decode_required(input.required)?;
@@ -375,44 +471,20 @@ impl InstructionService {
             }
         }
 
-        let mut next = truth
+        let current = truth
             .as_ref()
             .map(|truth| truth.state.current.clone())
             .unwrap_or_default();
-        let mut changed = BTreeMap::new();
-        let mut seal_epoch = false;
-        for (key, observation) in observations {
-            match observation {
-                Observed::Available { hash, value, pin } => {
-                    if pin == history::ObservationPin::OncePerEpoch && after_compaction {
-                        seal_epoch = true;
-                    }
-                    let pinned = match pin {
-                        history::ObservationPin::Always => false,
-                        history::ObservationPin::OncePerSession => next.contains_key(&key),
-                        history::ObservationPin::OncePerEpoch => {
-                            next.contains_key(&key) && !after_compaction
-                        }
-                    };
-                    if next.get(&key) == Some(&hash) || pinned {
-                        continue;
-                    }
-                    insert_blob(&tx, hash, &value)?;
-                    next.insert(key.clone(), hash);
-                    changed.insert(key, Some(hash));
-                }
-                Observed::Unavailable => {}
-                Observed::Removed => {
-                    if next.remove(&key).is_some() {
-                        changed.insert(key, None);
-                    }
-                }
-            }
-        }
+        let mid_epoch = truth.is_some() && !after_compaction;
+        let Settled {
+            changed,
+            held_back,
+            seal_epoch,
+        } = settle(&tx, observations, current, mid_epoch, after_compaction)?;
 
         if truth.is_some() && changed.is_empty() && !seal_epoch {
             tx.commit()?.discard();
-            return Ok(RefreshOutcome::Unchanged);
+            return Ok((RefreshOutcome::Unchanged, held_back));
         }
 
         let data = instruction_event_data(&input.session, &changed);
@@ -445,13 +517,15 @@ impl InstructionService {
             }
         };
         tx.commit()?.discard();
-        if truth.is_some() && changed.is_empty() {
-            return Ok(RefreshOutcome::Unchanged);
-        }
-        Ok(RefreshOutcome::Updated {
-            seq: EventSeq::new(seq),
-            changed: changed.len(),
-        })
+        let outcome = if truth.is_some() && changed.is_empty() {
+            RefreshOutcome::Unchanged
+        } else {
+            RefreshOutcome::Updated {
+                seq: EventSeq::new(seq),
+                changed: changed.len(),
+            }
+        };
+        Ok((outcome, held_back))
     }
 
     pub fn history(

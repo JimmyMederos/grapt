@@ -136,8 +136,25 @@ pub(crate) fn for_session(
     has_window: bool,
     ancestor: impl Fn(&SessionId) -> Result<SessionRecord, BackgroundTimeoutError>,
 ) -> Result<BackgroundLifetime, BackgroundTimeoutError> {
-    if has_window {
+    if !runs_headless(record, has_window, ancestor)? {
         return Ok(BackgroundLifetime::interactive());
+    }
+    let configured = configured(sources)?;
+    Ok(BackgroundLifetime {
+        limit_ms: configured.map_or_else(headless_default_ms, BackgroundTimeout::as_ms),
+        headless: true,
+    })
+}
+
+/// Whether `record`'s turn runs with nobody watching: no window is attached,
+/// and it or the run it belongs to was launched headless.
+pub(crate) fn runs_headless(
+    record: &SessionRecord,
+    has_window: bool,
+    ancestor: impl Fn(&SessionId) -> Result<SessionRecord, BackgroundTimeoutError>,
+) -> Result<bool, BackgroundTimeoutError> {
+    if has_window {
+        return Ok(false);
     }
     let (mut launch, mut parent) = (record.launch, record.parent.clone());
     for _ in 0..MAX_LINEAGE {
@@ -147,17 +164,11 @@ pub(crate) fn for_session(
         let above = ancestor(&next)?;
         (launch, parent) = (above.launch, above.parent);
     }
-    match launch {
-        Some(SessionLaunch::Headless) => {
-            let configured = configured(sources)?;
-            Ok(BackgroundLifetime {
-                limit_ms: configured.map_or_else(headless_default_ms, BackgroundTimeout::as_ms),
-                headless: true,
-            })
-        }
+    Ok(match launch {
+        Some(SessionLaunch::Headless) => true,
         // A client that states no launch is not a headless run.
-        Some(SessionLaunch::Interactive) | None => Ok(BackgroundLifetime::interactive()),
-    }
+        Some(SessionLaunch::Interactive) | None => false,
+    })
 }
 
 /// The user's own headless timeout choice, the last document winning; `None` is `auto`.

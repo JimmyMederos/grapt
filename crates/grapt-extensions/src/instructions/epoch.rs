@@ -12,9 +12,46 @@ fn message(content: String) -> CodexInputItem {
     })
 }
 
+/// What the next instruction epoch adds to a request this one sends, as each
+/// prefix mode carries it. The changes themselves wait for that epoch.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct NextEpoch {
+    /// The update appended to a baseline that still holds the old values.
+    update: Vec<CodexInputItem>,
+    /// By how much each value outgrows the one it replaces in the prefix.
+    growth: Vec<CodexInputItem>,
+}
+
+impl NextEpoch {
+    fn new(held_back: &[InstructionChange], current: &BTreeMap<InstructionKey, String>) -> Self {
+        if held_back.is_empty() {
+            return Self::default();
+        }
+        let growth = held_back.iter().filter_map(|change| match change {
+            InstructionChange::Value(next) => {
+                let held = current.get(&next.key).map_or(0, String::len);
+                (next.value.len() > held).then(|| {
+                    // Only its size is read, so a cut inside a character
+                    // counts the whole value.
+                    let grown = next.value.get(held..).unwrap_or(&next.value);
+                    message(grown.to_owned())
+                })
+            }
+            InstructionChange::Removed { .. } => None,
+        });
+        Self {
+            update: vec![changes(held_back)],
+            growth: growth.collect(),
+        }
+    }
+}
+
+/// `held_back` is what the open epoch does not take yet
+/// ([`PreparedInstructions::next_epoch`]).
 pub fn prepare(
     history: InstructionHistory,
     notices: [Option<String>; 3],
+    held_back: &[InstructionChange],
 ) -> Result<PreparedInstructions, InstructionsError> {
     let initial_session_index = history
         .initial
@@ -41,6 +78,7 @@ pub fn prepare(
             }
         }
     }
+    let next_epoch = NextEpoch::new(held_back, &current);
     let current_session_index = current
         .iter()
         .filter(|(key, value)| !value.is_empty() && !super::tool_epoch::metadata(key.as_str()))
@@ -83,6 +121,7 @@ pub fn prepare(
         initial_session_index,
         current_session_index,
         standalone_child_context: None,
+        next_epoch,
         tools: super::tool_epoch::SessionTools::frozen(frozen_tools),
         initial,
         current,
@@ -146,8 +185,12 @@ fn without_metadata(updates: Vec<InstructionUpdate>) -> Vec<InstructionUpdate> {
 }
 
 pub fn update(update: &InstructionUpdate) -> CodexInputItem {
+    changes(&update.changes)
+}
+
+fn changes(changes: &[InstructionChange]) -> CodexInputItem {
     let mut text = String::new();
-    for change in &update.changes {
+    for change in changes {
         match change {
             InstructionChange::Value(instruction) => {
                 if instruction.key.as_str() == super::tool_epoch::CURRENT {
@@ -182,6 +225,17 @@ impl PreparedInstructions {
             .filter(|(position, _)| include_session || Some(*position) != index)
             .map(|(_, item)| item.clone())
             .collect()
+    }
+
+    /// What a request whose prefix is [`Self::prefix`] of `epochs` gains once
+    /// a compaction begins the next epoch, for sizing the request it leaves:
+    /// the update beside its history, then what its prefix grows by.
+    pub fn next_epoch(&self, epochs: bool) -> (&[CodexInputItem], &[CodexInputItem]) {
+        if epochs {
+            (&self.next_epoch.update, &[])
+        } else {
+            (&[], &self.next_epoch.growth)
+        }
     }
 
     /// The ancestor's initial identity is part of the inherited wire prefix.
