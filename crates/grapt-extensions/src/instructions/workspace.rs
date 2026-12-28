@@ -83,7 +83,7 @@ fn git_pointer(path: &Path) -> std::io::Result<bool> {
     Ok(text.len() <= 4096
         && !line.contains(['\n', '\r', '\0'])
         && line
-            .strip_prefix("gitdir:")
+            .strip_prefix("gitdir: ")
             .is_some_and(|target| !target.trim().is_empty()))
 }
 
@@ -97,6 +97,7 @@ mod tests {
         let git = dir.path().join(".git");
         for invalid in [
             "bogus",
+            "gitdir:target",
             "gitdir:  ",
             "gitdir: target\nsecond",
             &format!("gitdir: {}", "x".repeat(4096)),

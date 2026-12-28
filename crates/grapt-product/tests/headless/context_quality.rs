@@ -1111,8 +1111,8 @@ fn cq_protected_minimum_unfittable_and_pre_commit_boundary(
     let (root_pre, provider, child, address, session) = start_session(
         "cq-precommit-unfit",
         500_000,
-        // Holds the instructions, tools and a checkpoint at a token per byte,
-        // and neither the file read nor the summary the model answers with.
+        // The effective window leaves 36,032 input units after reserve and
+        // headroom. The numbered read alone exceeds that limit.
         56_320,
         &[("big.txt", text_lines(b'b', LARGE_READ))],
         vec![
@@ -1120,7 +1120,9 @@ fn cq_protected_minimum_unfittable_and_pre_commit_boundary(
                 call: "call_pre_big",
                 path: "big.txt",
             },
-            Script::Output(30_000),
+            // Smaller than the removed read, but the rebuilt request must
+            // still overflow even when admission discounts the fixed envelope.
+            Script::Output(32_000),
             Script::SuccessText("answered with the fitting checkpoint"),
         ],
     )?;
@@ -1132,8 +1134,13 @@ fn cq_protected_minimum_unfittable_and_pre_commit_boundary(
         "call_pre_big",
     );
     assert_eq!(provider.calls.load(Ordering::SeqCst), 3);
+    let bodies = locked(&provider.bodies).clone();
+    assert!(bodies[1].contains(SUMMARY_REQUEST) && bodies[1].contains(&"b".repeat(99)));
+    assert!(!bodies[2].contains(&"x".repeat(512)));
     let page = messages_page(address, &session);
-    assert_eq!(super::compaction_continuity::compactions(&page).len(), 1);
+    let compactions = super::compaction_continuity::compactions(&page);
+    assert_eq!(compactions.len(), 1);
+    assert_eq!(compactions[0]["metadata"]["deterministicFallback"], true);
     assert!(page
         .to_string()
         .contains("continued with a limited checkpoint"));
