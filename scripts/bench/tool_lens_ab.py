@@ -368,11 +368,11 @@ def _classify_command_outcome(
 ) -> tuple[bool, bool, str | None]:
     """Return `(is_nonzero, is_timeout, op_id)` for a command tool call.
 
-    When a structured `ProcessReport` dict is present, its structured fields
-    (`status`, `exit_code`, `timed_out`) are authoritative and its `"output"`
-    text is never regex-scanned for timeouts or exit footers. For one-shot
-    shells without a `ProcessReport`, timeouts are only classified on
-    `state.status == "error"` (or explicit metadata), never from succeeded stdout.
+    When a structured `ProcessReport` dict is present, its own structured fields
+    (`status`, `exit_code`, `timed_out`) take priority over `state.metadata` and
+    its `"output"` text is never regex-scanned for timeouts or exit footers. For
+    one-shot shells without a `ProcessReport`, timeout classification is strictly
+    gated on `state.status == "error"`, never from completed metadata or stdout.
     """
     meta = state.get("metadata") if isinstance(state.get("metadata"), dict) else {}
     report = _find_process_report(parsed_jsons)
@@ -381,15 +381,30 @@ def _classify_command_outcome(
         raw_op = report.get("session_id")
         op_id = raw_op if isinstance(raw_op, str) and raw_op else None
         report_status = str(report.get("status") or "").lower()
-        is_timeout = (
+        if (
             report.get("timed_out") is True
             or report.get("timedOut") is True
             or report_status in {"timed_out", "timeout"}
-            or meta.get("timed_out") is True
+        ):
+            return False, True, op_id
+        if report_status == "exited":
+            if status == "completed":
+                for key in ("exit_code", "exitCode"):
+                    val = report.get(key)
+                    if _is_int_not_bool(val):
+                        return (int(val) != 0), False, op_id
+                for key in ("exit_code", "exitCode"):
+                    val = meta.get(key)
+                    if _is_int_not_bool(val):
+                        return (int(val) != 0), False, op_id
+            return False, False, op_id
+        if report_status in {"running", "cancelled", "failed"}:
+            return False, False, op_id
+        if (
+            meta.get("timed_out") is True
             or meta.get("timedOut") is True
             or str(meta.get("status") or "").lower() in {"timed_out", "timeout"}
-        )
-        if is_timeout:
+        ):
             return False, True, op_id
         if status == "completed":
             for key in ("exit_code", "exitCode"):
@@ -402,15 +417,15 @@ def _classify_command_outcome(
                     return (int(val) != 0), False, op_id
         return False, False, op_id
 
-    # No ProcessReport: one-shot shell or metadata-only tool result.
-    is_timeout = (
-        meta.get("timed_out") is True
-        or meta.get("timedOut") is True
-        or str(meta.get("status") or "").lower() in {"timed_out", "timeout"}
-        or (status == "error" and any(_ERROR_TIMEOUT_RE.search(t) for t in error_texts))
-    )
-    if is_timeout:
-        return False, True, None
+    # No ProcessReport: one-shot shell tool result.
+    if status == "error":
+        is_timeout = (
+            meta.get("timed_out") is True
+            or meta.get("timedOut") is True
+            or str(meta.get("status") or "").lower() in {"timed_out", "timeout"}
+            or any(_ERROR_TIMEOUT_RE.search(t) for t in error_texts)
+        )
+        return False, is_timeout, None
 
     if status == "completed":
         for key in ("exit_code", "exitCode"):
@@ -653,9 +668,10 @@ def extract_metrics(records: list[dict[str, Any]]) -> dict[str, Any]:
             cw_val = observed.get("cacheWrite") if _is_num_not_bool(observed.get("cacheWrite")) else None
             if fresh is not None:
                 turn_inp = int(fresh)
-            elif total is not None:
-                # Derive fresh input cleanly from inclusive inputTotal without double-counting cached tokens.
-                cached = (int(cr_val) if cr_val is not None else 0) + (int(cw_val) if cw_val is not None else 0)
+            elif total is not None and cr_val is not None:
+                # Derive fresh input from inclusive inputTotal only when cacheRead is actually observed;
+                # if both inputFresh and cacheRead are None, do not overstate fresh input as inputTotal.
+                cached = int(cr_val) + (int(cw_val) if cw_val is not None else 0)
                 turn_inp = max(0, int(total) - cached)
             if turn_inp is not None and out_val is not None:
                 usage_turns += 1
@@ -1950,13 +1966,15 @@ def self_test() -> int:
                         "id": "m_edge",
                         "tokens": {"input": 200, "output": 50, "reasoning": 0, "cache": {"read": 0, "write": 0}},
                         "content": [
-                            # Succeeded ProcessReport whose output mentions timeout/exit/se/git MUST NOT false-positive.
+                            # Succeeded ProcessReport whose output mentions timeout/exit/se/git AND whose
+                            # metadata carries timed_out=True MUST NOT override the ProcessReport's exited status.
                             {
                                 "type": "tool",
                                 "id": "e_ok_proc",
                                 "name": "exec_command",
                                 "state": {
                                     "status": "completed",
+                                    "metadata": {"timed_out": True, "status": "timed_out"},
                                     "input": {"cmd": "rg 'not a git repository' docs/"},
                                     "content": [
                                         {
@@ -1977,13 +1995,14 @@ def self_test() -> int:
                                     ],
                                 },
                             },
-                            # Succeeded one-shot shell mentioning "shell timed out after 500 ms" in stdout -> NOT timeout.
+                            # Succeeded one-shot shell mentioning timeout in stdout AND metadata -> NOT timeout.
                             {
                                 "type": "tool",
                                 "id": "e_ok_shell",
                                 "name": "shell",
                                 "state": {
                                     "status": "completed",
+                                    "metadata": {"timed_out": True, "status": "timed_out"},
                                     "input": {"command": "cat test.rs"},
                                     "content": [
                                         {
@@ -2175,6 +2194,14 @@ def self_test() -> int:
         [{"data": [{"type": "assistant", "id": "m_no_in_obs", "observedUsage": {"output": 50}}]}]
     )
     assert no_input_obs["usage_present"] is False, no_input_obs
+
+    # Partial Gemini-style observedUsage with inputTotal + output but unknown (None) inputFresh & cacheRead
+    # must NOT overstate fresh input as inputTotal or mark complete fresh/cache usage.
+    unknown_cache_obs = extract_metrics(
+        [{"data": [{"type": "assistant", "id": "m_unk_cache", "observedUsage": {"inputTotal": 1000, "output": 50}}]}]
+    )
+    assert unknown_cache_obs["usage_present"] is False, unknown_cache_obs
+    assert unknown_cache_obs["input_tokens"] == 0 and unknown_cache_obs["initial_input_tokens"] == 0, unknown_cache_obs
 
     inclusive_total_obs = extract_metrics(
         [
