@@ -6,6 +6,7 @@ pub(super) struct InstructionRefresh {
     pub(super) clock: Arc<dyn ClockAuthority + Send + Sync>,
     pub(super) session: SessionId,
     pub(super) ambient: SourceObservation,
+    pub(super) workspace: String,
     pub(super) skill_guidance: SourceObservation,
     pub(super) project_memory: ProjectMemoryLoad,
     pub(super) notices: [Option<String>; 2],
@@ -28,6 +29,7 @@ impl InstructionRefresh {
             clock,
             session,
             ambient,
+            workspace,
             skill_guidance,
             project_memory,
             notices,
@@ -93,7 +95,7 @@ impl InstructionRefresh {
                             (memory_key, memory_content),
                             date,
                             (agents, catalog),
-                            (interactive, stateengine),
+                            (interactive, stateengine, workspace),
                         )?;
                         observations
                     },
@@ -142,7 +144,7 @@ fn append_recorded_observations(
     (memory_key, memory_content): (InstructionKey, Option<String>),
     date: String,
     (agents, catalog): (String, Option<tool_epoch::Catalog>),
-    (interactive, stateengine): (bool, StateEngine),
+    (interactive, stateengine, workspace): (bool, StateEngine, String),
 ) -> Result<(), RefreshError> {
     let epoch_recorded = recorded.get(..builtin_len).unwrap_or(recorded);
     let builtin_epoch = BuiltinEpoch::from_recorded(epoch_recorded);
@@ -200,6 +202,13 @@ fn append_recorded_observations(
             changes_prefix,
         )?);
     }
+    let source = key("core/workspace")?;
+    let value = InstructionValue::Text(workspace);
+    observations.push(if changes_prefix {
+        SourceObservation::Available { key: source, value }
+    } else {
+        SourceObservation::AvailableAtEpochStart { key: source, value }
+    });
     let key = key("core/surface")?;
     let value = InstructionValue::Text(SURFACE.to_owned());
     observations.push(match (interactive, changes_prefix) {

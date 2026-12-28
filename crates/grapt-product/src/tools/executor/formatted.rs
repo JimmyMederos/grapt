@@ -8,6 +8,8 @@ use crate::tools::mcp_call::EffectFailure;
 use crate::tools::{diagnostics, formatting};
 use std::path::Path;
 
+mod scoped;
+
 pub(in crate::tools) async fn run_formatted(
     context: Option<FileContext<'_>>,
     root: &Path,
@@ -66,7 +68,12 @@ async fn run_planned(
     })
     .await?;
     match result {
-        Ok(output) => Ok(diagnostics.annotate(output, images).await),
+        Ok(output) => {
+            let output = diagnostics.annotate(output, images).await;
+            Ok(blocking(|| {
+                scoped::annotate(root, &planned.paths(), output)
+            }))
+        }
         Err(failure) => Err(failure),
     }
 }

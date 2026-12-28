@@ -176,6 +176,12 @@ fn scc_unavailable_is_not_empty_or_removed() -> TestResult {
     let file = fixture.root.join("project/AGENTS.md");
     std::fs::create_dir(&file)?;
     assert!(fixture.effective.refresh().is_err());
+    assert!(fixture
+        .effective
+        .roots
+        .ambient()?
+        .workspace(&fixture.effective.roots.directory, false)
+        .contains("Root instructions: temporarily unavailable"));
     std::fs::remove_dir(&file)?;
     std::fs::write(&file, "retained while unavailable")?;
     let initial = text(&fixture.effective.refresh()?);
@@ -875,6 +881,51 @@ fn held(fixture: &Fixture, name: &str) -> TestResult<Option<String>> {
     })
 }
 
+#[test]
+fn workspace_is_sampled_for_the_next_epoch_without_changing_the_open_one() -> TestResult {
+    let fixture = Fixture::new()?;
+    let choice = auto_lens(ModelToolFamily::GptCodex);
+    let refresh = |sandboxed_shell| {
+        fixture.effective.refresh_with_catalog(
+            Some((&[], false)),
+            Some(RequestGuidance {
+                mcp: "",
+                stateengine: StateEngine::default(),
+                sandboxed_shell,
+            }),
+            choice,
+        )
+    };
+    let first = refresh(false)?;
+    let facts = || -> TestResult<String> {
+        held(&fixture, "core/workspace")?.ok_or("workspace absent".into())
+    };
+    let initial = facts()?;
+    assert!(initial.contains("Git repository: no") && initial.contains("Root instructions: none"));
+    std::fs::create_dir(fixture.root.join("project/.git"))?;
+    std::fs::write(fixture.root.join("project/AGENTS.md"), "new rule")?;
+    let warm = refresh(true)?;
+    assert_eq!(first.initial, warm.initial);
+    assert_eq!(initial, facts()?);
+    assert!(says(warm.next_epoch(true).0, "Git repository: yes"));
+    assert!(!warm.next_epoch(false).1.is_empty());
+    compact(&fixture, "evt_workspace_compacted", 2_000)?;
+    let compacted = refresh(true)?;
+    let updated = facts()?;
+    assert!(
+        updated.contains("Git repository: yes") && updated.contains("Root instructions: loaded")
+    );
+    assert_eq!(
+        updated.contains("Sandbox: Linux (bwrap)"),
+        cfg!(target_os = "linux")
+    );
+    let mut prefix = compacted.prefix(false, true);
+    grapt_extensions::instructions::withdraw_shell_notice(&mut prefix);
+    assert!(says(&prefix, "Git repository: yes") && !says(&prefix, "Sandbox: Linux (bwrap)"));
+    assert_eq!(facts()?, updated);
+    Ok(())
+}
+
 const OLD_BASE: &str = "the base an earlier Grapt recorded";
 
 /// An open Session as an earlier Grapt left it: its own base, no surface.
@@ -882,7 +933,10 @@ fn upgraded(choice: LensChoice) -> TestResult<Fixture> {
     let mut fixture = Fixture::new()?;
     fixture.effective.refresh_with_catalog(None, None, choice)?;
     let base = held_value("core/base", OLD_BASE)?;
-    fixture.record("evt_earlier_grapt", 1_000, vec![base])?;
+    let workspace = SourceObservation::Removed {
+        key: key("core/workspace")?,
+    };
+    fixture.record("evt_earlier_grapt", 1_000, vec![base, workspace])?;
     fixture.effective.interactive = true;
     Ok(fixture)
 }
@@ -906,7 +960,8 @@ fn an_open_session_keeps_its_base_across_an_upgrade_until_its_lens_or_epoch_chan
         }
         assert_eq!(held(&fixture, "core/base")?.as_deref(), Some(OLD_BASE));
         assert_eq!(held(&fixture, "core/surface")?, None);
-        // A new epoch takes both.
+        assert_eq!(held(&fixture, "core/workspace")?, None);
+        // A new epoch takes all three.
         compact(&fixture, "evt_upgraded_compacted", 2_000)?;
         fixture.effective.refresh_with_catalog(None, None, choice)?;
         assert_eq!(held(&fixture, "core/base")?, base(choice));
@@ -917,6 +972,7 @@ fn an_open_session_keeps_its_base_across_an_upgrade_until_its_lens_or_epoch_chan
         let fixture = upgraded(choice)?;
         fixture.effective.refresh_with_catalog(None, None, moved)?;
         assert_eq!(held(&fixture, "core/base")?, base(moved));
+        assert!(held(&fixture, "core/workspace")?.is_some());
         assert_eq!(held(&fixture, "core/surface")?.as_deref(), Some(SURFACE));
     }
     // The record keeps its host, but the base follows the shell offered now,
@@ -1473,9 +1529,15 @@ fn stateengine_tracks_the_effective_lens_and_an_upgrade_keeps_the_old_base() -> 
             atlas: Some(tools[0].name.clone()),
             ..Default::default()
         };
-        fixture
-            .effective
-            .refresh_with_catalog(Some((catalog, false)), Some(("", peer)), choice)
+        fixture.effective.refresh_with_catalog(
+            Some((catalog, false)),
+            Some(RequestGuidance {
+                mcp: "",
+                stateengine: peer,
+                sandboxed_shell: false,
+            }),
+            choice,
+        )
     };
     let first = plan_published(&fixture, publication("stateengine", tools.clone(), false)?)?;
     assert!(!offers(&first, &tools[0].name));
@@ -1660,6 +1722,8 @@ fn new_text_only_epoch_omits_peer_tools_and_guidance() -> TestResult {
     );
     assert_eq!(held(&fixture, "core/stateengine")?, None);
     assert_eq!(held(&fixture, "core/mcp-guidance")?, None);
+    let facts = held(&fixture, "core/workspace")?.ok_or("workspace absent")?;
+    assert!(facts.contains("Git repository: no") && !facts.contains("bwrap"));
     Ok(())
 }
 

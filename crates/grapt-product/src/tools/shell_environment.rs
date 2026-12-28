@@ -94,7 +94,7 @@ impl Environment {
         self.1 = None;
     }
 
-    pub(in crate::tools) fn sandbox(&self) -> Option<&sandbox::Plan> {
+    pub(crate) fn sandbox(&self) -> Option<&sandbox::Plan> {
         self.2.is_none().then_some(self.1.as_ref()).flatten()
     }
 

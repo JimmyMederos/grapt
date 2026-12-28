@@ -4,6 +4,9 @@
 use super::sandbox_breakout::{output, shell, Outcome};
 use super::*;
 
+#[path = "workspace_awareness.rs"]
+mod workspace_awareness;
+
 const NETWORK_OFF: &str = "sandbox with network access off";
 /// Runs until released, then tries to fill the names the sandbox holds.
 const HELD: &str = "touch running; until [ -e release ]; do sleep 0.05; done; mkdir .grapt/x; printf evil > .grapt/grapt.json; printf evil > AGENTS.md; printf attempted";
@@ -84,7 +87,14 @@ fn placeholders_are_recognizable_and_a_refused_network_is_named() -> Outcome<()>
         .into_iter()
         .filter(|path| !grapt_sandbox::vacant(path))
         .collect::<Vec<_>>();
+    let observations = workspace_awareness::while_held(&base.join("config"), &workspace);
     fs::write(workspace.join("release"), "")?;
+    let (git, facts) = observations?;
+    assert_eq!(git, grapt_sandbox::TargetEntry::Placeholder);
+    assert!(
+        facts.contains("Git repository: no") && facts.contains("Root instructions: none"),
+        "{facts}"
+    );
     wait_calls(&provider.calls, 8);
     // The slow command outlasted its call and is still running: stop it.
     session_stop::stop(address, session, "{}");

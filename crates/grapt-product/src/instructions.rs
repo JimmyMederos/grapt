@@ -190,6 +190,12 @@ impl InstructionRoots {
     }
 }
 
+pub(super) struct RequestGuidance<'a> {
+    pub mcp: &'a str,
+    pub stateengine: StateEngine,
+    pub sandboxed_shell: bool,
+}
+
 pub(super) struct EffectiveInstructions {
     pub(super) roots: InstructionRoots,
     pub(super) gateway: InboxGateway,
@@ -224,20 +230,30 @@ impl EffectiveInstructions {
     pub(super) fn refresh_with_catalog(
         &self,
         tools: Option<(&[grapt_provider::ToolDefinition], bool)>,
-        guidance: Option<(&str, StateEngine)>,
+        guidance: Option<RequestGuidance<'_>>,
         lens: LensChoice,
     ) -> Result<PreparedInstructions, RefreshError> {
         // File I/O precedes the synchronous Session-owned journal transaction.
-        let (ambient, (skill_guidance, skill_notice)) =
+        let (ambient, workspace, (skill_guidance, skill_notice)) =
             crate::application::read_projection::blocking(|| {
-                Ok::<_, RefreshError>((self.roots.ambient()?, self.roots.skill_guidance()?))
+                let ambient = self.roots.ambient()?;
+                let workspace = ambient.workspace(
+                    &self.roots.directory,
+                    guidance.as_ref().is_some_and(|g| g.sandboxed_shell),
+                );
+                Ok::<_, RefreshError>((ambient, workspace, self.roots.skill_guidance()?))
             })?;
         let ambient_notice = ambient.notice();
         let mut catalog = None;
         let mut stateengine = StateEngine::default();
         let mut mcp_guidance = None;
         if let Some((tools, failed)) = tools {
-            if let Some((guidance, offered)) = guidance {
+            if let Some(RequestGuidance {
+                mcp: guidance,
+                stateengine: offered,
+                ..
+            }) = guidance
+            {
                 stateengine = offered;
                 // Only currently authorized live routes can contribute guidance.
                 let key = key("core/mcp-guidance")?;
@@ -269,6 +285,7 @@ impl EffectiveInstructions {
             clock: self.clock.clone(),
             session: self.session.clone(),
             ambient: ambient.source,
+            workspace,
             skill_guidance,
             project_memory: self.roots.project_memory.clone(),
             notices: [ambient_notice, skill_notice],
