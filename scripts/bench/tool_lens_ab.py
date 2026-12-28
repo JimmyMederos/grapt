@@ -5,11 +5,13 @@ Runs a JSON task manifest across candidate ToolLens arms (for example
 `canonical`, `openai`, `openai-shell`) via `grapt run --jsonl`, supporting both
 isolated durable temp-service runs (which exercise `exec_command`/`write_stdin`),
 sequential `--live-service` durable runs (for OAuth-backed profiles without
-cloning refresh tokens), and `--ephemeral` runs. Deduplicates assistant messages
-by ID and reads durable session metadata when available to report pass rate,
-turns, wall time, tool dispatch errors separated from command nonzero exits and
-timeouts, edit retry rate, fresh input token split (first vs follow-up turns),
-environment-friction hits, token usage, cache hit rate, and estimated USD cost.
+cloning/duplicating refresh tokens; Grapt itself still owns normal OAuth token
+refresh on that live profile), and `--ephemeral` runs. Deduplicates assistant
+messages by ID and reads durable session metadata when available to report pass
+rate, turns, wall time, tool dispatch errors separated from command nonzero
+exits and timeouts, edit retry rate, fresh input token split (first vs follow-up
+turns), environment-friction hits, token usage, cache hit rate, and estimated
+USD cost.
 """
 
 from __future__ import annotations
@@ -27,19 +29,32 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
-EDIT_TOOLS = frozenset({"edit", "write", "patch", "apply_patch", "edit_notebook", "Edit", "Write"})
+EDIT_TOOLS = frozenset(
+    {
+        "edit",
+        "write",
+        "patch",
+        "apply_patch",
+        "edit_notebook",
+        "Edit",
+        "Write",
+        "edit_file",
+        "write_file",
+        "replace",
+    }
+)
 COMMAND_LAUNCH_TOOLS = frozenset({"shell", "exec_command", "Bash", "run_command", "run_shell_command"})
 COMMAND_CONTINUATION_TOOLS = frozenset({"write_stdin"})
 COMMAND_TOOLS = COMMAND_LAUNCH_TOOLS | COMMAND_CONTINUATION_TOOLS
+LIST_TOOLS = frozenset({"list", "list_directory"})
+READ_TOOLS = frozenset({"read", "Read", "read_file"})
 INSTRUCTION_FILENAMES = ("AGENTS.md", "AGENTS.override.md", "CLAUDE.md")
 INSTRUCTION_FILENAMES_SET = frozenset(INSTRUCTION_FILENAMES)
 
+_HOOK_ANNOTATION_SEPARATOR = "\n\n[Lifecycle hook annotations]\n"
 _EXIT_CODE_LINE_RE = re.compile(r"^(?:Command exited with code (-?\d+)\.|Exit code:\s*(-?\d+))$")
+_SIGNAL_LINE_RE = re.compile(r"^Command terminated by signal \(.+\)\.$")
 _SHELL_NOTICE_LINE_RE = re.compile(r"^\[(?:shell|sandbox|stdout output bounded|stderr output bounded):")
-_STRUCTURED_TIMEOUT_RE = re.compile(
-    r"(?:\bshell timed out after \d+\s*ms\b|\bterminal timed out\b|\bcommand timed out\b|^timed_out$)",
-    re.IGNORECASE | re.MULTILINE,
-)
 _ERROR_TIMEOUT_RE = re.compile(r"(?:\btimed[\s_-]?out\b|\btimeout\b)", re.IGNORECASE)
 _SE_NOT_FOUND_RE = re.compile(
     r"(?:\bse:\s*(?:command\s+)?not found|\bcommand not found:\s*se\b|'se'\s+is not recognized|the term ['\"]?se['\"]?\s+is not recognized)",
@@ -62,7 +77,13 @@ _INLINE_IS_DIR_INSTRUCTION_RE = re.compile(
     rf"(?:{_INSTRUCTION_NAME_PATTERN}[^.\n]{{0,48}}\bis a directory\b|\bis a directory\b[^.\n]{{0,48}}{_INSTRUCTION_NAME_PATTERN})",
     re.IGNORECASE,
 )
-_OS_IS_DIR_RE = re.compile(r"(?:\bIs a directory\b|\bEISDIR\b|\bos error 21\b|\bcannot read\b[^.\n]*\bis a directory\b)")
+_READ_REFUSES_DIR_INSTRUCTION_RE = re.compile(
+    rf"\b(?:read|read_file)\s+refuses\s+directory\s+[^\n;]{{0,240}}(?<![A-Za-z0-9_.-]){_INSTRUCTION_NAME_PATTERN}/?(?![A-Za-z0-9_.-])",
+    re.IGNORECASE,
+)
+_OS_IS_DIR_RE = re.compile(
+    r"(?:\bIs a directory\b|\bEISDIR\b|\bos error 21\b|\bcannot read\b[^.\n]*\bis a directory\b|\brefuses directory\b)"
+)
 _INPUT_INSTRUCTION_RE = re.compile(rf"(?:^|[\s/\\'\":=]){_INSTRUCTION_NAME_PATTERN}(?:$|[\s/\\'\";,}}])")
 
 
@@ -93,6 +114,7 @@ class TaskResult:
     actual_lens: str | None = None
     actual_effort: str | None = None
     atlas_offered: bool | None = None
+    atlas_source: str | None = None
     mcp_tool_count: int | None = None
     initial_input_tokens: int = 0
     followup_input_tokens: int = 0
@@ -155,6 +177,10 @@ def _is_int_not_bool(val: Any) -> bool:
     return isinstance(val, int) and not isinstance(val, bool)
 
 
+def _is_num_not_bool(val: Any) -> bool:
+    return isinstance(val, (int, float)) and not isinstance(val, bool)
+
+
 def _normalize_lens_pin(raw: Any) -> str | None:
     if not isinstance(raw, str):
         return None
@@ -178,18 +204,25 @@ def _is_atlas_tool_name(name: Any) -> bool:
     return lower == "atlas" or lower == "stateengine_atlas" or lower.endswith("_atlas")
 
 
-def _extract_session_id(records: list[dict[str, Any]]) -> str | None:
-    for rec in records:
-        for key in ("session", "sessionID", "sessionId"):
-            val = rec.get(key)
+def _record_session_id(obj: dict[str, Any]) -> str | None:
+    for key in ("sessionID", "sessionId", "session"):
+        val = obj.get(key)
+        if isinstance(val, str) and val.startswith("ses_"):
+            return val
+    data = obj.get("data")
+    if isinstance(data, dict):
+        for key in ("sessionID", "sessionId", "session"):
+            val = data.get(key)
             if isinstance(val, str) and val.startswith("ses_"):
                 return val
-        data = rec.get("data")
-        if isinstance(data, dict):
-            for key in ("sessionID", "sessionId", "session"):
-                val = data.get(key)
-                if isinstance(val, str) and val.startswith("ses_"):
-                    return val
+    return None
+
+
+def _extract_session_id(records: list[dict[str, Any]]) -> str | None:
+    for rec in records:
+        sid = _record_session_id(rec)
+        if sid is not None:
+            return sid
     return None
 
 
@@ -224,6 +257,7 @@ def _scan_telemetry_dict(obj: dict[str, Any], out: dict[str, Any]) -> None:
         val = obj.get(key)
         if isinstance(val, bool):
             out["atlas_offered"] = val
+            out["atlas_source"] = "jsonl"
     for key in ("mcp_tool_count", "mcpToolCount"):
         val = obj.get(key)
         if _is_int_not_bool(val):
@@ -233,17 +267,20 @@ def _scan_telemetry_dict(obj: dict[str, Any], out: dict[str, Any]) -> None:
         if parsed is not None:
             atlas_flag, count = parsed
             out["atlas_offered"] = atlas_flag
+            out["atlas_source"] = "jsonl"
             out["mcp_tool_count"] = count
 
 
-def _collect_tool_texts_and_jsons(state: dict[str, Any]) -> tuple[list[str], list[dict[str, Any]], list[str]]:
-    """Extract output texts, parsed JSON payloads, and error texts from a tool state."""
-    texts: list[str] = []
+def _collect_tool_payloads(
+    state: dict[str, Any],
+) -> tuple[list[str], list[dict[str, Any]], list[str]]:
+    """Extract raw content texts, parsed JSON payloads, and error texts from a tool state."""
+    raw_texts: list[str] = []
     parsed_jsons: list[dict[str, Any]] = []
     error_texts: list[str] = []
 
     def _add_text(raw: str) -> None:
-        texts.append(raw)
+        raw_texts.append(raw)
         stripped = raw.strip()
         if stripped.startswith("{") and stripped.endswith("}"):
             try:
@@ -252,12 +289,6 @@ def _collect_tool_texts_and_jsons(state: dict[str, Any]) -> tuple[list[str], lis
                 obj = None
             if isinstance(obj, dict):
                 parsed_jsons.append(obj)
-                inner_out = obj.get("output")
-                if isinstance(inner_out, str) and inner_out:
-                    texts.append(inner_out)
-                inner_err = obj.get("error")
-                if isinstance(inner_err, str) and inner_err:
-                    texts.append(inner_err)
 
     content = state.get("content")
     if isinstance(content, list):
@@ -274,19 +305,41 @@ def _collect_tool_texts_and_jsons(state: dict[str, Any]) -> tuple[list[str], lis
             val = err.get(key)
             if isinstance(val, str) and val:
                 error_texts.append(val)
-        msg = err.get("message")
-        if isinstance(msg, str) and msg:
-            texts.append(msg)
     elif isinstance(err, str) and err:
         error_texts.append(err)
-        texts.append(err)
 
-    return texts, parsed_jsons, error_texts
+    return raw_texts, parsed_jsons, error_texts
 
 
-def _parse_shell_exit_code_from_text(text: str) -> int | None:
-    """Parse Grapt one-shot shell exit code footer (`Command exited with code N.` or `Exit code: N`)."""
-    body = text.split("\n\n[Lifecycle hook annotations]", 1)[0]
+def _find_process_report(parsed_jsons: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """Return the first structured ProcessReport dict (`exec_command` / `write_stdin`) if present."""
+    for obj in parsed_jsons:
+        if isinstance(obj.get("status"), str):
+            return obj
+    return None
+
+
+def _strip_valid_hook_annotations(text: str) -> str:
+    """Strip trailing `[Lifecycle hook annotations]` ONLY if the suffix is a valid JSON string array."""
+    idx = text.rfind(_HOOK_ANNOTATION_SEPARATOR)
+    if idx == -1:
+        return text
+    tail = text[idx + len(_HOOK_ANNOTATION_SEPARATOR) :].strip()
+    try:
+        parsed = json.loads(tail)
+    except json.JSONDecodeError:
+        return text
+    if isinstance(parsed, list) and all(isinstance(item, str) for item in parsed):
+        return text[:idx]
+    return text
+
+
+def _parse_shell_footer_nonzero(text: str) -> bool | None:
+    """Parse closing one-shot shell footer: exit code or signal termination.
+
+    Returns True for nonzero exit or signal kill, False for exit code 0, None if absent.
+    """
+    body = _strip_valid_hook_annotations(text)
     lines = [line.strip() for line in body.splitlines()]
     while lines and not lines[-1]:
         lines.pop()
@@ -296,115 +349,188 @@ def _parse_shell_exit_code_from_text(text: str) -> int | None:
             lines.pop()
     if not lines:
         return None
-    match = _EXIT_CODE_LINE_RE.match(lines[-1])
+    last = lines[-1]
+    if _SIGNAL_LINE_RE.match(last):
+        return True
+    match = _EXIT_CODE_LINE_RE.match(last)
     if not match:
         return None
     raw = match.group(1) if match.group(1) is not None else match.group(2)
-    return int(raw) if raw is not None else None
+    return int(raw) != 0 if raw is not None else None
 
 
-def _extract_command_exit_code(
-    state: dict[str, Any], texts: list[str], parsed_jsons: list[dict[str, Any]]
-) -> int | None:
-    meta = state.get("metadata")
-    if isinstance(meta, dict):
+def _classify_command_outcome(
+    status: Any,
+    state: dict[str, Any],
+    raw_texts: list[str],
+    parsed_jsons: list[dict[str, Any]],
+    error_texts: list[str],
+) -> tuple[bool, bool, str | None]:
+    """Return `(is_nonzero, is_timeout, op_id)` for a command tool call.
+
+    When a structured `ProcessReport` dict is present, its structured fields
+    (`status`, `exit_code`, `timed_out`) are authoritative and its `"output"`
+    text is never regex-scanned for timeouts or exit footers. For one-shot
+    shells without a `ProcessReport`, timeouts are only classified on
+    `state.status == "error"` (or explicit metadata), never from succeeded stdout.
+    """
+    meta = state.get("metadata") if isinstance(state.get("metadata"), dict) else {}
+    report = _find_process_report(parsed_jsons)
+
+    if report is not None:
+        raw_op = report.get("session_id")
+        op_id = raw_op if isinstance(raw_op, str) and raw_op else None
+        report_status = str(report.get("status") or "").lower()
+        is_timeout = (
+            report.get("timed_out") is True
+            or report.get("timedOut") is True
+            or report_status in {"timed_out", "timeout"}
+            or meta.get("timed_out") is True
+            or meta.get("timedOut") is True
+            or str(meta.get("status") or "").lower() in {"timed_out", "timeout"}
+        )
+        if is_timeout:
+            return False, True, op_id
+        if status == "completed":
+            for key in ("exit_code", "exitCode"):
+                val = report.get(key)
+                if _is_int_not_bool(val):
+                    return (int(val) != 0), False, op_id
+            for key in ("exit_code", "exitCode"):
+                val = meta.get(key)
+                if _is_int_not_bool(val):
+                    return (int(val) != 0), False, op_id
+        return False, False, op_id
+
+    # No ProcessReport: one-shot shell or metadata-only tool result.
+    is_timeout = (
+        meta.get("timed_out") is True
+        or meta.get("timedOut") is True
+        or str(meta.get("status") or "").lower() in {"timed_out", "timeout"}
+        or (status == "error" and any(_ERROR_TIMEOUT_RE.search(t) for t in error_texts))
+    )
+    if is_timeout:
+        return False, True, None
+
+    if status == "completed":
         for key in ("exit_code", "exitCode"):
             val = meta.get(key)
             if _is_int_not_bool(val):
-                return int(val)
-    for obj in parsed_jsons:
-        for key in ("exit_code", "exitCode"):
-            val = obj.get(key)
-            if _is_int_not_bool(val):
-                return int(val)
-    for text in texts:
-        code = _parse_shell_exit_code_from_text(text)
-        if code is not None:
-            return code
-    return None
+                return (int(val) != 0), False, None
+        for text in raw_texts:
+            nonzero = _parse_shell_footer_nonzero(text)
+            if nonzero is not None:
+                return nonzero, False, None
+    return False, False, None
 
 
-def _is_command_timeout(
-    status: Any,
-    state: dict[str, Any],
-    texts: list[str],
-    parsed_jsons: list[dict[str, Any]],
+def _command_output_texts(
+    raw_texts: list[str],
+    report: dict[str, Any] | None,
     error_texts: list[str],
-) -> bool:
-    meta = state.get("metadata")
-    if isinstance(meta, dict):
-        if meta.get("timed_out") is True or meta.get("timedOut") is True:
-            return True
-        if str(meta.get("status") or "").lower() in {"timed_out", "timeout"}:
-            return True
-    for obj in parsed_jsons:
-        if obj.get("timed_out") is True or obj.get("timedOut") is True:
-            return True
-        if str(obj.get("status") or "").lower() in {"timed_out", "timeout"}:
-            return True
-    if status == "error":
-        for err_text in error_texts:
-            if _ERROR_TIMEOUT_RE.search(err_text):
-                return True
-    for text in texts:
-        # Avoid scanning raw `output` field of a JSON ProcessReport when status wasn't timed_out.
-        stripped = text.strip()
-        if stripped.startswith("{") and stripped.endswith("}"):
-            continue
-        if _STRUCTURED_TIMEOUT_RE.search(text):
-            return True
-    return False
+) -> list[str]:
+    """Return the user/command output and error texts for a command tool call."""
+    out: list[str] = []
+    if report is not None:
+        inner_out = report.get("output")
+        if isinstance(inner_out, str) and inner_out:
+            out.append(inner_out)
+        inner_err = report.get("error")
+        if isinstance(inner_err, str) and inner_err:
+            out.append(inner_err)
+    else:
+        out.extend(raw_texts)
+    out.extend(error_texts)
+    return out
 
 
 def _has_instruction_dir_hit(
-    texts: list[str],
+    tool_name: str,
+    raw_texts: list[str],
     parsed_jsons: list[dict[str, Any]],
+    error_texts: list[str],
+    report: dict[str, Any] | None,
     input_obj: Any,
-    is_error_or_nonzero: bool,
+    *,
+    is_error: bool,
+    is_nonzero: bool,
 ) -> bool:
-    for obj in parsed_jsons:
-        entries = obj.get("entries")
-        if isinstance(entries, list):
-            for entry in entries:
-                if not isinstance(entry, dict):
-                    continue
-                kind = str(entry.get("kind") or entry.get("type") or "").lower()
-                if kind not in {"directory", "dir"}:
-                    continue
-                raw_path = entry.get("path") or entry.get("name")
-                if isinstance(raw_path, str):
-                    base = raw_path.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
-                    if base in INSTRUCTION_FILENAMES_SET:
-                        return True
+    """Detect instruction files (`AGENTS.md`, `AGENTS.override.md`, `CLAUDE.md`) appearing as directories.
+
+    Strictly scoped to:
+    - `COMMAND_TOOLS`: `ls`/dir listings, or `Is a directory`/`EISDIR` on failed/nonzero commands;
+    - `LIST_TOOLS`: structured `list` JSON entries with `kind: "directory"`;
+    - `READ_TOOLS`: error/refusal messages (`read refuses directory ...` / `Is a directory`).
+    Never scans normal `read` or `grep` file content.
+    """
+    if tool_name in LIST_TOOLS:
+        for obj in parsed_jsons:
+            entries = obj.get("entries")
+            if isinstance(entries, list):
+                for entry in entries:
+                    if not isinstance(entry, dict):
+                        continue
+                    kind = str(entry.get("kind") or entry.get("type") or "").lower()
+                    if kind not in {"directory", "dir"}:
+                        continue
+                    raw_path = entry.get("path") or entry.get("name")
+                    if isinstance(raw_path, str):
+                        base = raw_path.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
+                        if base in INSTRUCTION_FILENAMES_SET:
+                            return True
+        return False
 
     input_str = json.dumps(input_obj, sort_keys=True) if isinstance(input_obj, (dict, list)) else str(input_obj or "")
     input_mentions_instruction = bool(_INPUT_INSTRUCTION_RE.search(input_str))
 
-    for text in texts:
-        if _LS_DIR_INSTRUCTION_RE.search(text):
-            return True
-        if _WIN_DIR_INSTRUCTION_RE.search(text):
-            return True
-        if _TRAILING_SLASH_INSTRUCTION_RE.search(text):
-            return True
-        if _INLINE_IS_DIR_INSTRUCTION_RE.search(text):
-            return True
-        if input_mentions_instruction and (
-            _OS_IS_DIR_RE.search(text) or (is_error_or_nonzero and "is a directory" in text.lower())
-        ):
-            return True
+    if tool_name in READ_TOOLS:
+        if not is_error:
+            return False
+        refusal_texts = list(error_texts) + list(raw_texts)
+        for text in refusal_texts:
+            if _READ_REFUSES_DIR_INSTRUCTION_RE.search(text):
+                return True
+            if _INLINE_IS_DIR_INSTRUCTION_RE.search(text):
+                return True
+            if input_mentions_instruction and (
+                _OS_IS_DIR_RE.search(text)
+                or "is a directory" in text.lower()
+                or "refuses directory" in text.lower()
+            ):
+                return True
+        return False
+
+    if tool_name in COMMAND_TOOLS:
+        cmd_texts = _command_output_texts(raw_texts, report, error_texts)
+        for text in cmd_texts:
+            if _LS_DIR_INSTRUCTION_RE.search(text):
+                return True
+            if _WIN_DIR_INSTRUCTION_RE.search(text):
+                return True
+            if _TRAILING_SLASH_INSTRUCTION_RE.search(text):
+                return True
+            if (is_error or is_nonzero) and (
+                _INLINE_IS_DIR_INSTRUCTION_RE.search(text)
+                or (input_mentions_instruction and (_OS_IS_DIR_RE.search(text) or "is a directory" in text.lower()))
+            ):
+                return True
+        return False
+
     return False
 
 
 def extract_metrics(records: list[dict[str, Any]]) -> dict[str, Any]:
     """Deduplicate assistant messages by ID and compute turns, usage, cost, outcomes, and friction."""
+    root_session_id = _extract_session_id(records)
     assistants: dict[str, dict[str, Any]] = {}
     assistant_order: dict[str, int] = {}
+    assistant_is_root: dict[str, bool] = {}
     next_order = 0
     telemetry: dict[str, Any] = {
         "actual_lens": None,
         "actual_effort": None,
         "atlas_offered": None,
+        "atlas_source": None,
         "mcp_tool_count": None,
     }
     atlas_called = False
@@ -413,10 +539,17 @@ def extract_metrics(records: list[dict[str, Any]]) -> dict[str, Any]:
     anonymous_permission_asks = 0
 
     for rec in records:
-        _scan_telemetry_dict(rec, telemetry)
-        rec_meta = rec.get("metadata")
-        if isinstance(rec_meta, dict):
-            _scan_telemetry_dict(rec_meta, telemetry)
+        rec_session = _record_session_id(rec)
+        rec_is_helper = (
+            root_session_id is not None
+            and rec_session is not None
+            and rec_session != root_session_id
+        )
+        if not rec_is_helper:
+            _scan_telemetry_dict(rec, telemetry)
+            rec_meta = rec.get("metadata")
+            if isinstance(rec_meta, dict):
+                _scan_telemetry_dict(rec_meta, telemetry)
 
         rec_type = rec.get("type")
         if rec_type == "permission.asked":
@@ -429,7 +562,7 @@ def extract_metrics(records: list[dict[str, Any]]) -> dict[str, Any]:
             continue
 
         data_field = rec.get("data")
-        if isinstance(data_field, dict):
+        if isinstance(data_field, dict) and not rec_is_helper:
             _scan_telemetry_dict(data_field, telemetry)
 
         rows = data_field if isinstance(data_field, list) else rec.get("messages")
@@ -449,14 +582,21 @@ def extract_metrics(records: list[dict[str, Any]]) -> dict[str, Any]:
                 permission_ask_ids.add(row_id)
                 continue
 
+            row_session = _record_session_id(row)
+            row_is_helper = rec_is_helper or (
+                root_session_id is not None
+                and row_session is not None
+                and row_session != root_session_id
+            )
             row_meta = row.get("metadata")
-            if isinstance(row_meta, dict):
+            if not row_is_helper and isinstance(row_meta, dict):
                 _scan_telemetry_dict(row_meta, telemetry)
             if row_type == "model-switched":
-                _scan_telemetry_dict(row, telemetry)
+                if not row_is_helper:
+                    _scan_telemetry_dict(row, telemetry)
                 continue
             if row_type == "system":
-                if isinstance(row_meta, dict) and row_meta.get("mcpUnavailable") is True:
+                if not row_is_helper and isinstance(row_meta, dict) and row_meta.get("mcpUnavailable") is True:
                     notice_text = str(row.get("text") or "").lower()
                     if "stateengine" in notice_text:
                         stateengine_unavailable_notice = True
@@ -466,6 +606,7 @@ def extract_metrics(records: list[dict[str, Any]]) -> dict[str, Any]:
                     assistant_order[row_id] = next_order
                     next_order += 1
                 assistants[row_id] = row
+                assistant_is_root[row_id] = not row_is_helper
 
     def _assistant_sort_key(item: tuple[str, dict[str, Any]]) -> tuple[int, float, int]:
         msg_id, msg = item
@@ -475,43 +616,56 @@ def extract_metrics(records: list[dict[str, Any]]) -> dict[str, Any]:
             return (0, float(created), assistant_order[msg_id])
         return (1, 0.0, assistant_order[msg_id])
 
-    ordered_assistants = [msg for _, msg in sorted(assistants.items(), key=_assistant_sort_key)]
+    ordered_assistants = sorted(assistants.items(), key=_assistant_sort_key)
 
-    usage_present = False
+    usage_turns = 0
     cost_present = False
     inp = out = reasoning = cache_read = cache_write = 0
     initial_inp = followup_inp = 0
     cost_usd = 0.0
     tools: dict[str, tuple[str, dict[str, Any]]] = {}
 
-    for turn_idx, msg in enumerate(ordered_assistants):
-        _scan_telemetry_dict(msg, telemetry)
-        msg_meta = msg.get("metadata")
-        if isinstance(msg_meta, dict):
-            _scan_telemetry_dict(msg_meta, telemetry)
+    for turn_idx, (msg_id, msg) in enumerate(ordered_assistants):
+        if assistant_is_root.get(msg_id, True):
+            _scan_telemetry_dict(msg, telemetry)
+            msg_meta = msg.get("metadata")
+            if isinstance(msg_meta, dict):
+                _scan_telemetry_dict(msg_meta, telemetry)
 
         turn_inp: int | None = None
         tokens = msg.get("tokens")
         observed = msg.get("observedUsage")
-        if isinstance(tokens, dict):
-            usage_present = True
-            turn_inp = int(tokens.get("input") or 0)
+        if isinstance(tokens, dict) and _is_num_not_bool(tokens.get("input")) and _is_num_not_bool(tokens.get("output")):
+            usage_turns += 1
+            turn_inp = int(tokens["input"])
             inp += turn_inp
-            out += int(tokens.get("output") or 0)
-            reasoning += int(tokens.get("reasoning") or 0)
+            out += int(tokens["output"])
+            reasoning += int(tokens["reasoning"]) if _is_num_not_bool(tokens.get("reasoning")) else 0
             cache = tokens.get("cache") if isinstance(tokens.get("cache"), dict) else {}
-            cache_read += int(cache.get("read") or 0)
-            cache_write += int(cache.get("write") or 0)
+            cache_read += int(cache["read"]) if _is_num_not_bool(cache.get("read")) else 0
+            cache_write += int(cache["write"]) if _is_num_not_bool(cache.get("write")) else 0
         elif isinstance(observed, dict):
-            usage_present = True
-            fresh = observed.get("inputFresh")
-            total = observed.get("inputTotal")
-            turn_inp = int(fresh if fresh is not None else (total if total is not None else 0))
-            inp += turn_inp
-            out += int(observed.get("output") or 0)
-            reasoning += int(observed.get("reasoning") or 0)
-            cache_read += int(observed.get("cacheRead") or 0)
-            cache_write += int(observed.get("cacheWrite") or 0)
+            fresh = observed.get("inputFresh") if _is_num_not_bool(observed.get("inputFresh")) else None
+            total = observed.get("inputTotal") if _is_num_not_bool(observed.get("inputTotal")) else None
+            out_val = observed.get("output") if _is_num_not_bool(observed.get("output")) else None
+            reas_val = observed.get("reasoning") if _is_num_not_bool(observed.get("reasoning")) else None
+            cr_val = observed.get("cacheRead") if _is_num_not_bool(observed.get("cacheRead")) else None
+            cw_val = observed.get("cacheWrite") if _is_num_not_bool(observed.get("cacheWrite")) else None
+            if fresh is not None:
+                turn_inp = int(fresh)
+            elif total is not None:
+                # Derive fresh input cleanly from inclusive inputTotal without double-counting cached tokens.
+                cached = (int(cr_val) if cr_val is not None else 0) + (int(cw_val) if cw_val is not None else 0)
+                turn_inp = max(0, int(total) - cached)
+            if turn_inp is not None and out_val is not None:
+                usage_turns += 1
+                inp += turn_inp
+                out += int(out_val)
+                reasoning += int(reas_val) if reas_val is not None else 0
+                cache_read += int(cr_val) if cr_val is not None else 0
+                cache_write += int(cw_val) if cw_val is not None else 0
+            else:
+                turn_inp = None
 
         if turn_inp is not None:
             if turn_idx == 0:
@@ -519,7 +673,7 @@ def extract_metrics(records: list[dict[str, Any]]) -> dict[str, Any]:
             else:
                 followup_inp += turn_inp
 
-        if isinstance(msg.get("cost"), (int, float)) and not isinstance(msg.get("cost"), bool):
+        if _is_num_not_bool(msg.get("cost")):
             cost_present = True
             cost_usd += float(msg["cost"])
 
@@ -535,6 +689,8 @@ def extract_metrics(records: list[dict[str, Any]]) -> dict[str, Any]:
                     continue
                 tools[call_id] = (name, state)
 
+    usage_present = len(ordered_assistants) > 0 and usage_turns == len(ordered_assistants)
+
     tool_calls = len(tools)
     tool_dispatch_errors = 0
     edit_calls = 0
@@ -547,50 +703,77 @@ def extract_metrics(records: list[dict[str, Any]]) -> dict[str, Any]:
     git_missing_hits = 0
     instruction_dir_hits = 0
     tool_counts: dict[str, int] = {}
+    seen_nonzero_ops: set[str] = set()
+    seen_timeout_ops: set[str] = set()
 
     for name, state in tools.values():
         tool_counts[name] = tool_counts.get(name, 0) + 1
         status = state.get("status")
         is_error = status == "error"
-        if is_error:
-            tool_dispatch_errors += 1
-        if name in EDIT_TOOLS:
-            edit_calls += 1
-            if is_error:
-                failed_edit_calls += 1
         if _is_atlas_tool_name(name):
             atlas_called = True
 
-        texts, parsed_jsons, error_texts = _collect_tool_texts_and_jsons(state)
+        raw_texts, parsed_jsons, error_texts = _collect_tool_payloads(state)
+        report = _find_process_report(parsed_jsons)
         is_nonzero = False
+        is_timeout = False
+
         if name in COMMAND_LAUNCH_TOOLS:
             command_launches += 1
         elif name in COMMAND_CONTINUATION_TOOLS:
             command_continuations += 1
 
         if name in COMMAND_TOOLS:
-            if status == "completed":
-                cmd_exit = _extract_command_exit_code(state, texts, parsed_jsons)
-                if cmd_exit is not None and cmd_exit != 0:
+            is_nonzero, is_timeout, op_id = _classify_command_outcome(
+                status, state, raw_texts, parsed_jsons, error_texts
+            )
+            if is_nonzero:
+                if op_id is None or op_id not in seen_nonzero_ops:
                     command_nonzero_exits += 1
-                    is_nonzero = True
-            if status in {"completed", "error"} and _is_command_timeout(
-                status, state, texts, parsed_jsons, error_texts
-            ):
-                command_timeouts += 1
+                    if op_id is not None:
+                        seen_nonzero_ops.add(op_id)
+            if is_timeout:
+                if op_id is None or op_id not in seen_timeout_ops:
+                    command_timeouts += 1
+                    if op_id is not None:
+                        seen_timeout_ops.add(op_id)
 
-        if any(_SE_NOT_FOUND_RE.search(t) for t in texts):
-            se_not_found_hits += 1
-        if any("not a git repository" in t.lower() for t in texts):
-            git_missing_hits += 1
-        if _has_instruction_dir_hit(texts, parsed_jsons, state.get("input"), is_error or is_nonzero):
+        # Exclude command timeouts from tool_dispatch_errors so one-shot shell timeouts
+        # do not inflate Dispatch Err relative to exec_command/write_stdin.
+        if is_error and not (name in COMMAND_TOOLS and is_timeout):
+            tool_dispatch_errors += 1
+        if name in EDIT_TOOLS:
+            edit_calls += 1
+            if is_error:
+                failed_edit_calls += 1
+
+        if name in COMMAND_TOOLS and (is_nonzero or is_error):
+            cmd_texts = _command_output_texts(raw_texts, report, error_texts)
+            if any(_SE_NOT_FOUND_RE.search(t) for t in cmd_texts):
+                se_not_found_hits += 1
+            if any("not a git repository" in t.lower() for t in cmd_texts):
+                git_missing_hits += 1
+
+        if _has_instruction_dir_hit(
+            name,
+            raw_texts,
+            parsed_jsons,
+            error_texts,
+            report,
+            state.get("input"),
+            is_error=is_error,
+            is_nonzero=is_nonzero,
+        ):
             instruction_dir_hits += 1
 
     atlas_offered = telemetry["atlas_offered"]
+    atlas_source = telemetry["atlas_source"]
     if atlas_offered is None and atlas_called:
         atlas_offered = True
+        atlas_source = "tool_call"
     if atlas_offered is None and stateengine_unavailable_notice:
         atlas_offered = False
+        atlas_source = "mcp_unavailable_notice"
 
     return {
         "turns": len(ordered_assistants),
@@ -611,6 +794,7 @@ def extract_metrics(records: list[dict[str, Any]]) -> dict[str, Any]:
         "actual_lens": telemetry["actual_lens"],
         "actual_effort": telemetry["actual_effort"],
         "atlas_offered": atlas_offered,
+        "atlas_source": atlas_source,
         "mcp_tool_count": telemetry["mcp_tool_count"],
         "usage_present": usage_present,
         "input_tokens": inp,
@@ -636,6 +820,7 @@ def read_durable_telemetry(
         "actual_lens": None,
         "actual_effort": None,
         "atlas_offered": None,
+        "atlas_source": None,
         "mcp_tool_count": None,
         "permission_asks": None,
     }
@@ -644,7 +829,7 @@ def read_durable_telemetry(
         return result
 
     try:
-        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+        conn = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True)
     except sqlite3.Error:
         return result
 
@@ -717,6 +902,7 @@ def read_durable_telemetry(
                 if extracted is not None:
                     atlas_flag, count = extracted
                     result["atlas_offered"] = atlas_flag
+                    result["atlas_source"] = "durable_mcp_catalog"
                     result["mcp_tool_count"] = count
                     break
 
@@ -777,8 +963,10 @@ def _merge_durable_telemetry(metrics: dict[str, Any], durable: dict[str, Any]) -
         metrics["mcp_tool_count"] = durable["mcp_tool_count"]
         if durable.get("atlas_offered") is not None:
             metrics["atlas_offered"] = durable["atlas_offered"]
+            metrics["atlas_source"] = durable.get("atlas_source") or "durable_mcp_catalog"
     elif metrics.get("atlas_offered") is None and durable.get("atlas_offered") is not None:
         metrics["atlas_offered"] = durable["atlas_offered"]
+        metrics["atlas_source"] = durable.get("atlas_source") or "durable_mcp_catalog"
     durable_perms = durable.get("permission_asks")
     if _is_int_not_bool(durable_perms) and durable_perms > metrics.get("permission_asks", 0):
         metrics["permission_asks"] = durable_perms
@@ -1029,6 +1217,7 @@ def _task_result_from_metrics(
         actual_lens=metrics["actual_lens"],
         actual_effort=metrics["actual_effort"],
         atlas_offered=metrics["atlas_offered"],
+        atlas_source=metrics["atlas_source"],
         mcp_tool_count=metrics["mcp_tool_count"],
         initial_input_tokens=metrics["initial_input_tokens"],
         followup_input_tokens=metrics["followup_input_tokens"],
@@ -1248,6 +1437,7 @@ def arm_summary_metrics(arm: str, results: list[TaskResult]) -> dict[str, Any]:
     efforts = sorted({r.actual_effort for r in rows if r.actual_effort})
     atlas_observed = sum(1 for r in rows if r.atlas_offered is not None)
     atlas_yes = sum(1 for r in rows if r.atlas_offered is True)
+    atlas_sources = sorted({r.atlas_source for r in rows if r.atlas_source})
     atlas_flag: bool | None = None
     if atlas_observed > 0 and atlas_observed == total:
         if atlas_yes == total:
@@ -1286,6 +1476,7 @@ def arm_summary_metrics(arm: str, results: list[TaskResult]) -> dict[str, Any]:
         "atlas_offered": atlas_flag,
         "atlas_offered_runs": atlas_yes,
         "atlas_observed_runs": atlas_observed,
+        "atlas_sources": atlas_sources,
         "mcp_tool_count": mcp_counts[0] if len(mcp_counts) == 1 else None,
         "mcp_tool_counts": mcp_counts,
         "tool_counts": dict(sorted(agg_tool_counts.items())),
@@ -1343,6 +1534,7 @@ def _format_environment_header(
     total_runs = len(results)
     atlas_observed = sum(1 for r in results if r.atlas_offered is not None)
     atlas_yes = sum(1 for r in results if r.atlas_offered is True)
+    atlas_sources = sorted({r.atlas_source for r in results if r.atlas_source})
     mcp_counts = sorted({r.mcp_tool_count for r in results if r.mcp_tool_count is not None})
     if atlas_observed > 0:
         atlas_s = f"`atlas_offered={atlas_yes}/{atlas_observed}`"
@@ -1353,6 +1545,8 @@ def _format_environment_header(
     if mcp_counts:
         mcp_val = str(mcp_counts[0]) if len(mcp_counts) == 1 else f"{mcp_counts[0]}..{mcp_counts[-1]}"
         atlas_s += f", `mcp_tool_count={mcp_val}`"
+    if "durable_mcp_catalog" in atlas_sources:
+        atlas_s += " (from durable `core/mcp-tools` discovery catalog; subject to downstream permission/collision/text-only filtering)"
 
     if preflight is not None:
         non_git = preflight.get("non_git_tasks") or []
@@ -1594,7 +1788,7 @@ def self_test() -> int:
                                 ],
                             },
                         },
-                        # Error one-shot shell timeout -> counts as BOTH dispatch error and command timeout.
+                        # Error one-shot shell timeout -> counts as command timeout, NOT tool_dispatch_errors!
                         {
                             "type": "tool",
                             "id": "c_shell_err_to",
@@ -1608,7 +1802,7 @@ def self_test() -> int:
                                 },
                             },
                         },
-                        # Genuine schema/dispatch error (not a command timeout).
+                        # Genuine read directory refusal matching Grapt's real error shape.
                         {
                             "type": "tool",
                             "id": "c_dispatch_err",
@@ -1616,7 +1810,10 @@ def self_test() -> int:
                             "state": {
                                 "status": "error",
                                 "input": {"path": "AGENTS.md"},
-                                "error": {"type": "io", "message": "Is a directory (os error 21)"},
+                                "error": {
+                                    "type": "tool.execution",
+                                    "message": "read refuses directory AGENTS.md; use list",
+                                },
                             },
                         },
                         # Environment friction: se not found + not a git repository + ls directory AGENTS.override.md.
@@ -1702,7 +1899,8 @@ def self_test() -> int:
     ]
     om = extract_metrics(outcome_records)
     assert om["tool_calls"] == 9, om
-    assert om["tool_dispatch_errors"] == 2 and om["failed_tool_calls"] == 2, om
+    # Shell timeout is NOT counted as tool_dispatch_errors (only c_dispatch_err counts).
+    assert om["tool_dispatch_errors"] == 1 and om["failed_tool_calls"] == 1, om
     assert om["command_launches"] == 5 and om["command_continuations"] == 1, om
     assert om["command_nonzero_exits"] == 4, om  # c_tdd_exec(1), c_tdd_shell(101), c_env_hits(127), c_win_se(1)
     assert om["command_timeouts"] == 2, om  # c_stdin_to + c_shell_err_to (NOT c_tdd_exec!)
@@ -1714,7 +1912,292 @@ def self_test() -> int:
     assert om["actual_effort"] == "high", om
     assert om["atlas_offered"] is True and om["mcp_tool_count"] == 2, om
 
-    # 4. Verify observedUsage with inputFresh == 0 does not fall back to inputTotal.
+    # 3b. Dedicated shell-timeout isolation, authoritative ProcessReport, op-ID dedup, signal kill,
+    #     strict env-friction scoping, hook-annotation spoofing, and Google edit tool coverage.
+    shell_timeout_only = extract_metrics(
+        [
+            {
+                "data": [
+                    {
+                        "type": "assistant",
+                        "id": "m_sto",
+                        "tokens": {"input": 100, "output": 10, "reasoning": 0, "cache": {"read": 0, "write": 0}},
+                        "content": [
+                            {
+                                "type": "tool",
+                                "id": "c_sto",
+                                "name": "shell",
+                                "state": {
+                                    "status": "error",
+                                    "input": {"command": "sleep 60"},
+                                    "error": {"type": "tool.execution", "message": "shell timed out after 5000 ms"},
+                                },
+                            }
+                        ],
+                    }
+                ]
+            }
+        ]
+    )
+    assert shell_timeout_only["tool_dispatch_errors"] == 0 and shell_timeout_only["command_timeouts"] == 1, shell_timeout_only
+
+    edge_cases = extract_metrics(
+        [
+            {
+                "data": [
+                    {
+                        "type": "assistant",
+                        "id": "m_edge",
+                        "tokens": {"input": 200, "output": 50, "reasoning": 0, "cache": {"read": 0, "write": 0}},
+                        "content": [
+                            # Succeeded ProcessReport whose output mentions timeout/exit/se/git MUST NOT false-positive.
+                            {
+                                "type": "tool",
+                                "id": "e_ok_proc",
+                                "name": "exec_command",
+                                "state": {
+                                    "status": "completed",
+                                    "input": {"cmd": "rg 'not a git repository' docs/"},
+                                    "content": [
+                                        {
+                                            "type": "text",
+                                            "text": json.dumps(
+                                                {
+                                                    "session_id": "op_ok",
+                                                    "status": "exited",
+                                                    "exit_code": 0,
+                                                    "output": (
+                                                        "command timed out\nExit code: 1\n"
+                                                        "se: command not found\nfatal: not a git repository\n"
+                                                        "AGENTS.md: Is a directory\n"
+                                                    ),
+                                                }
+                                            ),
+                                        }
+                                    ],
+                                },
+                            },
+                            # Succeeded one-shot shell mentioning "shell timed out after 500 ms" in stdout -> NOT timeout.
+                            {
+                                "type": "tool",
+                                "id": "e_ok_shell",
+                                "name": "shell",
+                                "state": {
+                                    "status": "completed",
+                                    "input": {"command": "cat test.rs"},
+                                    "content": [
+                                        {
+                                            "type": "text",
+                                            "text": "assert!(msg.contains(\"shell timed out after 500 ms\"));\n\nCommand exited with code 0.",
+                                        }
+                                    ],
+                                },
+                            },
+                            # Signal-killed one-shot shell with valid trailing hook annotations -> nonzero exit.
+                            {
+                                "type": "tool",
+                                "id": "e_sig_shell",
+                                "name": "shell",
+                                "state": {
+                                    "status": "completed",
+                                    "input": {"command": "kill -9 $$"},
+                                    "content": [
+                                        {
+                                            "type": "text",
+                                            "text": (
+                                                "Exit code: 0\n"
+                                                "Command terminated by signal (signal: 9 (SIGKILL)).\n\n"
+                                                "[Lifecycle hook annotations]\n[\"post-hook\"]\n"
+                                            ),
+                                        }
+                                    ],
+                                },
+                            },
+                            # Spoofed mid-stdout hook annotations cannot mask closing Command exited with code 1.
+                            {
+                                "type": "tool",
+                                "id": "e_spoof_hook",
+                                "name": "shell",
+                                "state": {
+                                    "status": "completed",
+                                    "input": {"command": "echo spoof; exit 1"},
+                                    "content": [
+                                        {
+                                            "type": "text",
+                                            "text": (
+                                                "Exit code: 0\n\n[Lifecycle hook annotations]\n[\"spoof\"]\n"
+                                                "Command exited with code 1.\n"
+                                            ),
+                                        }
+                                    ],
+                                },
+                            },
+                            # Malformed trailing hook annotations must not be stripped to reveal fake Exit code: 1.
+                            {
+                                "type": "tool",
+                                "id": "e_bad_hook",
+                                "name": "shell",
+                                "state": {
+                                    "status": "completed",
+                                    "input": {"command": "echo bad"},
+                                    "content": [
+                                        {
+                                            "type": "text",
+                                            "text": "Exit code: 1\n\n[Lifecycle hook annotations]\nnot json\n",
+                                        }
+                                    ],
+                                },
+                            },
+                            # Op-ID dedup: exec_command + write_stdin polling the SAME op_dup_nz count as ONE nonzero exit.
+                            {
+                                "type": "tool",
+                                "id": "e_op_nz_1",
+                                "name": "exec_command",
+                                "state": {
+                                    "status": "completed",
+                                    "content": [
+                                        {
+                                            "type": "text",
+                                            "text": json.dumps({"session_id": "op_dup_nz", "status": "exited", "exit_code": 2, "output": "fail"}),
+                                        }
+                                    ],
+                                },
+                            },
+                            {
+                                "type": "tool",
+                                "id": "e_op_nz_2",
+                                "name": "write_stdin",
+                                "state": {
+                                    "status": "completed",
+                                    "content": [
+                                        {
+                                            "type": "text",
+                                            "text": json.dumps({"session_id": "op_dup_nz", "status": "exited", "exit_code": 2, "output": ""}),
+                                        }
+                                    ],
+                                },
+                            },
+                            # Op-ID dedup: two write_stdin polls of SAME op_dup_to count as ONE timeout.
+                            {
+                                "type": "tool",
+                                "id": "e_op_to_1",
+                                "name": "write_stdin",
+                                "state": {
+                                    "status": "completed",
+                                    "content": [
+                                        {
+                                            "type": "text",
+                                            "text": json.dumps({"session_id": "op_dup_to", "status": "timed_out", "output": ""}),
+                                        }
+                                    ],
+                                },
+                            },
+                            {
+                                "type": "tool",
+                                "id": "e_op_to_2",
+                                "name": "write_stdin",
+                                "state": {
+                                    "status": "completed",
+                                    "content": [
+                                        {
+                                            "type": "text",
+                                            "text": json.dumps({"session_id": "op_dup_to", "status": "timed_out", "output": ""}),
+                                        }
+                                    ],
+                                },
+                            },
+                            # Completed read/grep of source containing all friction phrases MUST NOT trigger hits.
+                            {
+                                "type": "tool",
+                                "id": "e_read_src",
+                                "name": "read",
+                                "state": {
+                                    "status": "completed",
+                                    "input": {"path": "tool_lens_ab.py"},
+                                    "content": [
+                                        {
+                                            "type": "text",
+                                            "text": (
+                                                "se: command not found\nnot a git repository\n"
+                                                "read refuses directory AGENTS.md; use list\n"
+                                                "drwxr-xr-x 2 user user 4096 AGENTS.md\n"
+                                            ),
+                                        }
+                                    ],
+                                },
+                            },
+                            {
+                                "type": "tool",
+                                "id": "e_grep_src",
+                                "name": "grep",
+                                "state": {
+                                    "status": "completed",
+                                    "input": {"pattern": "not a git repository"},
+                                    "content": [
+                                        {
+                                            "type": "text",
+                                            "text": "scripts/bench/tool_lens_ab.py:1:not a git repository\nse: command not found\nAGENTS.md: Is a directory\n",
+                                        }
+                                    ],
+                                },
+                            },
+                            # Google lens read_file refusal + Google edit tools.
+                            {
+                                "type": "tool",
+                                "id": "e_google_read_dir",
+                                "name": "read_file",
+                                "state": {
+                                    "status": "error",
+                                    "input": {"file_path": "CLAUDE.md"},
+                                    "error": {"type": "tool.execution", "message": "read_file refuses directory CLAUDE.md; use list_directory"},
+                                },
+                            },
+                            {"type": "tool", "id": "e_g1", "name": "edit_file", "state": {"status": "error"}},
+                            {"type": "tool", "id": "e_g2", "name": "write_file", "state": {"status": "completed"}},
+                            {"type": "tool", "id": "e_g3", "name": "replace", "state": {"status": "completed"}},
+                        ],
+                    }
+                ]
+            }
+        ]
+    )
+    assert edge_cases["command_nonzero_exits"] == 3, edge_cases  # e_sig_shell + e_spoof_hook + op_dup_nz (deduped)
+    assert edge_cases["command_timeouts"] == 1, edge_cases  # op_dup_to (deduped; e_ok_proc & e_ok_shell NOT timeouts)
+    assert edge_cases["se_not_found_hits"] == 0 and edge_cases["git_missing_hits"] == 0, edge_cases
+    assert edge_cases["instruction_dir_hits"] == 1, edge_cases  # only e_google_read_dir (NOT e_ok_proc/e_read_src/e_grep_src)
+    assert edge_cases["edit_calls"] == 3 and edge_cases["failed_edit_calls"] == 1, edge_cases
+
+    # 4. Verify observedUsage edge cases: empty {}, partial without inputFresh, and zero inputFresh.
+    empty_obs = extract_metrics([{"data": [{"type": "assistant", "id": "m_empty_obs", "observedUsage": {}}]}])
+    assert empty_obs["usage_present"] is False and empty_obs["input_tokens"] == 0, empty_obs
+
+    no_input_obs = extract_metrics(
+        [{"data": [{"type": "assistant", "id": "m_no_in_obs", "observedUsage": {"output": 50}}]}]
+    )
+    assert no_input_obs["usage_present"] is False, no_input_obs
+
+    inclusive_total_obs = extract_metrics(
+        [
+            {
+                "data": [
+                    {
+                        "type": "assistant",
+                        "id": "m_incl_obs",
+                        "observedUsage": {
+                            "inputTotal": 5000,
+                            "cacheRead": 4000,
+                            "cacheWrite": 500,
+                            "output": 100,
+                        },
+                    }
+                ]
+            }
+        ]
+    )
+    assert inclusive_total_obs["usage_present"] is True, inclusive_total_obs
+    assert inclusive_total_obs["input_tokens"] == 500 and inclusive_total_obs["initial_input_tokens"] == 500, inclusive_total_obs
+    assert inclusive_total_obs["cache_read_tokens"] == 4000 and inclusive_total_obs["cache_write_tokens"] == 500, inclusive_total_obs
+
     zero_fresh = extract_metrics(
         [
             {
@@ -1734,12 +2217,52 @@ def self_test() -> int:
             }
         ]
     )
+    assert zero_fresh["usage_present"] is True, zero_fresh
     assert zero_fresh["input_tokens"] == 0 and zero_fresh["initial_input_tokens"] == 0, zero_fresh
     assert zero_fresh["cache_read_tokens"] == 5000, zero_fresh
 
-    # 5. Verify durable SQLite telemetry extraction (core/tool-lens, core/mcp-tools, session.model.selected.1).
+    # 4b. Root-session effort scoping: helper session upserts must NOT overwrite root actual_effort,
+    #     while helper tokens/usage are still counted.
+    helper_scoped = extract_metrics(
+        [
+            {"session": "ses_root", "message": "msg_u1"},
+            {
+                "type": "session.messages.upsert",
+                "sessionID": "ses_root",
+                "data": [
+                    {
+                        "type": "assistant",
+                        "id": "msg_root_1",
+                        "time": {"created": 100.0},
+                        "model": {"providerID": "openai", "id": "gpt-5.4", "variant": "high"},
+                        "tokens": {"input": 1000, "output": 100, "reasoning": 20, "cache": {"read": 0, "write": 0}},
+                        "content": [],
+                    }
+                ],
+            },
+            {
+                "type": "session.messages.upsert",
+                "sessionID": "ses_helper",
+                "data": [
+                    {
+                        "type": "assistant",
+                        "id": "msg_helper_1",
+                        "time": {"created": 150.0},
+                        "model": {"providerID": "openai", "id": "gpt-5.4-mini", "variant": "low"},
+                        "tokens": {"input": 200, "output": 30, "reasoning": 0, "cache": {"read": 0, "write": 0}},
+                        "content": [],
+                    }
+                ],
+            },
+        ]
+    )
+    assert helper_scoped["actual_effort"] == "high", helper_scoped
+    assert helper_scoped["input_tokens"] == 1200 and helper_scoped["output_tokens"] == 130, helper_scoped
+
+    # 5. Verify durable SQLite telemetry extraction including '#' in path (URI escaping).
     with tempfile.TemporaryDirectory(prefix="grapt-ab-sqlite-") as sql_tmp:
-        svc_dir = Path(sql_tmp)
+        svc_dir = Path(sql_tmp) / "svc#hash"
+        svc_dir.mkdir()
         conn = sqlite3.connect(svc_dir / "database.sqlite3")
         try:
             conn.executescript(
@@ -1798,7 +2321,7 @@ def self_test() -> int:
         dur = read_durable_telemetry(svc_dir, "ses_db1")
         assert dur["actual_lens"] == "openai-shell@1+sh", dur
         assert dur["actual_effort"] == "max", dur
-        assert dur["atlas_offered"] is True and dur["mcp_tool_count"] == 2, dur
+        assert dur["atlas_offered"] is True and dur["atlas_source"] == "durable_mcp_catalog" and dur["mcp_tool_count"] == 2, dur
         assert dur["permission_asks"] == 1, dur
 
         # Empty core/mcp-tools records atlas_offered=False and mcp_tool_count=0 (not None).
@@ -2029,13 +2552,13 @@ def self_test() -> int:
     sample_rows = [
         TaskResult(
             "anthropic", "t1", 1, True, 0, 0, 1000, 2, 3, 0, 1, 0, True, 1000, 200, 50, 3000, 800, True, 0.04, None,
-            actual_lens="anthropic@1+sh", actual_effort="medium", atlas_offered=True, mcp_tool_count=1,
+            actual_lens="anthropic@1+sh", actual_effort="medium", atlas_offered=True, atlas_source="durable_mcp_catalog", mcp_tool_count=1,
             initial_input_tokens=700, followup_input_tokens=300, tool_counts={"Bash": 2, "Edit": 1},
             command_launches=2, command_nonzero_exits=1, command_timeouts=0, se_not_found_hits=1,
         ),
         TaskResult(
             "anthropic", "t2", 1, False, 1, 0, 500, 1, 1, 1, 0, 0, True, 500, 100, 25, 400, 0, True, 0.02, "exit 1",
-            actual_lens="anthropic@1+sh", actual_effort="medium", atlas_offered=True, mcp_tool_count=1,
+            actual_lens="anthropic@1+sh", actual_effort="medium", atlas_offered=True, atlas_source="durable_mcp_catalog", mcp_tool_count=1,
             initial_input_tokens=500, followup_input_tokens=0, tool_counts={"Bash": 1},
             command_launches=1, command_nonzero_exits=0, command_timeouts=1, git_missing_hits=2, instruction_dir_hits=1,
         ),
@@ -2092,6 +2615,8 @@ def self_test() -> int:
         "openai/gpt-5.4",
         "bundled_se_present=false",
         "atlas_offered=2/2",
+        "core/mcp-tools",
+        "downstream permission/collision/text-only filtering",
         "non_git_fixture",
         "anthropic@1+sh",
         "Dispatch Err",
@@ -2155,7 +2680,11 @@ def main(argv: list[str] | None = None) -> int:
         "--live-service",
         action="store_true",
         default=False,
-        help="In durable mode, run sequentially against --service directly without cloning OAuth state",
+        help=(
+            "In durable mode, run sequentially against --service directly without "
+            "cloning/duplicating OAuth refresh tokens (Grapt still performs normal "
+            "OAuth token refresh on the live profile)"
+        ),
     )
     parser.add_argument(
         "--reasoning-effort",
