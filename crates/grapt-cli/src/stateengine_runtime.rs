@@ -206,12 +206,41 @@ fn command_name() -> &'static str {
     }
 }
 
-/// A candidate found beside this binary, accepted only when it is a regular,
-/// singly linked file: no symlink, reparse point, or hard-link alias.
-/// Assumes `current_exe` lives in an install directory not shared with
-/// untrusted writers, so the path checked here is the one executed.
+/// Sibling discovery has no release manifest. Neither the entry nor its
+/// containing directory may be replaceable by another unprivileged user.
 fn sibling(current_exe: &Path) -> Option<PathBuf> {
-    let candidate = current_exe.parent()?.join(command_name());
+    let parent = current_exe.parent()?;
+    let directory = std::fs::symlink_metadata(parent).ok()?;
+    if !directory.is_dir() {
+        return None;
+    }
+    let candidate = parent.join(command_name());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        // An anonymous pipe is created under our effective uid. Query its
+        // descriptor without writing a probe into an untrusted directory.
+        let (reader, _writer) = std::io::pipe().ok()?;
+        let uid = rustix::fs::fstat(&reader).ok()?.st_uid;
+        let trusted = |metadata: &std::fs::Metadata| {
+            (metadata.uid() == 0 || metadata.uid() == uid) && metadata.mode() & 0o022 == 0
+        };
+        if !trusted(&directory) || !trusted(&std::fs::symlink_metadata(&candidate).ok()?) {
+            return None;
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        if directory.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return None;
+        }
+    }
+    executable(candidate)
+}
+
+fn executable(candidate: PathBuf) -> Option<PathBuf> {
     let metadata = std::fs::symlink_metadata(&candidate).ok()?;
     if !metadata.is_file() || metadata.file_type().is_symlink() {
         return None;
@@ -236,8 +265,9 @@ fn sibling(current_exe: &Path) -> Option<PathBuf> {
 
 /// A resolved command, holding the installation's shared guard (if any) so
 /// prune cannot retire a bundled payload while it runs.
-pub(crate) struct Resolved {
-    pub(crate) binary: ResolvedBinary,
+#[derive(Debug)]
+pub struct Resolved {
+    pub binary: ResolvedBinary,
     #[cfg(any(target_os = "linux", windows))]
     _guard: Option<grapt_service::installation::PrefixGuard>,
 }
@@ -250,7 +280,11 @@ pub(crate) fn resolve(current_exe: &Path) -> Result<Option<Resolved>, Unavailabl
         Ok(Some((path, guard))) => {
             return Ok(Some(Resolved {
                 binary: ResolvedBinary {
-                    path,
+                    path: executable(path).ok_or_else(|| {
+                        Unavailable::BundledUnresolved(
+                            "the entry must be a regular, singly linked executable".into(),
+                        )
+                    })?,
                     source: BinarySource::Bundled,
                 },
                 _guard: guard,
@@ -267,6 +301,26 @@ pub(crate) fn resolve(current_exe: &Path) -> Result<Option<Resolved>, Unavailabl
         #[cfg(any(target_os = "linux", windows))]
         _guard: None,
     }))
+}
+
+/// Resolve on the durable service's blocking configuration path. The host
+/// must retain the returned lease for the lifetime of its MCP registry.
+pub fn mcp_binary() -> Option<Resolved> {
+    let launch = Launch::current();
+    if launch.disabled.is_some() || grapt_service::launcher_environment::require_unbound().is_err()
+    {
+        return None;
+    }
+    resolve(&launch.current_exe?).ok()?
+}
+
+/// Shared services cannot inherit the launcher's seat. Suppress the unseated
+/// default in such a child, leaving verified Session bindings in control.
+pub(crate) fn prepare_service(command: &mut std::process::Command) {
+    grapt_service::launcher_environment::scrub(command);
+    if grapt_service::launcher_environment::require_unbound().is_err() {
+        command.env(DISABLE_VARIABLE, "1");
+    }
 }
 
 #[derive(Default)]
@@ -514,12 +568,9 @@ impl Autostart {
         Self(tokio::spawn(ensure_running()))
     }
 
-    /// After the interface has closed and released the terminal, report a
-    /// failed start. A start still in progress is left to finish on its own.
+    /// Join the bounded start before runtime teardown so even a short command
+    /// retains the installation lease through child exit and reaping.
     pub async fn finish(self) {
-        if !self.0.is_finished() {
-            return;
-        }
         if let Ok(status) = self.0.await {
             if let Some(notice) = status.notice() {
                 crate::bounded_stderr::write_line_within(

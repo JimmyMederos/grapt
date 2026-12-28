@@ -130,11 +130,72 @@ fn current<S: grapt_session::inbox::ExposedStore>(
     Ok(binding)
 }
 
+/// A seat without a configuration binding still has private connections.
+/// Its identity alone excludes the automatic owner transport, regardless
+/// of the instruction's contents or whether continuity is required.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Revision {
+    Folder,
+    Identity,
+    Bound(u64),
+}
+
+impl Revision {
+    pub(crate) fn resolver(self, registry: &McpRegistry) -> Option<crate::connections::Resolver> {
+        match self {
+            Self::Folder => registry.stateengine_resolver,
+            Self::Identity | Self::Bound(_) => None,
+        }
+    }
+
+    pub(crate) fn runtime_key(self, session: &SessionId, directory: &str) -> String {
+        let sequence = match self {
+            Self::Bound(sequence) => Some(sequence),
+            Self::Folder | Self::Identity => None,
+        };
+        session_key(session, sequence, directory)
+    }
+
+    pub(crate) fn location(
+        self,
+        mcp: &McpRegistry,
+        session: &SessionId,
+        directory: &str,
+    ) -> String {
+        match self {
+            Self::Folder => mcp.session_location(session, None, directory),
+            Self::Identity | Self::Bound(_) => self.runtime_key(session, directory),
+        }
+    }
+}
+
 pub(crate) fn revision<S: grapt_session::inbox::ExposedStore>(
     inbox: &grapt_session::inbox::Inbox<S>,
     session: &SessionId,
-) -> Result<Option<u64>, SessionConfigError> {
-    current(inbox, session).map(|selection| selection.map(|selection| selection.sequence))
+) -> Result<Revision, SessionConfigError> {
+    if let Some(binding) = current(inbox, session)? {
+        return Ok(Revision::Bound(binding.sequence));
+    }
+    let instructions = InstructionService::entries(inbox.store(), session)
+        .map_err(|_| SessionConfigError::IdentityUnreadable)?;
+    Ok(
+        if instructions
+            .iter()
+            .any(|entry| entry.key.as_str() == "stateengine-identity")
+        {
+            Revision::Identity
+        } else {
+            Revision::Folder
+        },
+    )
+}
+
+pub(crate) fn revision_via_writer(
+    gateway: &grapt_session::inbox::InboxGateway,
+    session: &SessionId,
+) -> Result<Revision, SessionConfigError> {
+    let owner = session.clone();
+    gateway.exclusive_blocking(move |inbox| revision(inbox, &owner))?
 }
 
 /// Compare and publish in one writer turn, which a rebind's commit also
@@ -142,7 +203,7 @@ pub(crate) fn revision<S: grapt_session::inbox::ExposedStore>(
 pub(crate) async fn publish_current(
     gateway: &grapt_session::inbox::InboxGateway,
     session: &SessionId,
-    expected: Option<u64>,
+    expected: Revision,
     publish: impl FnOnce() + Send + 'static,
 ) -> Result<(), SessionConfigError> {
     let owner = session.clone();
@@ -307,11 +368,8 @@ pub(crate) fn registry_key(
     session: &SessionId,
     directory: &str,
 ) -> Result<String, SessionConfigError> {
-    let owner = session.clone();
-    let revision = super::read_projection::blocking(|| {
-        gateway.exclusive_blocking(move |inbox| revision(inbox, &owner))
-    })??;
-    Ok(mcp.session_location(session, revision, directory))
+    let revision = super::read_projection::blocking(|| revision_via_writer(gateway, session))?;
+    Ok(revision.location(mcp, session, directory))
 }
 
 /// Refuse a previously planned route before it receives replacement custody.
@@ -328,19 +386,14 @@ pub(crate) fn validate_registry_key_on<S: grapt_session::inbox::ExposedStore>(
     session: &SessionId,
     key: &str,
 ) -> Result<(), SessionConfigError> {
-    let Some(selection) = current(inbox, session)? else {
+    let revision = revision(inbox, session)?;
+    if revision == Revision::Folder {
         return Ok(());
-    };
+    }
     let record = grapt_session::SessionStore::new(inbox.store().connection())
         .record(session)
         .map_err(|_| SessionConfigError::PlacementUnreadable)?;
-    if key
-        != session_key(
-            session,
-            Some(selection.sequence),
-            record.placement.directory(),
-        )
-    {
+    if key != revision.runtime_key(session, record.placement.directory()) {
         return Err(SessionConfigError::Rebound);
     }
     Ok(())

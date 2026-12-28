@@ -111,6 +111,8 @@ fn discovery_runs_only_a_regular_sibling_and_never_a_path_se() -> Result {
     let install = root.join("install");
     let path = root.join("path");
     std::fs::create_dir(&install)?;
+    #[cfg(unix)]
+    std::fs::set_permissions(&install, std::fs::Permissions::from_mode(0o755))?;
     std::fs::create_dir(&path)?;
     let grapt = install.join("grapt");
     std::fs::write(&grapt, b"grapt")?;
@@ -140,6 +142,10 @@ fn discovery_runs_only_a_regular_sibling_and_never_a_path_se() -> Result {
         located(&grapt)?,
         Some((install.join("se"), BinarySource::Sibling))
     );
+    for mode in [0o777, 0o775] {
+        std::fs::set_permissions(&install, std::fs::Permissions::from_mode(mode))?;
+        assert_eq!(located(&grapt)?, None);
+    }
     Ok(())
 }
 
@@ -269,6 +275,8 @@ async fn concurrent_callers_converge_on_one_se_up() -> Result {
     let root = ScratchDir::new("se-converge")?;
     let install = root.join("install");
     std::fs::create_dir(&install)?;
+    #[cfg(unix)]
+    std::fs::set_permissions(&install, std::fs::Permissions::from_mode(0o755))?;
     let grapt = install.join("grapt");
     std::fs::write(&grapt, b"grapt")?;
     fake(&install, &format!("sleep 0.2\nprintf '%s' '{RUNNING}'"))?;
@@ -367,6 +375,8 @@ fn cross_platform_sibling_accepts_single_link_and_refuses_hardlink() -> Result {
     let install = root.join("install");
     let alias_dir = root.join("alias");
     std::fs::create_dir(&install)?;
+    #[cfg(unix)]
+    std::fs::set_permissions(&install, std::fs::Permissions::from_mode(0o755))?;
     std::fs::create_dir(&alias_dir)?;
     let grapt = install.join(if cfg!(windows) { "grapt.exe" } else { "grapt" });
     std::fs::write(&grapt, b"grapt")?;

@@ -439,3 +439,16 @@ fn wait_for(path: &Path) -> TestResult<String> {
     }
     Err(format!("{} never appeared", path.display()).into())
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn run_stateengine_autostart_and_direct_atlas() -> TestResult {
+    let s = Scratch::new()?;
+    let driver =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/stateengine-native/auto_mcp.py");
+    let mut cmd = s.command(Path::new("python3"));
+    cmd.args(["-E", "-B"]).arg(driver).arg(APP);
+    let (status, out, err) = s.finish(cmd)?;
+    assert!(status.success(), "{out}{err}");
+    Ok(())
+}

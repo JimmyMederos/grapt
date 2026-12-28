@@ -65,7 +65,21 @@ mod interface;
 mod process_log;
 mod watcher;
 
+/// Embedded hosts and the standalone service share one installation per
+/// process. Connections can outlive any individual configuration snapshot.
+/// Recheck the executable on each read and never switch away from the
+/// leased payload underneath an existing registry.
+fn stateengine_path() -> Option<std::path::PathBuf> {
+    use grapt_cli::stateengine_runtime::{mcp_binary, Resolved};
+    static INSTALLATION: std::sync::OnceLock<Resolved> = std::sync::OnceLock::new();
+    let current = mcp_binary()?;
+    let binary = current.binary.clone();
+    let leased = INSTALLATION.get_or_init(|| current);
+    (leased.binary == binary).then_some(binary.path)
+}
+
 fn main() {
+    grapt_product::install_stateengine_resolver(stateengine_path);
     let mut raw = std::env::args_os();
     let program = raw.next().unwrap_or_default();
     let arguments: Vec<OsString> = raw.collect();

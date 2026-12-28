@@ -151,6 +151,9 @@ fn spawn_service_owner(
     #[cfg(windows)]
     {
         let mut launch = windows_spawn::Command::new(product_binary);
+        if grapt_service::launcher_environment::require_unbound().is_err() {
+            launch.env(crate::stateengine_runtime::DISABLE_VARIABLE, "1");
+        }
         for (name, _) in std::env::vars_os() {
             if grapt_service::launcher_environment::is_inherited_only_by_its_target(&name) {
                 launch.env_remove(name);
@@ -168,7 +171,7 @@ fn spawn_service_owner(
     #[cfg(not(windows))]
     {
         let mut launch = tokio::process::Command::new(product_binary);
-        grapt_service::launcher_environment::scrub(launch.as_std_mut());
+        crate::stateengine_runtime::prepare_service(launch.as_std_mut());
         launch
             .env(migration.name(), migration.as_str())
             .args(arguments)

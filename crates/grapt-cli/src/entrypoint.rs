@@ -313,8 +313,8 @@ fn is_bundled(program: Option<&std::ffi::OsStr>) -> bool {
 
 /// The interface's own arguments, for a launcher holding a profile and
 /// Session. The interface reports its own usage and refusals.
-/// It starts nothing: only `grapt code`, once the profile is trusted, starts
-/// StateEngine, and this interface uses a host already running.
+/// This interface uses a host already running. The trusted terminal launcher
+/// and non-ephemeral `grapt run` own automatic StateEngine startup.
 async fn interface(arguments: &[String], host: &Host) -> u8 {
     let arguments = arguments.iter().map(std::ffi::OsString::from).collect();
     match crate::client::terminal::interface(arguments, host).await {

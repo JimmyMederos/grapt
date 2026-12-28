@@ -1,6 +1,5 @@
 //! Native operator content reads use the same Session selection as MCP controls.
 use crate::application::{session_catalog, ServerApplication};
-use crate::connections;
 use crate::wire_dto::{decode, invalid};
 use grapt_api::wire::{
     ApplicationFuture, InvalidRequestErrorDto, McpContentRequestDto, McpContentResponseDto,
@@ -106,8 +105,7 @@ async fn content_server(
     server: &str,
 ) -> Result<grapt_extensions::mcp::content::ContentServer, InvalidRequestErrorDto> {
     let directory = &selection.location.directory;
-    let (snapshot, _) =
-        connections::McpSnapshot::read_isolated(&selection.sources, directory).map_err(invalid)?;
+    let (snapshot, _) = selection.snapshot_isolated().map_err(invalid)?;
     snapshot
         .prepare_roots(
             &application.mcp,
@@ -145,11 +143,7 @@ pub(crate) fn all_resources(
         let selection = session_catalog::select(&application, &query)
             .await
             .map_err(invalid)?;
-        let (snapshot, _) = connections::McpSnapshot::read_isolated(
-            &selection.sources,
-            &selection.location.directory,
-        )
-        .map_err(invalid)?;
+        let (snapshot, _) = selection.snapshot_isolated().map_err(invalid)?;
         snapshot
             .prepare_roots(
                 &application.mcp,

@@ -57,6 +57,7 @@ impl InitializedProductionInbox {
     fn mcp_registry(
         &self,
         directory: Option<&Path>,
+        external_host: bool,
         hub: &Arc<DogfoodEventHub>,
     ) -> Result<Arc<mcp::McpRegistry>, ServerRefusal> {
         mcp::registry_with_forms(
@@ -66,7 +67,13 @@ impl InitializedProductionInbox {
             Arc::clone(&self.clock),
             crate::mcp_events::HubEvents::location(Arc::clone(hub)),
         )
-        .map(Arc::new)
+        .map(|mut registry| {
+            if directory.is_some() && !external_host {
+                registry.stateengine_resolver =
+                    crate::connections::STATEENGINE_RESOLVER.get().copied();
+            }
+            Arc::new(registry)
+        })
         .map_err(|error| ServerRefusal::Mcp(Box::new(error)))
     }
 }
@@ -146,7 +153,8 @@ pub(crate) fn open(
         Mode::Ephemeral => (true, false),
     };
     let initialized = initialize_production_inbox(service_root, store, ephemeral)?;
-    let mcp = initialized.mcp_registry((!ephemeral).then_some(service_root), &hub)?;
+    let mcp =
+        initialized.mcp_registry((!ephemeral).then_some(service_root), external_host, &hub)?;
     let sandbox_worktree_notices = initialized.sandbox_worktree_notices(&hub);
     let InitializedProductionInbox {
         owner,

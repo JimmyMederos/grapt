@@ -2592,7 +2592,7 @@
   },
   {
    "file": "crates/grapt-product/src/execution/publication.rs",
-   "line": 405,
+   "line": 421,
    "function": "set",
    "guard": "self.0",
    "kind": "std-lock",
@@ -2609,7 +2609,7 @@
   },
   {
    "file": "crates/grapt-product/src/execution/publication.rs",
-   "line": 415,
+   "line": 431,
    "function": "get",
    "guard": "self.0",
    "kind": "std-lock",
@@ -2626,7 +2626,7 @@
   },
   {
    "file": "crates/grapt-product/src/execution/publication.rs",
-   "line": 426,
+   "line": 442,
    "function": "clear",
    "guard": "self.0",
    "kind": "std-lock",

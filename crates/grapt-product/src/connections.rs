@@ -5,13 +5,25 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
 use grapt_extensions::config_json;
-use grapt_extensions::mcp::McpTimeouts;
+use grapt_extensions::mcp::{Declaration, McpTimeouts};
 #[cfg(test)]
 use grapt_extensions::CatalogEnvironment;
 use grapt_extensions::CatalogSources;
 pub(crate) use grapt_mcp::host::declaration::runtime_declaration;
 
 pub(crate) mod project_approval;
+
+const STATEENGINE: &str = "stateengine";
+const SERVER_LIMIT: usize = 256;
+
+pub(crate) type Resolver = fn() -> Option<std::path::PathBuf>;
+pub(crate) static STATEENGINE_RESOLVER: std::sync::OnceLock<Resolver> = std::sync::OnceLock::new();
+
+/// The unified executable owns installation selection and its lease. Register
+/// its lookup at entry without touching the installation or starting a process.
+pub fn install_stateengine_resolver(resolve: Resolver) {
+    STATEENGINE_RESOLVER.get_or_init(|| resolve);
+}
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum McpDocumentError {
@@ -72,7 +84,10 @@ fn scope_of(origin: grapt_plugin::PluginOrigin) -> ConfigScope {
 
 pub(crate) struct McpSnapshot {
     pub(crate) roots: grapt_extensions::mcp::roots::Config,
-    pub(crate) declared: BTreeMap<String, grapt_extensions::mcp::Declaration>,
+    /// Only this exact launch gets the built-in Atlas tool name. An explicit
+    /// config or runtime replacement keeps ordinary MCP qualification.
+    pub(crate) bundled_stateengine: Option<Declaration>,
+    pub(crate) declared: BTreeMap<String, Declaration>,
     /// Document scope per declared name, filled lockstep with `declared`.
     pub(crate) scope: BTreeMap<String, ConfigScope>,
     pub(crate) codemode_servers: std::collections::BTreeSet<String>,
@@ -127,6 +142,16 @@ fn read_document(
         if name.is_empty() || name.len() > 1024 {
             return Err(McpDocumentError::InvalidServerName);
         }
+        // A repository cannot displace a user opt-out or a Session's
+        // verified seat binding, even if it is read later.
+        if name == STATEENGINE
+            && !grapt_extensions::user_owned(document.origin)
+            && declarations
+                .get(name)
+                .is_some_and(|(_, origin, _)| grapt_extensions::user_owned(*origin))
+        {
+            continue;
+        }
         let fields = value
             .as_object()
             .ok_or(McpDocumentError::ServerDeclarationNotObject)?;
@@ -143,7 +168,7 @@ fn read_document(
         // carrying the credentials and working directory it was
         // written to replace.
         declarations.insert(name.clone(), (fields.clone(), document.origin, index));
-        if declarations.len() > 256 {
+        if declarations.len() > SERVER_LIMIT {
             return Err(McpDocumentError::TooManyServers);
         }
     }
@@ -214,10 +239,37 @@ fn server_map<'c>(
 /// project-blocked state of each.
 #[derive(Default)]
 struct Admitted {
-    declared: BTreeMap<String, grapt_extensions::mcp::Declaration>,
+    declared: BTreeMap<String, Declaration>,
     scope: BTreeMap<String, ConfigScope>,
     codemode_servers: std::collections::BTreeSet<String>,
     blocked: Vec<String>,
+}
+
+/// The server needs the same user directories as the shared host. Keep
+/// MCP's cleared environment for everything else, including seat identity.
+fn stateengine(location: &str, resolver: Resolver) -> Option<Declaration> {
+    let path = crate::commit_executor::blocking(resolver)?;
+    let program = path.to_str().filter(|_| path.is_absolute())?;
+    let directories = if cfg!(windows) {
+        ["USERPROFILE", "LOCALAPPDATA", "APPDATA"]
+    } else {
+        ["HOME", "XDG_DATA_HOME", "XDG_RUNTIME_DIR"]
+    };
+    let environment = directories
+        .into_iter()
+        .filter_map(|key| {
+            let value = std::env::var(key).ok()?;
+            std::path::Path::new(&value)
+                .is_absolute()
+                .then(|| (key.to_owned(), value))
+        })
+        .collect();
+    Some(Declaration::Local {
+        command: vec![program.into(), "mcp".into(), "--stdio".into()],
+        cwd: location.into(),
+        environment,
+        timeouts: McpTimeouts::default(),
+    })
 }
 
 impl Admitted {
@@ -237,17 +289,20 @@ impl Admitted {
                 .transpose()
         };
         let disabled = flag("disabled")?.unwrap_or(false) || flag("enabled")? == Some(false);
+        if disabled && name == STATEENGINE && !grapt_extensions::user_owned(origin) && !approved {
+            self.blocked.push(name);
+            return Ok(());
+        }
         if disabled {
             self.scope.insert(name.clone(), scope_of(origin));
-            self.declared
-                .insert(name, grapt_extensions::mcp::Declaration::Disabled);
+            self.declared.insert(name, Declaration::Disabled);
             return Ok(());
         }
         let declaration =
             grapt_mcp::host::declaration::configured_declaration(location, &name, fields, global)?;
         // Validated like any other, then not started when a project
         // declared it: a malformed one still refuses.
-        if !matches!(declaration, grapt_extensions::mcp::Declaration::Disabled)
+        if !matches!(declaration, Declaration::Disabled)
             && !grapt_extensions::user_owned(origin)
             && !approved
         {
@@ -270,7 +325,12 @@ impl McpSnapshot {
     /// Every declaration must be valid: configuration edits, approvals and
     /// content requests refuse on the first server that does not read.
     pub(crate) fn read(sources: &CatalogSources, location: &str) -> Result<Self, McpSnapshotError> {
-        let (snapshot, invalid) = Self::read_isolated(sources, location)?;
+        Self::strict(Self::read_with(sources, location, None)?)
+    }
+
+    pub(crate) fn strict(
+        (snapshot, invalid): (Self, Vec<InvalidServer>),
+    ) -> Result<Self, McpSnapshotError> {
         match invalid.into_iter().next() {
             Some(server) => Err(server.refusal),
             None => Ok(snapshot),
@@ -280,9 +340,10 @@ impl McpSnapshot {
     /// Discovery's reading: a server whose own declaration refuses is returned
     /// beside the snapshot, so it cannot take every healthy server with it.
     /// A document that cannot be read at all still refuses the whole read.
-    pub(crate) fn read_isolated(
+    pub(crate) fn read_with(
         sources: &CatalogSources,
         location: &str,
+        resolver: Option<Resolver>,
     ) -> Result<(Self, Vec<InvalidServer>), McpSnapshotError> {
         let roots = grapt_extensions::mcp::roots::read_config(sources, location)?;
         // Each declaration keeps the document that made it, so a refusal names
@@ -304,6 +365,9 @@ impl McpSnapshot {
         let approvals = project_approval::Approvals::read(sources, location)?;
         let mut project_servers = BTreeMap::new();
         let mut invalid = Vec::new();
+        let user_stateengine = declarations
+            .get(STATEENGINE)
+            .is_some_and(|(_, origin, _)| grapt_extensions::user_owned(*origin));
         for (name, (mut fields, origin, index)) in declarations {
             let source = &sources.documents[index].source;
             let mut admit = || -> Result<(), McpSnapshotError> {
@@ -332,6 +396,25 @@ impl McpSnapshot {
                 invalid.push(InvalidServer { name, refusal });
             }
         }
+        // Never rescue a malformed user override with an unintended launch.
+        // Approved project declarations (including revocations of enablement)
+        // already occupy their slot. Blocked previews stay visible alongside
+        // the trusted default, but contribute no command, flags or environment.
+        let bundled_stateengine = if admitted.declared.len() < SERVER_LIMIT
+            && !user_stateengine
+            && !admitted.declared.contains_key(STATEENGINE)
+        {
+            resolver.and_then(|resolve| stateengine(location, resolve))
+        } else {
+            None
+        };
+        if let Some(default) = &bundled_stateengine {
+            // Only this implicit declaration bypasses CodeMode discovery.
+            admitted.scope.insert(STATEENGINE.into(), ConfigScope::User);
+            admitted
+                .declared
+                .insert(STATEENGINE.into(), default.clone());
+        }
         let Admitted {
             declared,
             scope,
@@ -341,6 +424,7 @@ impl McpSnapshot {
         Ok((
             Self {
                 roots,
+                bundled_stateengine,
                 declared,
                 scope,
                 codemode_servers,
@@ -375,12 +459,17 @@ impl McpSnapshot {
             .await
     }
 
+    pub(crate) fn is_bundled(&self, name: &str) -> bool {
+        name == STATEENGINE && self.bundled_stateengine.is_some()
+    }
+
     /// Configuration-only rows: name, document scope and disabled state.
     /// Reads no registry, so nothing is started and no transport status is
     /// invented.
     pub(crate) fn configuration_rows(&self) -> Vec<Value> {
         self.declared
             .iter()
+            .filter(|(name, _)| !self.is_bundled(name))
             .map(|(name, declaration)| {
                 debug_assert!(
                     self.scope.contains_key(name),
@@ -393,7 +482,7 @@ impl McpSnapshot {
                 json!({
                     "name": name,
                     "scope": scope,
-                    "disabled": matches!(declaration, grapt_extensions::mcp::Declaration::Disabled),
+                    "disabled": matches!(declaration, Declaration::Disabled),
                 })
             })
             .collect()
@@ -430,7 +519,7 @@ impl McpSnapshot {
                 json!({"name":name, "status":status})
             })
             .collect::<Vec<_>>();
-        rows.extend(self.blocked.iter().filter(|name| !entries.contains_key(*name)).map(|name|
+        rows.extend(self.blocked.iter().filter(|name| self.is_bundled(name) || !entries.contains_key(*name)).map(|name|
             json!({"name":name,"status":{"status":"failed","error":PROJECT_LOCAL_BLOCKED}})
         ));
         rows
@@ -440,17 +529,28 @@ impl McpSnapshot {
         &self,
         entries: &BTreeMap<String, grapt_extensions::mcp::ServerEntry>,
     ) -> Result<Vec<Value>, McpSnapshotError> {
-        let published = grapt_extensions::mcp::tool_definitions(
-            entries,
-            grapt_extensions::tool_names::BUILTIN_TOOL_NAMES,
-        );
+        let builtins = grapt_extensions::tool_names::BUILTIN_TOOL_NAMES;
+        let published = if let Some(default) = &self.bundled_stateengine {
+            grapt_extensions::mcp::tool_definitions_for_session(
+                entries,
+                builtins,
+                false,
+                Some(default),
+            )
+        } else {
+            grapt_extensions::mcp::tool_definitions(entries, builtins)
+        };
         self.servers(entries)
             .into_iter()
             .map(|server| {
                 let name = server["name"]
                     .as_str()
                     .ok_or(McpSnapshotError::UnreadableInspectionServerName)?;
-                let tools = inspection_tools(name, &published);
+                let tools = if server["status"]["error"] == PROJECT_LOCAL_BLOCKED {
+                    Vec::new()
+                } else {
+                    inspection_tools(name, &published)
+                };
                 Ok(json!({"server":server,"tools":tools}))
             })
             .collect()

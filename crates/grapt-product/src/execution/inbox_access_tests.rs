@@ -55,6 +55,9 @@ async fn reads_answer_and_timers_fire_while_every_reader_is_held() -> TestResult
         &dir.path().join("store.sqlite"),
         "saturated",
     )?)?;
+    fixture.on_writer(|inbox| {
+        grapt_session::instruction::InstructionService::ensure_tables(inbox.store_mut())
+    })??;
     let session = session_on(&fixture, dir.path(), &authorities)?;
     let pool = fixture
         .on_writer(|inbox| inbox.store().read_pool())??
@@ -126,7 +129,7 @@ async fn the_continuity_pair_is_read_while_the_writer_is_held() -> TestResult {
         &access,
         Arc::clone(&custody),
         &session,
-        None,
+        crate::application::session_config::Revision::Folder,
     ));
     admit(&mut pairing).await?;
     // The writer runs this after the pair's job. A pair that read custody

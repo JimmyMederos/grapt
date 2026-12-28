@@ -67,6 +67,18 @@ impl Root {
 }
 
 fn session(root: &Root, app: &Arc<ServerApplication>, agent: &str) -> TestResult<SessionId> {
+    with_identity(
+        root,
+        app,
+        json!({"scope":"project","project_id":"fixture","agent_id":agent}),
+    )
+}
+
+fn with_identity(
+    root: &Root,
+    app: &Arc<ServerApplication>,
+    identity: Value,
+) -> TestResult<SessionId> {
     let seed = grapt_session::SessionSeed::new(
         ProjectId::new("prj_config").ok_or("project")?,
         root.path.join("project").to_str().ok_or("path")?,
@@ -77,7 +89,7 @@ fn session(root: &Root, app: &Arc<ServerApplication>, agent: &str) -> TestResult
         session.clone(),
         InstructionKey::new("stateengine-identity").ok_or("key")?,
     );
-    let entry = json!({"scope":"project","project_id":"fixture","agent_id":agent}).to_string();
+    let entry = identity.to_string();
     let created_ms = app.clock.now().as_millis();
     app.on_writer(move |inbox| {
         InstructionService::put_entry(inbox.store_mut(), &owner, &key, &entry, created_ms)
@@ -230,7 +242,7 @@ async fn assert_only_current_binding_publishes(
     assert!(publish_current(
         &app.inbox_gateway(),
         alice,
-        Some(prior.sequence),
+        Revision::Bound(prior.sequence),
         move || { stale.store(true, Ordering::SeqCst) }
     )
     .await
@@ -244,7 +256,7 @@ async fn assert_only_current_binding_publishes(
     publish_current(
         &app.inbox_gateway(),
         alice,
-        Some(replaced.sequence),
+        Revision::Bound(replaced.sequence),
         move || current.store(true, Ordering::SeqCst),
     )
     .await?;
@@ -644,5 +656,43 @@ async fn scoped_content_keeps_startup_directory_and_refresh_namespace_distinct()
         host.stop().await,
         grapt_api::ApiHostExit::StoppedGracefully { .. }
     ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn stateengine_identity_without_binding_excludes_the_owner_catalog() -> TestResult {
+    let root = Root::new()?;
+    let (app, _driver) = root.open()?;
+    let mut registry = grapt_extensions::mcp::registry(Arc::new(grapt_store::SystemClock))?;
+    registry.stateengine_resolver = Some(|| std::env::current_exe().ok());
+    let directory = root.path.join("project");
+    let location = directory.to_str().ok_or("directory")?;
+    let folder = grapt_extensions::mcp::folder_key(location);
+    for id in [
+        session(&root, &app, "agent")?,
+        with_identity(&root, &app, json!({"scope":"incognito"}))?,
+    ] {
+        assert!(binding(&app, &id)?.is_none());
+        let revision = revision_via_writer(&app.inbox_gateway(), &id)?;
+        let sources = project_sources(&app, &root, &id)?;
+        let read = |scope: Revision| {
+            crate::connections::McpSnapshot::read_with(
+                &sources,
+                location,
+                scope.resolver(&registry),
+            )
+        };
+        assert!(read(Revision::Folder)?.0.is_bundled("stateengine"));
+        assert!(!read(revision)?.0.declared.contains_key("stateengine"));
+        let query = serde_json::from_value(json!({"session":id.as_str()}))?;
+        let selected = crate::application::session_catalog::select(&app, &query).await?;
+        assert_eq!(selected.registry_key, project_key(&app, &root, &id)?);
+        assert_ne!(selected.registry_key, folder);
+        assert!(
+            publish_current(&app.inbox_gateway(), &id, Revision::Folder, || {})
+                .await
+                .is_err()
+        );
+    }
     Ok(())
 }

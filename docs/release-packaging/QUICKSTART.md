@@ -368,9 +368,18 @@ existing account directory and makes no provider call. The chosen account is use
 when you submit work. Setup refuses an existing destination. If setup fails after
 creating a profile, preserve it and choose another unused destination.
 
-Local MCP servers named `stateengine` load schemas only when needed by default.
-Set `"codemode": false` on that declaration to offer its tools directly. Other
-local MCP servers opt in with `"codemode": true` under `mcp`. Tools are discovered through
+The terminal and non-ephemeral `grapt run` start the shared StateEngine host
+when Grapt finds a bundled or adjacent `se` executable. Grapt offers its MCP
+tools directly, including `stateengine_atlas` when available. To turn off both
+automatic features, set `GRAPT_DISABLE_STATEENGINE_AUTOSTART=1` before starting
+Grapt and its service. Debug builds require `GRAPT_STATEENGINE_AUTOSTART=1`.
+When a StateEngine seat launches a service, Grapt omits the automatic MCP
+server. A verified session binding supplies that seat’s tools and identity.
+
+Your own `mcp.stateengine` declaration replaces the default completely. To
+disable just that MCP server, put `{"mcp":{"stateengine":{"enabled":false}}}`
+in your user configuration. Explicit MCP declarations load schemas on demand
+unless you set `"codemode": false` to offer tools directly. Discover tools through
 `execute`: `return catalog.search("query")` finds names and short descriptions,
 and `return catalog.describe("tool_name")` returns the argument schema. Calls use
 `await tools["tool_name"](arguments)` with the same permission checks. Discovery

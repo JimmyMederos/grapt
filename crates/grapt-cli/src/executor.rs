@@ -417,7 +417,7 @@ async fn embedded_client_mode_with(
     let migration = crate::discovery::MigrationLaunch::mint()
         .map_err(|error| CommandFailure::caused_by(ExitClass::Child, error))?;
     let mut launch = tokio::process::Command::new(server.binary());
-    grapt_service::launcher_environment::scrub(launch.as_std_mut());
+    crate::stateengine_runtime::prepare_service(launch.as_std_mut());
     forward_request_overrides(&mut launch, None, context_compiler)?;
     let mut child = launch
         .env(migration.name(), migration.as_str())

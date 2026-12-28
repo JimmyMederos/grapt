@@ -26,6 +26,7 @@ pub(super) async fn readmit(
     // async worker that drives this call.
     let (reader, writer) = (source.clone(), gateway.clone());
     let (owner, key) = (session.clone(), location.to_owned());
+    let resolver = registry.stateengine_resolver;
     let (placement, snapshot) = tokio::task::spawn_blocking(move || {
         let placement = reader
             .project({
@@ -39,6 +40,8 @@ pub(super) async fn readmit(
                 }
             })
             .map_err(drop)??;
+        let revision = session_config::revision_via_writer(&writer, &owner).map_err(drop)?;
+        let resolver = resolver.filter(|_| revision == session_config::Revision::Folder);
         let sources = session_config::sources_via_gateway(
             &writer,
             &owner,
@@ -47,7 +50,7 @@ pub(super) async fn readmit(
         )
         .map_err(drop)?;
         let (snapshot, _) =
-            McpSnapshot::read_isolated(&sources, placement.directory()).map_err(drop)?;
+            McpSnapshot::read_with(&sources, placement.directory(), resolver).map_err(drop)?;
         Ok::<_, ()>((placement, snapshot))
     })
     .await

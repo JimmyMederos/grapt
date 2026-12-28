@@ -520,6 +520,8 @@ pub(crate) struct LocationConnections {
 /// exists right now rather than that one once did.
 #[derive(Debug)]
 pub struct McpRegistry {
+    /// Installation lookup granted only to standalone durable hosts at composition.
+    pub stateengine_resolver: Option<fn() -> Option<std::path::PathBuf>>,
     roots_authority: Arc<std::sync::Mutex<roots::Authority>>,
     resource_states: std::sync::Mutex<Vec<std::sync::Weak<subscriptions::State>>>,
     resources_closing: std::sync::atomic::AtomicBool,
@@ -576,6 +578,7 @@ impl McpRegistry {
         clock: Arc<dyn grapt_types::ClockAuthority + Send + Sync>,
     ) -> Self {
         Self {
+            stateengine_resolver: None,
             roots_authority: Arc::default(),
             resource_states: std::sync::Mutex::new(Vec::new()),
             resources_closing: std::sync::atomic::AtomicBool::new(false),

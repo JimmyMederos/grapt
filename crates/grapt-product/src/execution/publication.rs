@@ -141,7 +141,7 @@ impl LiveExecutor {
     async fn published_tools_for(
         &self,
         session: &SessionId,
-        revision: Option<u64>,
+        revision: session_config::Revision,
     ) -> (mcp::PublishedTools, Option<Vec<Unavailable>>) {
         // Everything that reads configuration is done and DROPPED before the
         // await. `with_status` may start a child process, so this future
@@ -173,17 +173,18 @@ impl LiveExecutor {
         let (
             connections::McpSnapshot {
                 declared,
+                bundled_stateengine,
                 roots,
                 codemode_servers,
                 blocked,
                 ..
             },
             invalid,
-        ) = match self.read_snapshot(session, &directory) {
+        ) = match self.read_snapshot(session, &directory, revision) {
             Ok(read) => read,
             Err(source) => return refused(Some(vec![source])),
         };
-        let location = self.mcp.session_location(session, revision, &directory);
+        let location = revision.location(&self.mcp, session, &directory);
         if let Err(reason) = self
             .mcp
             .configure_roots(&location, &roots, &declared, roots_revision)
@@ -195,7 +196,12 @@ impl LiveExecutor {
             )]));
         }
         let project = |entries: &BTreeMap<String, mcp::ServerEntry>, pending: &[String]| {
-            project_catalog(entries, pending, required_continuity)
+            project_catalog(
+                entries,
+                pending,
+                required_continuity,
+                bundled_stateengine.as_ref(),
+            )
         };
         let (mut published, mut unavailable) = if required_continuity {
             self.mcp
@@ -235,6 +241,7 @@ impl LiveExecutor {
         &self,
         session: &SessionId,
         directory: &str,
+        revision: session_config::Revision,
     ) -> Result<(connections::McpSnapshot, Vec<Unavailable>), Unavailable> {
         // A source that cannot be read refuses, as every other reader
         // does: publishing nothing silently looked like no MCP at all.
@@ -242,6 +249,9 @@ impl LiveExecutor {
         // fail the turn's MCP refresh.
         let gateway = self.location.access.gateway();
         let sources = crate::application::read_projection::blocking(|| {
+            if session_config::revision_via_writer(&gateway, session)? != revision {
+                return Err(session_config::SessionConfigError::ChangedDuringPublication);
+            }
             session_config::sources_with(
                 || session_config::current_via_writer(&gateway, session),
                 session,
@@ -257,10 +267,11 @@ impl LiveExecutor {
         })?;
         // The refusal is this product's own wording, which names config
         // keys and server names but never a configured value.
-        let (snapshot, invalid) = connections::McpSnapshot::read_isolated(&sources, directory)
-            .map_err(|refusal| {
-                Unavailable::new("MCP configuration", &format!("{CONFIG_REFUSED}{refusal}"))
-            })?;
+        let (snapshot, invalid) =
+            connections::McpSnapshot::read_with(&sources, directory, revision.resolver(&self.mcp))
+                .map_err(|refusal| {
+                    Unavailable::new("MCP configuration", &format!("{CONFIG_REFUSED}{refusal}"))
+                })?;
         let invalid = invalid
             .into_iter()
             .map(|server| {
@@ -277,9 +288,14 @@ pub(crate) fn project_catalog(
     entries: &BTreeMap<String, mcp::ServerEntry>,
     pending: &[String],
     required_continuity: bool,
+    bundled_stateengine: Option<&mcp::Declaration>,
 ) -> (mcp::PublishedTools, Vec<Unavailable>) {
-    let mut published =
-        mcp::tool_definitions_for_session(entries, tools::BUILTIN_TOOL_NAMES, required_continuity);
+    let mut published = mcp::tool_definitions_for_session(
+        entries,
+        tools::BUILTIN_TOOL_NAMES,
+        required_continuity,
+        bundled_stateengine,
+    );
     let mut unavailable = Vec::new();
     let mut settled = !published.routes.is_empty();
     for (name, entry) in entries {
@@ -472,7 +488,7 @@ pub(super) async fn continuity_pairing(
     access: &super::InboxAccess,
     custody: Arc<std::sync::Mutex<crate::application::session_capabilities::SessionCapabilities>>,
     session: &SessionId,
-    revision: Option<u64>,
+    revision: session_config::Revision,
 ) -> Option<(bool, Option<Arc<std::sync::atomic::AtomicBool>>)> {
     let session = session.clone();
     access

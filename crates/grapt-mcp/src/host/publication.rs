@@ -11,10 +11,12 @@ use crate::{DiscoveredTool, McpToolName};
 use grapt_provider::ToolDefinition;
 
 /// Application-owned metadata policy applied before aggregate publication bounds.
-pub trait PublicationPolicy {
+pub trait PublicationPolicy<L> {
     fn max_tools(&self) -> usize;
     fn max_schema_bytes(&self) -> usize;
     fn max_description_bytes(&self) -> usize;
+    /// Use one identity for collision checks, model definitions and routes.
+    fn name(&self, entry: &ConnectedCatalog<'_, L>, tool: &McpToolName) -> String;
     fn description(&self, server: &str, tool: &DiscoveredTool) -> Option<String>;
 }
 
@@ -154,14 +156,12 @@ pub struct ConnectedCatalog<'a, L> {
 pub fn tool_definitions_from<L: Clone>(
     connected: &[ConnectedCatalog<'_, L>],
     builtins: &[&str],
-    policy: &impl PublicationPolicy,
+    policy: &impl PublicationPolicy<L>,
 ) -> PublishedTools<L> {
     let mut claims: BTreeMap<String, usize> = BTreeMap::new();
     for entry in connected {
         for tool in entry.catalog {
-            *claims
-                .entry(qualified_tool_name(entry.server, tool.name().as_str()))
-                .or_default() += 1;
+            *claims.entry(policy.name(entry, tool.name())).or_default() += 1;
         }
     }
 
@@ -170,7 +170,7 @@ pub fn tool_definitions_from<L: Clone>(
     let mut stopped = false;
     for entry in connected {
         for tool in entry.catalog {
-            let name = qualified_tool_name(entry.server, tool.name().as_str());
+            let name = policy.name(entry, tool.name());
             let withheld = WithheldTool {
                 server: entry.server.to_owned(),
                 name: name.clone(),
