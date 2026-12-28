@@ -13,6 +13,31 @@ pub(super) struct ToolOfferings {
     pub(super) text_only: bool,
     pub(super) policy: Option<crate::permission_preset::ResolvedPolicy>,
     pub(super) shell_description: Option<String>,
+    stateengine_cli: bool,
+}
+
+impl super::ProductPlan {
+    pub(crate) fn with_shell_environment(
+        mut self,
+        environment: crate::tools::shell_environment::Environment,
+    ) -> Self {
+        // Only the resolver-backed launch of this exact server and original
+        // tool gets the unqualified name. A configured "atlas" can produce the
+        // same wire spelling but never establishes CLI authority.
+        self.offerings.stateengine_cli = self
+            .offerings
+            .published
+            .routes
+            .get("stateengine_atlas")
+            .is_some_and(|route| {
+                route.server == "stateengine"
+                    && route.tool.as_str() == "stateengine_atlas"
+                    && crate::commit_executor::blocking(|| {
+                        environment.calls_stateengine(std::path::Path::new(&route.launch.program))
+                    })
+            });
+        self.with_shell_description(crate::tools::exec_description(&environment))
+    }
 }
 
 impl ToolOfferings {
@@ -22,6 +47,7 @@ impl ToolOfferings {
             text_only: false,
             policy: None,
             shell_description: None,
+            stateengine_cli: false,
         }
     }
 
@@ -58,13 +84,57 @@ impl ToolOfferings {
             .map_err(|detail| PlanRefusal::new(detail.to_string(), None))?
             .into_iter()
             .filter(|tool| match eligibility(tool) {
-                Eligibility::Eligible => true,
+                Eligibility::Eligible => {
+                    !self.stateengine_route(&tool.name)
+                        || (!self.text_only
+                            && self
+                                .policy
+                                .as_ref()
+                                .is_none_or(|policy| !policy.withholds(&tool.name)))
+                }
                 Eligibility::Excluded(reason) => {
                     excluded.push((tool.name.clone(), reason.as_str()));
                     false
                 }
             })
             .collect())
+    }
+
+    pub(super) fn stateengine_route(&self, name: &str) -> bool {
+        self.published
+            .routes
+            .get(name)
+            .is_some_and(|route| route.server == "stateengine")
+    }
+
+    pub(super) fn stateengine(
+        &self,
+        offered: &[ToolDefinition],
+    ) -> grapt_extensions::instructions::StateEngine {
+        let mut peer = grapt_extensions::instructions::StateEngine::default();
+        if self.text_only || self.published.refresh_failed {
+            return peer;
+        }
+        for tool in offered {
+            let Some(route) = self
+                .published
+                .routes
+                .get(&tool.name)
+                .filter(|route| route.server == "stateengine")
+            else {
+                continue;
+            };
+            if matches!(route.tool.as_str(), "stateengine_atlas" | "atlas") {
+                peer.atlas = Some(tool.name.clone());
+            }
+            peer.tools.push(tool.name.clone());
+        }
+        peer.cli = self.stateengine_cli
+            && peer.tools.iter().any(|name| name == "stateengine_atlas")
+            && self.policy.as_ref().is_none_or(|policy| {
+                crate::tools::selection::policy_permits_builtin(policy, "shell")
+            });
+        peer
     }
 
     pub(super) fn mcp_guidance(&self) -> Result<String, PlanRefusal> {
@@ -91,7 +161,12 @@ impl ToolOfferings {
             tool.description = Some(description.clone());
         }
         let frozen = instructions.and_then(|instructions| instructions.tools.frozen.as_deref());
-        let catalog = if self.published.refresh_failed {
+        let stateengine =
+            instructions.and_then(|instructions| instructions.tools.stateengine.as_deref());
+        // Before the first separate peer record the whole recorded header
+        // still belongs to the old prefix, including a possible empty list.
+        let legacy = instructions.is_some() && stateengine.is_none();
+        let catalog = if self.published.refresh_failed || legacy {
             frozen.unwrap_or_default()
         } else {
             // A newly available peer or a list change can change membership
@@ -103,6 +178,7 @@ impl ToolOfferings {
         let external: Vec<ToolDefinition> = catalog
             .iter()
             .cloned()
+            .chain(stateengine.unwrap_or_default().iter().cloned())
             .chain(live(&self.published).cloned())
             .collect();
         // Apply case-insensitive external collision filtering for closed or

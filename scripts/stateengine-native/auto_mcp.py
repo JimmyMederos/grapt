@@ -30,7 +30,7 @@ def profile(root, endpoint):
     return root
 
 
-def service_checks(app, env, repo, service, external):
+def service_checks(app, env, repo, service, external, requests):
     """Exercise service composition, migration, inspection and user edits over HTTP."""
     command = [app, 'serve-service', '--service', service, '--port', '0']
     if external:
@@ -63,6 +63,10 @@ def service_checks(app, env, repo, service, external):
             rows = api('inspect')
             if external:
                 assert not rows and not (repo.parent / 'calls').exists(), rows
+                result = subprocess.run([app, 'run', '--service', service, 'hello'], cwd=repo,
+                                        env=env, capture_output=True, timeout=45)
+                assert result.returncode == 0 and requests, result
+                check_prompt(requests, 'external', False)
                 return
             live = [r for r in rows if r['server']['status']['status'] == 'connected']
             assert len(live) == 1 and live[0]['tools'] == [{'name': 'stateengine_atlas'}], rows
@@ -87,6 +91,16 @@ def exercise(app, mode):
     root = app.parent
     environment = dict(TMPDIR=str(root), PATH='/usr/bin:/bin', HOME=str(root / 'home'), TOKIO_WORKER_THREADS='2',
                        GRAPT_STATEENGINE_AUTOSTART='1', GRAPT_TEST_PRIVATE='hidden')
+    packaged = mode in ('enabled', 'on-path', 'shadowed', 'filtered')
+    if mode in ('on-path', 'shadowed', 'filtered', 'disabled', 'seat', 'opt-out'):
+        environment['PATH'] = f"{root}:" + environment['PATH']
+    if mode == 'shadowed':
+        shadow = root / 'shadow'
+        shadow.mkdir()
+        (shadow / 'se').symlink_to('/bin/false')
+        environment['PATH'] = f"{shadow}:" + environment['PATH']
+    elif mode == 'filtered':
+        environment['GRAPT_CONFIG_CONTENT'] = '{"shell_environment_policy":{"exclude":["PATH"]}}'
     repo = root / mode
     environment['GIT_CEILING_DIRECTORIES'] = str(root)
     subprocess.run(['git', 'init', '--quiet', repo], cwd=root, env=environment, check=True, timeout=10)
@@ -114,14 +128,14 @@ def exercise(app, mode):
     def dispatch(path, headers, body):
         assert path == '/v1/responses', path
         requests.append(body)
-        if mode == 'enabled' and len(requests) == 1:
+        if packaged and len(requests) == 1:
             return calls([('atlas-request', 'stateengine_atlas', {})])
         return text('done')
 
     with Server(0, dispatch) as server:
         service = profile(root / ('profile-' + mode), server.endpoint)
         if mode in ('external', 'blocked', 'standalone'):
-            return service_checks(app, environment, repo, service, mode == 'external')
+            return service_checks(app, environment, repo, service, mode == 'external', requests)
         if mode == 'remote':
             # Reserve a loopback port without listening, so the authenticated
             # request fails after the remote client has been constructed.
@@ -149,18 +163,32 @@ def exercise(app, mode):
         result = subprocess.run(command + extra + ['--dangerously-bypass-permissions', 'hello'],
                                 cwd=repo, env=environment, timeout=45, capture_output=True)
         assert result.returncode == 0 and requests and not server.errors, (mode, result, server.errors)
-    offered = {tool.get('name') for tool in requests[0]['tools']}
-    assert ('stateengine_atlas' in offered) == (mode == 'enabled'), (mode, offered, result.stderr)
-    if mode == 'enabled':
-        assert len(requests) == 2 and 'atlas-fixture-result' in json.dumps(requests[1]['input'])
+    check_prompt(requests, mode, packaged)
     log = root / 'calls'
-    if mode in ('disabled', 'volatile'):
+    if mode in ('no-peer', 'disabled', 'volatile'):
         assert not log.exists(), mode
         return
     invocations = log.read_text().splitlines()
     assert invocations.count('up --json') == 1 and (root / 'started').exists(), (mode, invocations)
     assert ('mcp --stdio' in invocations) == (mode not in ('seat', 'opt-out')), (mode, invocations)
-    assert (root / 'listed').exists() == (mode in ('enabled', 'empty')), mode
+    assert (root / 'listed').exists() == (packaged or mode == 'empty'), mode
+
+
+def check_prompt(requests, mode, packaged):
+    offered = {tool.get('name') for tool in requests[0]['tools']}
+    assert ('stateengine_atlas' in offered) == packaged, (mode, offered)
+    prefix = requests[0]['input']
+    prompt = json.dumps(prefix)
+    if packaged:
+        assert 'StateEngine MCP tools: `stateengine_atlas`' in prompt, (mode, prompt)
+        assert len(requests) == 2 and 'atlas-fixture-result' in json.dumps(requests[1]['input'])
+        assert requests[1]['tools'] == requests[0]['tools'], mode
+        assert requests[1]['input'][:len(prefix)] == prefix, mode
+    else:
+        assert 'stateengine_atlas' not in prompt and 'StateEngine' not in prompt, (mode, prompt)
+        assert 'core/stateengine' not in prompt, (mode, prompt)
+    for command in ('se atlas', 'se delegate', 'se launch', 'se watch', 'se msg'):
+        assert (command in prompt) == (mode == 'on-path'), (mode, command, prompt)
 
 
 if __name__ == '__main__':
@@ -169,10 +197,12 @@ if __name__ == '__main__':
         (root / 'home').mkdir()
         binary = root / 'grapt'
         shutil.copy(sys.argv[1], binary)
+        exercise(binary, 'no-peer')
         peer = root / 'se'
         shutil.copyfile(Path(__file__).with_name('auto_mcp_peer.py'), peer)
         peer.chmod(0o700)
-        for case in ('refused', 'enabled', 'disabled', 'volatile', 'opt-out', 'seat', 'empty',
+        for case in ('refused', 'enabled', 'on-path', 'shadowed', 'filtered',
+                     'disabled', 'volatile', 'opt-out', 'seat', 'empty',
                      'fail', 'bidi', 'remote', 'external', 'standalone', 'blocked'):
             try:
                 exercise(binary, case)

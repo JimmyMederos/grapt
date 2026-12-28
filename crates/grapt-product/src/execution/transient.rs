@@ -274,9 +274,9 @@ impl LiveExecutor {
         .await
         .map_err(TransientGenerationError::Instructions)?;
         Ok(plan
-            .with_shell_description(
+            .with_shell_environment(
                 self.location
-                    .shell_description(Path::new(record.placement.directory()))?,
+                    .shell_environment(Path::new(record.placement.directory()))?,
             )
             .with_instructions(EffectiveInstructions {
                 roots,

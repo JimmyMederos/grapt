@@ -9,8 +9,9 @@ pub(super) struct InstructionRefresh {
     pub(super) skill_guidance: SourceObservation,
     pub(super) project_memory: ProjectMemoryLoad,
     pub(super) notices: [Option<String>; 2],
-    pub(super) catalog: Vec<SourceObservation>,
-    pub(super) catalog_failed: bool,
+    pub(super) catalog: Option<tool_epoch::Catalog>,
+    pub(super) stateengine: StateEngine,
+    pub(super) mcp_guidance: Option<SourceObservation>,
     pub(super) environment: String,
     pub(super) agents: String,
     pub(super) lens: LensChoice,
@@ -31,7 +32,8 @@ impl InstructionRefresh {
             project_memory,
             notices,
             catalog,
-            catalog_failed,
+            stateengine,
+            mcp_guidance,
             environment,
             agents,
             lens,
@@ -52,10 +54,12 @@ impl InstructionRefresh {
         recorded_keys.push(memory_key.clone());
         let lens_index = recorded_keys.len();
         recorded_keys.push(LensEpoch::key()?);
+        recorded_keys.push(key(tool_epoch::STATEENGINE)?);
         let (memory_content, memory_unavailable) = match project_memory {
             ProjectMemoryLoad::Loaded(content) => (content, None),
             ProjectMemoryLoad::Unavailable(reason) => (None, Some(reason)),
         };
+        let catalog_failed = catalog.as_ref().is_some_and(|catalog| catalog.failed);
         let refreshed =
             InstructionService::refresh_recorded(store, &session, &recorded_keys, |recorded| {
                 Ok::<_, RefreshError>(RefreshInput {
@@ -80,6 +84,7 @@ impl InstructionRefresh {
                             },
                             skill_guidance,
                         ];
+                        observations.extend(mcp_guidance);
                         append_recorded_observations(
                             &mut observations,
                             recorded,
@@ -87,7 +92,7 @@ impl InstructionRefresh {
                             (memory_key, memory_content),
                             date,
                             (agents, catalog),
-                            interactive,
+                            (interactive, stateengine),
                         )?;
                         observations
                     },
@@ -135,8 +140,8 @@ fn append_recorded_observations(
     (builtin_len, lens_index, lens): (usize, usize, LensChoice),
     (memory_key, memory_content): (InstructionKey, Option<String>),
     date: String,
-    (agents, catalog): (String, Vec<SourceObservation>),
-    interactive: bool,
+    (agents, catalog): (String, Option<tool_epoch::Catalog>),
+    (interactive, stateengine): (bool, StateEngine),
 ) -> Result<(), RefreshError> {
     let epoch_recorded = recorded.get(..builtin_len).unwrap_or(recorded);
     let builtin_epoch = BuiltinEpoch::from_recorded(epoch_recorded);
@@ -168,15 +173,28 @@ fn append_recorded_observations(
         key: key("core/agent-guidance")?,
         value: InstructionValue::Text(agent_guidance),
     });
-    // Both are cached ahead of the conversation, so an open Session keeps what
-    // it recorded when Grapt is upgraded and neither gains nor loses either
-    // until its next epoch, or until its lens makes the recorded base wrong.
+    // An upgrade alone must not replace cached instructions. Only an epoch
+    // boundary or a lens that invalidates the recorded base can move them.
     let holds = lens_epoch.keeps_guidance(recorded_lens, effective_pin)
         && BuiltinEpoch::holds_base(epoch_recorded, effective_pin);
     observations.extend(builtin_epoch.observations_for_lens(effective_pin, holds)?);
-    // A request that changes the prefix anyway may bring the surface with it.
+    // A lens change starts a new prefix without resetting the journal's
+    // epoch. Install or withdraw the paired guidance and header immediately.
     let changes_prefix = lens_epoch.moved_from(recorded_lens)
         || (!holds && builtin_epoch.replaces_base(epoch_recorded, effective_pin));
+    let guidance = stateengine
+        .guidance(effective_pin)
+        .map(InstructionValue::Text);
+    let source = key("core/stateengine")?;
+    observations.push(match (guidance, changes_prefix) {
+        (Some(value), true) => SourceObservation::Available { key: source, value },
+        (Some(value), false) => SourceObservation::AvailableAtEpochStart { key: source, value },
+        (None, true) => SourceObservation::Removed { key: source },
+        (None, false) => SourceObservation::RemovedAtEpochStart { key: source },
+    });
+    if let Some(catalog) = catalog {
+        observations.extend(catalog.observations(recorded.get(lens_index + 1), changes_prefix)?);
+    }
     let key = key("core/surface")?;
     let value = InstructionValue::Text(SURFACE.to_owned());
     observations.push(match (interactive, changes_prefix) {
@@ -192,7 +210,6 @@ fn append_recorded_observations(
     {
         observations.push(obs);
     }
-    observations.extend(catalog);
     Ok(())
 }
 
@@ -340,8 +357,8 @@ mod tests {
                 ),
                 (mem_key.clone(), None),
                 "2026-12-22".to_owned(),
-                (raw_agents.to_owned(), Vec::new()),
-                false,
+                (raw_agents.to_owned(), None),
+                Default::default(),
             )?;
             Ok(obs)
         };
@@ -397,8 +414,8 @@ mod tests {
             ),
             (mem_key, None),
             "2026-12-23".to_owned(),
-            (raw_agents.to_owned(), Vec::new()),
-            false,
+            (raw_agents.to_owned(), None),
+            Default::default(),
         )?;
         assert!(obs_moved.iter().any(|o| matches!(
             o,

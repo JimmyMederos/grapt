@@ -18,11 +18,11 @@ use grapt_extensions::instructions::tool_epoch;
 #[cfg(test)]
 mod tool_epoch {
     pub(super) use grapt_extensions::instructions::testkit::tool_epoch::FROZEN;
-    pub(super) use grapt_extensions::instructions::tool_epoch::observations;
+    pub(super) use grapt_extensions::instructions::tool_epoch::{Catalog, STATEENGINE};
 }
 use grapt_extensions::instructions::{
     ambient_observation, bounded_reason, epoch, key, render_skills, AmbientObservation,
-    MAX_INSTRUCTION_BYTES, SURFACE,
+    StateEngine, MAX_INSTRUCTION_BYTES, SURFACE,
 };
 pub(super) use grapt_extensions::instructions::{epoch_update, PreparedInstructions, RefreshError};
 pub(crate) use grapt_extensions::instructions::{
@@ -224,7 +224,7 @@ impl EffectiveInstructions {
     pub(super) fn refresh_with_catalog(
         &self,
         tools: Option<(&[grapt_provider::ToolDefinition], bool)>,
-        mcp_guidance: Option<&str>,
+        guidance: Option<(&str, StateEngine)>,
         lens: LensChoice,
     ) -> Result<PreparedInstructions, RefreshError> {
         // File I/O precedes the synchronous Session-owned journal transaction.
@@ -233,13 +233,15 @@ impl EffectiveInstructions {
                 Ok::<_, RefreshError>((self.roots.ambient()?, self.roots.skill_guidance()?))
             })?;
         let ambient_notice = ambient.notice();
-        let mut catalog = Vec::new();
+        let mut catalog = None;
+        let mut stateengine = StateEngine::default();
+        let mut mcp_guidance = None;
         if let Some((tools, failed)) = tools {
-            catalog.extend(tool_epoch::observations(tools, failed)?);
-            if let Some(guidance) = mcp_guidance {
+            if let Some((guidance, offered)) = guidance {
+                stateengine = offered;
                 // Only currently authorized live routes can contribute guidance.
                 let key = key("core/mcp-guidance")?;
-                catalog.push(if guidance.is_empty() {
+                mcp_guidance = Some(if guidance.is_empty() {
                     SourceObservation::Removed { key }
                 } else {
                     SourceObservation::Available {
@@ -248,6 +250,7 @@ impl EffectiveInstructions {
                     }
                 });
             }
+            catalog = Some(tool_epoch::Catalog::new(tools, failed, &stateengine)?);
         }
         // Only the Session ID differs between two fresh Sessions of one
         // project. It is its own source, session/id, which sorts after every
@@ -270,7 +273,8 @@ impl EffectiveInstructions {
             project_memory: self.roots.project_memory.clone(),
             notices: [ambient_notice, skill_notice],
             catalog,
-            catalog_failed: tools.is_some_and(|(_, failed)| failed),
+            stateengine,
+            mcp_guidance,
             environment,
             agents: self.roots.agents.clone(),
             lens,

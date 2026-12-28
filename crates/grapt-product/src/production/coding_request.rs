@@ -112,8 +112,8 @@ impl ProductPlan {
         // turn. Each exclusion is reported once per catalog revision.
         let lens = self.lens_choice(target);
         let mut excluded = self.offerings.withheld_by_catalog();
-        let offered = self.offerings.eligible_offered(&mut excluded)?;
-        let instructions = self.refresh_instructions(&offered, lens)?;
+        let mut offered = self.offerings.eligible_offered(&mut excluded)?;
+        let instructions = self.refresh_instructions(&mut offered, lens)?;
         let (mut compiled_lens, mut tools, excluded_replacements) =
             self.request_tools(lens, instructions.as_ref(), &offered, &mut excluded)?;
         let muse_reasoning = self.sync_active_lens(&compiled_lens, target, &tools);
@@ -294,28 +294,32 @@ impl ProductPlan {
     /// refusal that asks for compaction keeps the previous request's sizing.
     fn refresh_instructions(
         &self,
-        offered: &[grapt_provider::ToolDefinition],
+        offered: &mut Vec<grapt_provider::ToolDefinition>,
         lens: crate::instructions::LensChoice,
     ) -> Result<Option<crate::instructions::PreparedInstructions>, PlanRefusal> {
+        let Some(instructions) = &self.prompt_context.instructions else {
+            return Ok(None);
+        };
         let mcp_guidance = self.offerings.mcp_guidance()?;
-        self.prompt_context
-            .instructions
-            .as_ref()
-            .map(|instructions| {
-                instructions.refresh_with_catalog(
-                    Some((offered, self.offerings.published.refresh_failed)),
-                    Some(&mcp_guidance),
-                    lens,
-                )
-            })
-            .transpose()
+        let prepared = instructions
+            .refresh_with_catalog(
+                Some((offered, self.offerings.published.refresh_failed)),
+                Some((&mcp_guidance, self.offerings.stateengine(offered))),
+                lens,
+            )
             .map_err(|error| {
                 let compaction = error.compaction_trigger();
                 if compaction.is_some() {
                     self.admission.diagnosis.reuse_previous_request();
                 }
                 PlanRefusal::new(error.to_string(), compaction)
-            })
+            })?;
+        // The pinned definitions replace this peer only. Execution still
+        // checks the live routes and permissions for every call.
+        if prepared.tools.stateengine.is_some() {
+            offered.retain(|tool| !self.offerings.stateengine_route(&tool.name));
+        }
+        Ok(Some(prepared))
     }
 
     fn append_continuation_cues(

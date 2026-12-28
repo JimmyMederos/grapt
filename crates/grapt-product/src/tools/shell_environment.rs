@@ -198,6 +198,40 @@ impl Environment {
         Ok(())
     }
 
+    /// A sibling started by absolute path need not be on the agent's PATH.
+    /// Fail closed on relative entries, unreadable paths and earlier shadows.
+    /// Windows command lookup also consults the working directory and PATHEXT,
+    /// so only advertise MCP there.
+    pub(crate) fn calls_stateengine(&self, program: &Path) -> bool {
+        if cfg!(windows) || !program.is_absolute() {
+            return false;
+        }
+        let Some((_, path)) = self.iter().find(|(key, _)| *key == "PATH") else {
+            return false;
+        };
+        for directory in std::env::split_paths(path).take(1024) {
+            if !directory.is_absolute() {
+                return false;
+            }
+            let candidate = directory.join("se");
+            match std::fs::symlink_metadata(&candidate) {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(_) => return false,
+                Ok(file) => {
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::PermissionsExt;
+                        if file.permissions().mode() & 0o111 == 0 {
+                            return false;
+                        }
+                    }
+                    return file.is_file() && candidate == program;
+                }
+            }
+        }
+        false
+    }
+
     /// The filtered variables a contained command receives.
     #[cfg(any(windows, target_os = "linux"))]
     pub(in crate::tools) fn vars(&self) -> &FilteredEnvironment {

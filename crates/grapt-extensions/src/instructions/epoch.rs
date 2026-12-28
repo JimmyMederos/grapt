@@ -90,6 +90,11 @@ pub fn prepare(
     let frozen_tools = frozen
         .map(|value| super::tool_epoch::decode(value))
         .transpose()?;
+    let mut tools = super::tool_epoch::SessionTools::frozen(frozen_tools);
+    tools.stateengine = current
+        .get(&key(super::tool_epoch::STATEENGINE)?)
+        .map(|value| super::tool_epoch::decode(value))
+        .transpose()?;
     let current_tools = current
         .iter()
         .find(|(key, _)| key.as_str() == super::tool_epoch::CURRENT)
@@ -122,7 +127,7 @@ pub fn prepare(
         current_session_index,
         standalone_child_context: None,
         next_epoch,
-        tools: super::tool_epoch::SessionTools::frozen(frozen_tools),
+        tools,
         initial,
         current,
         updates,
