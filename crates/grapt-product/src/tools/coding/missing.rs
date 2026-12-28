@@ -6,7 +6,8 @@ fn parent(root: &Path, requested: &str) -> Result<Option<(String, PathBuf)>, Mis
     let requested = relative
         .to_str()
         .ok_or(MissingReadError::PathNotUtf8)?
-        .replace('\\', "/");
+        // Only where it separates: elsewhere it is part of the name.
+        .replace(std::path::MAIN_SEPARATOR, "/");
     let mut current = root.to_path_buf();
     for (depth, part) in relative.components().enumerate() {
         if depth >= 32 {

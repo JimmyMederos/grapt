@@ -379,6 +379,7 @@ fn local_failure_projection_only_exposes_closed_diagnostics(
         ("read_notebook", "notebook has no cell at index 4", "index 4", Some("read")),
         ("edit_notebook", "tool preparation failed: insert requires cell_type", "cell_type", None),
         ("edit", "edit old_text not found in /PRIVATE/path; reread the file and copy the exact text", "reread the file", Some("edit")),
+        ("edit", "edit old_text not found in /PRIVATE/path; reread the file and copy the exact text; nearest text:\n7: PRIVATE line\n\n[Auto-corrected]\n[\"parameter name to `path`\"]", "reread the file", Some("edit")),
         ("edit_notebook", "notebook has no cell at index 9", "index 9", Some("edit")),
         ("apply_patch", "tool preparation failed: invalid patch: The first line of the patch must be '*** Begin Patch'", "*** Begin Patch", None),
         ("spawn_agent", "tool preparation failed: task_name must use 1–64 lowercase letters, digits or underscores", "task_name", None),

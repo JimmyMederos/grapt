@@ -8,7 +8,6 @@ use grapt_types::{ArtifactRef, CaptureDisposition};
 use ring::digest::{digest, SHA256};
 
 const MAX_WORKING_STATE_ARTIFACT_BYTES: usize = 256 * 1024;
-const HOOK_ANNOTATION_SEPARATOR: &str = "\n\n[Lifecycle hook annotations]\n";
 
 /// Compute lowercase hex SHA-256 of `bytes`.
 pub fn sha256_hex(bytes: &[u8]) -> String {
@@ -165,15 +164,8 @@ fn strip_leading_stale_note(text: &str) -> &str {
     text
 }
 
-fn strip_trailing_hook_annotations(text: &str) -> &str {
-    match text.rsplit_once(HOOK_ANNOTATION_SEPARATOR) {
-        Some((before, _)) => before,
-        None => text,
-    }
-}
-
 fn parse_decorated_json(text: &str) -> Option<serde_json::Value> {
-    let body = strip_trailing_hook_annotations(strip_leading_stale_note(text));
+    let body = crate::continuation::tool_policies::without_notes(strip_leading_stale_note(text));
     serde_json::from_str(body).ok()
 }
 
@@ -197,7 +189,7 @@ pub(super) fn extract_read_sha256(text: &str) -> Option<String> {
 }
 
 pub(super) fn extract_read_lines_sha256(text: &str) -> Option<String> {
-    let body = strip_trailing_hook_annotations(strip_leading_stale_note(text));
+    let body = crate::continuation::tool_policies::without_notes(strip_leading_stale_note(text));
     if let Some(first_line) = body.lines().next() {
         if let Some(rest) = first_line.split(" | sha256: ").nth(1) {
             let hash = rest.split(" | ").next().unwrap_or(rest).trim();

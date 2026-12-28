@@ -8,6 +8,7 @@ use super::*;
 
 type ProjectorSourceFn = dyn Fn() -> (LensPin, BTreeMap<String, String>) + Send + Sync;
 type ProjectedObserverFn = dyn Fn() + Send + Sync;
+type IntendedToolFn = dyn Fn(&str) -> Option<String> + Send + Sync;
 
 /// Pure pre-commit wire-to-canonical name projector owned by a Step's attempt
 /// owner. Resolves only tool names (never full arguments) before durable
@@ -18,6 +19,7 @@ type ProjectedObserverFn = dyn Fn() + Send + Sync;
 pub struct CallProjector {
     source: Arc<ProjectorSourceFn>,
     on_projected: Option<Arc<ProjectedObserverFn>>,
+    intended: Option<Arc<IntendedToolFn>>,
 }
 
 impl std::fmt::Debug for CallProjector {
@@ -31,6 +33,7 @@ impl CallProjector {
         Self {
             source: Arc::new(move || (lens, wire_to_canonical.clone())),
             on_projected: None,
+            intended: None,
         }
     }
 
@@ -44,7 +47,15 @@ impl CallProjector {
         Self {
             source,
             on_projected,
+            intended: None,
         }
+    }
+
+    /// Record a name no tool answers to as the tool `intended` says will run
+    /// for it. The name the provider sent stays in the projection.
+    pub fn with_intended_tool(mut self, intended: Arc<IntendedToolFn>) -> Self {
+        self.intended = Some(intended);
+        self
     }
 
     /// Resolve a provider-emitted wire tool name against the current active
@@ -56,6 +67,7 @@ impl CallProjector {
         let canonical = wire_to_canonical
             .get(wire_tool)
             .cloned()
+            .or_else(|| self.intended.as_ref()?(wire_tool))
             .unwrap_or_else(|| wire_tool.to_owned());
         let has_renames = wire_to_canonical
             .iter()

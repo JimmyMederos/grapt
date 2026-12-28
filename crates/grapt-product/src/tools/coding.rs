@@ -400,6 +400,11 @@ fn compile_search(args: &GrepArguments) -> Result<regex::Regex, CodingError> {
         .map_err(CodingError::GrepRegex)
 }
 
+/// `requested` relative to the workspace, when it stays inside it.
+pub(super) fn workspace_relative<'a>(root: &Path, requested: &'a str) -> Option<&'a Path> {
+    relative_path(root, requested).ok()
+}
+
 /// Coding tools use the session's placement directory.
 fn outside_workspace(root: &Path) -> String {
     let root = root.to_string_lossy();

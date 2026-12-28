@@ -134,14 +134,22 @@ impl Dispatch {
         };
         let external = paths::is_outside_workspace(&self.workspace.root, expected);
         let path = expected.to_path_buf();
+        let nearest = self.refusal_hint.clone();
         let prepared = self
             .off_worker(&call.input, move |root, input| {
                 if notebook {
                     documents::prepare_edit(root, &path, input)
                         .map_err(mcp_call::EffectFailure::caused_by)
                 } else {
-                    effects::prepare_edit(root, &path, input)
-                        .map_err(mcp_call::EffectFailure::caused_by)
+                    effects::prepare_edit(root, &path, input).map_err(|error| {
+                        let missed =
+                            matches!(error, effects::EditEffectError::OldTextNotFound { .. });
+                        let mut failure = mcp_call::EffectFailure::caused_by(error);
+                        if let (true, Some(lines)) = (missed, nearest) {
+                            failure.detail.push_str(&lines);
+                        }
+                        failure
+                    })
                 }
             })
             .await?;
@@ -205,7 +213,15 @@ impl Dispatch {
                     expected,
                     &call.input,
                 )
-                .await;
+                .await
+                .map_err(|mut failure| {
+                    let missing = matches!(expected, coding::CodingTarget::MissingRead { .. });
+                    if let (true, Some(hint)) = (missing, &self.refusal_hint) {
+                        // First, because a long listing is cut from its end.
+                        failure.detail.insert_str(0, &format!("{hint} "));
+                    }
+                    failure
+                });
             }
         }?;
         output.finish(&self.workspace.root, self.workspace.ephemeral, None)

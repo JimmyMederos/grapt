@@ -4,14 +4,15 @@
 //! Repairs run before plugin hooks, preparation and permission planning, so
 //! every later check, authorization and sandbox decision sees the repaired
 //! call. Only a builtin's own closed schema drives them: a key is renamed only
-//! from a fixed alias to a declared parameter the call did not supply, and only
-//! a string holding exactly an unsigned integer or `true`/`false` becomes that
-//! integer or boolean where the schema asks for one. String values (paths,
-//! commands, edit anchors) are never changed, published MCP or plugin tools
-//! are never touched, and a builtin call that repeats a JSON key is refused
-//! before anything reads it as a value, which would keep one repeat. Hints name
-//! only schema-owned parameters and builtin tools, never a key or value the
-//! model chose.
+//! from a fixed alias, or a misspelling with one possible meaning, to a declared
+//! parameter the call did not supply, and only a string holding exactly an
+//! unsigned integer or `true`/`false`, or a whole number written as a decimal,
+//! becomes that integer or boolean where the schema asks for one. String values
+//! (paths, commands, edit anchors) are never changed here, a published MCP or
+//! plugin tool's arguments are never touched, and a builtin call that repeats a
+//! JSON key is refused before anything reads it as a value, which would keep one
+//! repeat. Hints name only schema-owned parameters and builtin tools, never a
+//! key or value the model chose.
 
 use std::collections::{HashMap, HashSet};
 
@@ -20,8 +21,12 @@ use serde::de::{self, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visit
 use serde_json::{Map, Value};
 
 mod aliases;
+mod autocorrect;
+mod lexical;
 mod public;
+pub mod spelling;
 use aliases::{ALIASES, REDUCED_LENS_ALIASES, TOOL_NAME_ALIASES};
+pub use lexical::well_formed;
 
 /// The most suggestions one hint names.
 const MAX_LISTED: usize = 4;
@@ -38,6 +43,10 @@ pub enum Repair {
     Alias,
     Coercion,
     AliasAndCoercion,
+    /// Input that was not quite JSON.
+    Syntax,
+    /// A misspelled tool name, parameter name or path.
+    Spelling,
 }
 
 impl Repair {
@@ -46,6 +55,8 @@ impl Repair {
             Self::Alias => "alias",
             Self::Coercion => "coercion",
             Self::AliasAndCoercion => "alias_and_coercion",
+            Self::Syntax => "syntax",
+            Self::Spelling => "spelling",
         }
     }
 }
@@ -570,21 +581,21 @@ fn rename(object: &mut Map<String, Value>, tool: &str, fields: &Fields) -> bool 
     renamed
 }
 
-/// Turn exact textual integers and booleans into the type the schema declares.
+/// Turn exact textual integers and booleans, and whole decimals such as `2.0`,
+/// into the type the schema declares.
 fn coerce(object: &mut Map<String, Value>, fields: &Fields) -> bool {
     let mut coerced = false;
     for (name, value) in object.iter_mut() {
-        let Value::String(text) = value else {
-            continue;
-        };
-        let replacement = match fields.kinds.get(name) {
-            Some(Kind::Integer)
+        let replacement = match (fields.kinds.get(name), &*value) {
+            (Some(Kind::Integer), Value::String(text))
                 if (1..=19).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_digit()) =>
             {
                 text.parse::<u64>().ok().map(Value::from)
             }
-            Some(Kind::Boolean) if text == "true" => Some(Value::Bool(true)),
-            Some(Kind::Boolean) if text == "false" => Some(Value::Bool(false)),
+            (Some(Kind::Integer), Value::Number(number)) if number.is_f64() => {
+                whole(number).map(Value::from)
+            }
+            (Some(Kind::Boolean), Value::String(text)) => text.parse().ok().map(Value::Bool),
             _ => None,
         };
         if let Some(replacement) = replacement {
@@ -593,6 +604,14 @@ fn coerce(object: &mut Map<String, Value>, fields: &Fields) -> bool {
         }
     }
     coerced
+}
+
+/// The unsigned integer a decimal such as `2.0` writes, read from its digits so
+/// none are lost.
+fn whole(number: &serde_json::Number) -> Option<u64> {
+    let text = number.to_string();
+    let (digits, fraction) = text.split_once('.')?;
+    (fraction == "0").then(|| digits.parse().ok())?
 }
 
 /// A builtin's declared parameter names, sorted.

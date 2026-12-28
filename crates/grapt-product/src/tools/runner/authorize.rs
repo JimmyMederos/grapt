@@ -24,7 +24,9 @@ impl PermissionToolRunner {
     ) -> ProjectToolExecutor {
         ProjectToolExecutor {
             observation: options.observation,
+            corrections: options.corrections,
             pre_annotations: options.hook.notes,
+            refusal_hint: options.refusal_hint,
             machine_output: options.machine_output,
             typed_input: options.typed_input,
             hooks: self.hooks.as_ref().map(Arc::clone),

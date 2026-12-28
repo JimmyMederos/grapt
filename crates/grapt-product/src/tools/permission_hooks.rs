@@ -350,6 +350,17 @@ impl PermissionToolRunner {
         plan: &PermissionPlan,
         prepared: &PreparedEffect,
     ) -> Result<bool, PermissionHookPreviewError> {
+        // A denial neither invokes an approval hook nor changes the refusal's
+        // kind; the ordinary authorization path reports it.
+        Ok(self.preview_effect(plan, prepared).await? == PermissionCreateEffect::Ask)
+    }
+
+    /// What authorizing this effect would decide now, without asking anyone.
+    pub(super) async fn preview_effect(
+        &self,
+        plan: &PermissionPlan,
+        prepared: &PreparedEffect,
+    ) -> Result<PermissionCreateEffect, PermissionHookPreviewError> {
         let permissions = Arc::clone(&self.approvals.permissions);
         let session = self.scope.session.clone();
         let owner_input = self.approvals.attribution().owner_input;
@@ -397,10 +408,10 @@ impl PermissionToolRunner {
         )
         .await?;
         match preview {
-            Ok(effect) => Ok(effect == PermissionCreateEffect::Ask),
-            // Keep an existing denial on the ordinary authorization path. It
-            // neither invokes an approval hook nor changes the refusal's kind.
-            Err(grapt_permission::PermissionHttpError::Denied { .. }) => Ok(false),
+            Ok(effect) => Ok(effect),
+            Err(grapt_permission::PermissionHttpError::Denied { .. }) => {
+                Ok(PermissionCreateEffect::Deny)
+            }
             Err(error) => Err(PermissionHookPreviewError::Permission(error)),
         }
     }

@@ -128,7 +128,7 @@ impl LiveLocation {
             .map_err(|error| refusal(error.to_string()))?
             .with_compiler_mode(opening.admitted.request_policy.context_compiler);
         let lens = (
-            continuation.call_projector(),
+            self.call_projector(session, &continuation),
             continuation.lens_vocabulary_handle(),
             execution_trimmed,
         );
@@ -148,6 +148,22 @@ impl LiveLocation {
             lens,
         )
         .await
+    }
+
+    /// Records each call under the tool that runs for it. The dispatcher finds
+    /// a misspelled name's tool among the same published tools.
+    fn call_projector(
+        &self,
+        session: &SessionId,
+        continuation: &DurableContinuation,
+    ) -> grapt_runtime::CallProjector {
+        let vocabulary = continuation.lens_vocabulary_handle();
+        let published = self.continuation.published_for(session);
+        continuation
+            .call_projector()
+            .with_intended_tool(Arc::new(move |tool| {
+                crate::tools::intended_tool(&published, &vocabulary(), tool)
+            }))
     }
 
     /// The preflight's refusals, the target the chain starts on and the

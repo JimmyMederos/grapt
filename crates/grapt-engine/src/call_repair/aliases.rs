@@ -61,6 +61,8 @@ pub(super) const ALIASES: &[AliasRule] = &[
     AliasRule::any("oldText", "old_text"),
     AliasRule::any("new_string", "new_text"),
     AliasRule::any("newText", "new_text"),
+    AliasRule::any("old_str", "old_text"),
+    AliasRule::any("new_str", "new_text"),
     AliasRule::any("replaceAll", "replace_all"),
     AliasRule::any("caseSensitive", "case_sensitive"),
     AliasRule::any("includeIgnored", "include_ignored"),
@@ -84,9 +86,10 @@ pub(super) const ALIASES: &[AliasRule] = &[
     AliasRule::only(&["update_plan"], "steps", "plan"),
     AliasRule::only(&["update_plan"], "todos", "plan"),
 ];
-/// Cross-harness tool names, mapped to the builtin names a hint may suggest.
-/// Keys match case-insensitively; values are suggested only when present in
-/// the builtin names, and never dispatch a call.
+
+/// Cross-harness tool names, mapped to the builtins they may mean. Keys match
+/// case-insensitively. The first one offered whose arguments mean the same
+/// thing answers the call; the rest are only suggested.
 pub(super) const TOOL_NAME_ALIASES: &[(&str, &[&str])] = &[
     ("bash", &["shell", "exec_command"]),
     ("run_command", &["shell", "exec_command"]),

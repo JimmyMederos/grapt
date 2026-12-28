@@ -425,6 +425,14 @@ impl LensVocabulary {
             .map_or(canonical_param, String::as_str)
     }
 
+    /// The canonical parameter that `wire` stands for in calls to this tool.
+    pub(crate) fn canonical_param_for(&self, canonical_tool: &str, wire: &str) -> Option<&str> {
+        self.param_wire_to_canonical
+            .get(canonical_tool)?
+            .get(wire)
+            .map(String::as_str)
+    }
+
     /// Translate only the product-authored lead, never a file name that
     /// happens to contain the same words.
     pub fn project_edit_failure(&self, cause: &str) -> Option<String> {
