@@ -563,6 +563,20 @@ fn borrowed_public_failure_detail<'a>(
             return Some(detail);
         }
     }
+    if projection.failure_reason == Some(grapt_types::ToolFailureReason::EffectFailed)
+        && projection.execution == grapt_types::ToolExecution::Local
+    {
+        if let Some(public) = tools::public_failure::detail(
+            &projection.name,
+            projection
+                .permission_tool
+                .as_ref()
+                .map(|tool| tool.as_str()),
+            detail,
+        ) {
+            return Some(public);
+        }
+    }
     if projection.name == tools::image::TOOL {
         return image_failure::detail(projection, detail);
     }
@@ -603,7 +617,7 @@ fn borrowed_public_failure_detail<'a>(
                 | "tool preparation failed: plan requires at most 64 nonempty steps of 1024 bytes and explanation of 4096 bytes"
             ) => { Some(detail) }
         Some(grapt_types::ToolFailureReason::EffectFailed)
-            if projection.name == tools::APPLY_PATCH_TOOL && projection.permission_tool
+            if projection.name == tools::APPLY_PATCH_TOOL && projection.execution == grapt_types::ToolExecution::Local && projection.permission_tool
                 .as_ref().is_some_and(|tool| tool.as_str() == "patch") => { Some(detail) }
         Some(grapt_types::ToolFailureReason::EffectFailed)
             if projection.name == tools::HISTORY_TOOL

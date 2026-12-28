@@ -113,6 +113,7 @@ impl InstructionContext {
 }
 
 pub(crate) struct ProductPlan {
+    tool_lens: grapt_types::tool_lens::LensSelection,
     ephemeral: bool,
     retry_feedback: Option<super::session_status::RetryFeedback>,
     route: PlanRoute,
@@ -482,6 +483,7 @@ impl ProductPlan {
     ) -> Self {
         Self {
             ephemeral: false,
+            tool_lens: Default::default(),
             retry_feedback: None,
             route,
             service_tier: None,
@@ -514,6 +516,7 @@ impl ProductPlan {
     ) -> Self {
         Self {
             ephemeral: false,
+            tool_lens: Default::default(),
             retry_feedback: None,
             route,
             service_tier: None,
@@ -539,6 +542,14 @@ impl ProductPlan {
     /// An ephemeral side question offers no effects, including built-in tools.
     pub(crate) fn text_only(mut self) -> Self {
         self.offerings.text_only = true;
+        self
+    }
+
+    pub(crate) fn with_tool_lens(
+        mut self,
+        selection: grapt_types::tool_lens::LensSelection,
+    ) -> Self {
+        self.tool_lens = selection;
         self
     }
 

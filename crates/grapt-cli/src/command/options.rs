@@ -189,18 +189,7 @@ impl Parsed {
         index: &mut usize,
     ) -> Result<(), CommandError> {
         let value = string_value(arguments, index, "--tool-lens")?;
-        let lens = value
-            .parse::<grapt_types::tool_lens::LensSelection>()
-            .map_err(|_| {
-                CommandError::Selection(
-                    "--tool-lens accepts auto, canonical, anthropic, google, muse, openai, or openai-shell",
-                )
-            })?;
-        if !lens.is_available() {
-            return Err(CommandError::Selection(
-                "--tool-lens currently supports auto, canonical, anthropic, google, muse, openai, or openai-shell",
-            ));
-        }
+        let lens = value.parse().map_err(CommandError::ToolLens)?;
         assign(&mut self.overrides.tool_lens, lens, "--tool-lens")
     }
 
@@ -210,8 +199,7 @@ impl Parsed {
         index: &mut usize,
     ) -> Result<(), CommandError> {
         let value = string_value(arguments, index, "--context-compiler")?;
-        let mode = value
-            .parse::<grapt_types::request_cache::ContextCompilerMode>()
+        let mode = grapt_types::request_cache::ContextCompilerMode::parse_setting(&value)
             .map_err(CommandError::ContextCompiler)?;
         assign(
             &mut self.overrides.context_compiler,

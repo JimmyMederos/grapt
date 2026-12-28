@@ -163,3 +163,141 @@ fn transcript_state(
         .ok_or("transcript tool missing")?;
     Ok(state)
 }
+
+#[test]
+fn user_lens_refusals_reach_the_model_and_public_history() -> Result<(), Box<dyn std::error::Error>>
+{
+    let _journey = process_journey_custody();
+    let base = root("lens-errors");
+    let _cleanup = terminal_coordination::RootCleanup(base.clone());
+    let layout = process_fixture::SiblingWorkspace::prepare(&base, 120_000);
+    let root = &layout.service;
+    let config = root.join("grapt.jsonc");
+    let mut settings: serde_json::Value = serde_json::from_slice(&fs::read(&config)?)?;
+    settings["tool_lens"] = "anthropic".into();
+    fs::write(&config, settings.to_string())?;
+    fs::write(
+        layout.workspace.join("grapt.jsonc"),
+        r#"{"tool_lens":"off","context_compiler":false}"#,
+    )?;
+    fs::write(
+        layout.workspace.join("locked.pdf"),
+        include_bytes!("../../../grapt-tools/tests/fixtures/pdf/locked.pdf"),
+    )?;
+    fs::write(layout.workspace.join("anchor.txt"), "unchanged")?;
+    let call = |id, tool, args| Script::Raw(skill_activation::tool_call(id, tool, args));
+    let provider = ProviderFixture::start(vec![
+        call("call_bad_read", "Read", serde_json::json!({})),
+        call(
+            "call_bad_edit",
+            "Edit",
+            serde_json::json!({"file_path":"anchor.txt","new_string":"new"}),
+        ),
+        call(
+            "call_pdf",
+            "read_pdf",
+            serde_json::json!({"path":"locked.pdf","pages":"1"}),
+        ),
+        call(
+            "call_anchor",
+            "Edit",
+            serde_json::json!({"file_path":"anchor.txt","old_string":"missing","new_string":"new"}),
+        ),
+        call("call_typo", "Readd", serde_json::json!({})),
+        Script::Success,
+        Script::Success,
+        Script::Success,
+    ]);
+    let mut child = layout.spawn(provider.address);
+    let address = await_ready(root, &mut child);
+    let session = create(address);
+    assert_eq!(
+        request(
+            address,
+            "POST",
+            &format!("/api/session/{session}/preset"),
+            r#"{"preset":"bypass"}"#
+        )
+        .0,
+        204
+    );
+    let prompt = |session: &str, id: &str| {
+        json(
+            address,
+            "POST",
+            &format!("/api/session/{session}/prompt"),
+            &serde_json::json!({"id":id, "text":"inspect","delivery":"queue","resume":true})
+                .to_string(),
+        );
+        permission_residuals::wait_session_idle(address, session);
+    };
+    prompt(&session, "msg_errors");
+    for (id, needle) in [
+        ("call_bad_read", "Correct the arguments for Read"),
+        ("call_bad_edit", "missing required parameter `old_string`"),
+        ("call_pdf", "encrypted PDF; provide an unencrypted copy"),
+        ("call_anchor", "reread the file"),
+        ("call_typo", "did you mean"),
+    ] {
+        let state = transcript_state(address, &session, id)?;
+        let message = state["error"]["message"]
+            .as_str()
+            .ok_or("failure message")?;
+        assert!(message.contains(needle), "{id}: {message}");
+    }
+    settings["tool_lens"] = "off".into();
+    fs::write(config, settings.to_string())?;
+    prompt(&session, "msg_pinned");
+    prompt(&create(address), "msg_fresh");
+    child.stop_after_witness(root);
+    let bodies = locked(&provider.bodies);
+    assert_eq!(bodies.len(), 8);
+    let anchor = output_of(&bodies[4], "call_anchor")?;
+    assert!(
+        anchor.contains("Edit old_string not found") && !anchor.contains("old_text"),
+        "{anchor}"
+    );
+    assert!(bodies[6].contains(r#""name":"Read""#));
+    assert!(bodies[7].contains(r#""name":"read""#));
+    Ok(())
+}
+
+#[test]
+fn explicit_auto_overrides_host_lens_and_still_validates_the_user_file(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let _journey = process_journey_custody();
+    let base = root("lens-cli");
+    let _cleanup = terminal_coordination::RootCleanup(base.clone());
+    let layout = process_fixture::SiblingWorkspace::prepare(&base, 120_000);
+    let provider = ProviderFixture::start(vec![Script::Success]);
+    let installed = process_fixture::installed_product_binary();
+    let run = || {
+        process_fixture::embedded_run(&layout, provider.address, installed.path())
+            .args(["--ephemeral", "--tool-lens", "auto", "hello"])
+            .env("GRAPT_TOOL_LENS", "anthropic")
+            .output()
+    };
+    let config = layout.service.join("grapt.jsonc");
+    let mut settings: serde_json::Value = serde_json::from_slice(&fs::read(&config)?)?;
+    settings["tool_lens"] = "google".into();
+    fs::write(&config, settings.to_string())?;
+    let result = run()?;
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let bodies = locked(&provider.bodies).clone();
+    assert_eq!(bodies.len(), 1);
+    assert!(bodies[0].contains(r#""name":"read""#));
+    settings["tool_lens"] = "typo".into();
+    fs::write(config, settings.to_string())?;
+    let rejected = run()?;
+    let error = String::from_utf8_lossy(&rejected.stderr);
+    assert!(
+        !rejected.status.success() && error.contains("tool_lens"),
+        "{error}"
+    );
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
+    Ok(())
+}

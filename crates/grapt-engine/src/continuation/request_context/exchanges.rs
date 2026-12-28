@@ -472,7 +472,7 @@ impl RecordedExchange<'_> {
         });
         let disposition =
             crate::tool_lens::replay_disposition(origin, &tool, active_lens, host.builtin_tools());
-        let provider_output = provider_output(host, &tool, permission, call, output)?;
+        let provider_output = provider_output(host, &tool, permission, call, output, active_lens)?;
         // Both a native result and a cross-lens factual note occupy output.seq.
         // Either may be the only warning the model sees for this terminal.
         if output.failure_reason == Some(grapt_types::ToolFailureReason::EffectUnknown) {
@@ -542,7 +542,23 @@ fn provider_output(
     permission: Option<&PermissionCall>,
     call: &StoredCall,
     output: &StoredOutput,
+    active_lens: Option<&crate::tool_lens::ActiveReplayLens>,
 ) -> Result<CodexInputItem, ContextError> {
+    if tool.as_str() == "edit"
+        && output.failure_reason == Some(grapt_types::ToolFailureReason::EffectFailed)
+    {
+        if let Some((header, cause)) = output.output.as_str().split_once('\n') {
+            if let Some(projected) =
+                active_lens.and_then(|lens| lens.vocabulary.project_edit_failure(cause))
+            {
+                return Ok(CodexInputItem::ToolOutput {
+                    call: output.call.clone(),
+                    output: CodexToolText::try_new(format!("{header}\n{projected}"))?,
+                    is_error: true,
+                });
+            }
+        }
+    }
     let receipt = (is_native_image_receipt(
         tool.as_str(),
         call.execution,

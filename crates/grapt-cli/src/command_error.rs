@@ -16,11 +16,13 @@ pub enum CommandError {
     ServiceTier(grapt_types::service_tier::InvalidServiceTier),
     #[error("--service-tier requires --ephemeral with its own provider service; use GRAPT_SERVICE_TIER when launching a persistent service")]
     ServiceTierTarget,
-    #[error("--tool-lens requires --ephemeral with its own provider service; set GRAPT_TOOL_LENS=auto|canonical|anthropic|google|muse|openai|openai-shell when launching a persistent service")]
+    #[error("--tool-lens: {0}")]
+    ToolLens(grapt_types::tool_lens::InvalidLensSelection),
+    #[error("--tool-lens requires --ephemeral with its own provider service; set GRAPT_TOOL_LENS=auto|off|canonical|anthropic|google|muse|openai|openai-shell when launching a persistent service")]
     ToolLensTarget,
-    #[error(transparent)]
+    #[error("--context-compiler: {0}")]
     ContextCompiler(grapt_types::request_cache::InvalidContextCompilerMode),
-    #[error("--context-compiler requires --embedded (or --ephemeral) with its own product process; set GRAPT_CONTEXT_COMPILER=baseline|compiler when launching a persistent service")]
+    #[error("--context-compiler requires --embedded (or --ephemeral) with its own product process; set GRAPT_CONTEXT_COMPILER=on|compiler|off|baseline when launching a persistent service")]
     ContextCompilerTarget,
     #[error("{0}")]
     Mcp(&'static str),

@@ -7,6 +7,10 @@ impl ProviderTargetAuthority {
         &self.catalog.fallback_chain
     }
 
+    pub fn request_overrides(&self) -> grapt_config::request_policy::RequestOverrides {
+        self.catalog.request_overrides
+    }
+
     pub fn service_tier(&self) -> Option<grapt_config::service_tier::ServiceTier> {
         self.catalog.service_tier
     }

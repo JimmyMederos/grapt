@@ -1980,31 +1980,8 @@ fn canonical_lens_preserves_case_variant_mcp_tools() -> Result<(), String> {
 }
 
 #[test]
-fn parse_tool_lens_env_accepts_canonical_defaults_and_refuses_unavailable_or_invalid() {
-    use grapt_types::tool_lens::{LensId, LensSelection};
-
-    let mut cases = vec![
-        (None, LensSelection::Auto),
-        (Some("auto"), LensSelection::Auto),
-    ];
-    cases.extend(
-        LensId::ALL
-            .iter()
-            .map(|id| (Some(id.as_str()), LensSelection::Pinned(*id))),
-    );
-    for (raw, expected) in cases {
-        assert_eq!(
-            crate::tools::selection::parse_tool_lens_env(raw),
-            Ok(expected)
-        );
-    }
-    for bad in ["bogus", ""] {
-        assert!(
-            crate::tools::selection::parse_tool_lens_env(Some(bad)).is_err(),
-            "GRAPT_TOOL_LENS={bad:?} must fail loudly"
-        );
-    }
-
+fn closed_openai_lens_withholds_case_variant_external_collisions() {
+    use grapt_types::tool_lens::LensId;
     // Closed openai@1 lens withholds case-variant external collisions (Invariant 9).
     let openai = crate::tools::selection::compile_builtin_lens_for_pin(
         grapt_types::tool_lens::LensPin::new(

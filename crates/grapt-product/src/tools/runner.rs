@@ -430,7 +430,7 @@ impl PermissionToolRunner {
             || self.serves(tool, &vocabulary),
             |canonical| self.permits_hint_candidate(canonical),
         )?;
-        Some(self.refuse(tool, refusal, options.observation.as_deref()))
+        Some(self.refuse(tool, refusal, options.observation.as_deref(), &vocabulary))
     }
 
     /// Refuse a builtin call that repeats a JSON key before any plugin
@@ -451,7 +451,7 @@ impl PermissionToolRunner {
             || self.serves(tool, &vocabulary),
             |canonical| self.permits_hint_candidate(canonical),
         )?;
-        Some(self.refuse(tool, refusal, observation))
+        Some(self.refuse(tool, refusal, observation, &vocabulary))
     }
 
     pub(super) fn refuse(
@@ -459,11 +459,17 @@ impl PermissionToolRunner {
         tool: &str,
         refusal: grapt_engine::call_repair::Refusal,
         observation: Option<&shadow::Dispatch>,
+        vocabulary: &grapt_engine::tool_lens::LensVocabulary,
     ) -> BoxFuture<'static, ToolTerminalOutcome> {
         if let Some(observation) = observation {
             observation.hinted(refusal.hint);
         }
-        self.early_failure(tool, ToolFailureReason::EffectFailed, refusal.detail)
+        self.early_failure_for_lens(
+            tool,
+            ToolFailureReason::EffectFailed,
+            refusal.detail,
+            vocabulary,
+        )
     }
 
     /// Whether any builtin (permitted by a closed lens vocabulary), CodeMode,

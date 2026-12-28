@@ -637,7 +637,7 @@ mod tests {
             &[],
             vocab,
         );
-        assert!(edit_err.contains("edit old_string not found"), "{edit_err}");
+        assert!(edit_err.contains("Edit old_string not found"), "{edit_err}");
         // Agent nullable subagent_type (`null` and `"explorer"`), approval resource, and invalid role rejection.
         let scratch = tempfile::tempdir()?;
         let no_routes = std::collections::BTreeMap::new();

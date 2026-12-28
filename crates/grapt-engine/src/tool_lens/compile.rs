@@ -499,3 +499,15 @@ impl CompiledLens {
         &self.definitions
     }
 }
+
+/// A historical call may have used either host shell. Only the POSIX
+/// dialect adds spellings beyond the identity names for shell parameters.
+pub(crate) fn diagnostic_spellings(
+    canonical: &str,
+) -> [(&str, &'static [(&'static str, &'static str)]); 3] {
+    [
+        (canonical, &[]),
+        anthropic_wire_spec(canonical, true),
+        google_wire_spec(canonical, true),
+    ]
+}

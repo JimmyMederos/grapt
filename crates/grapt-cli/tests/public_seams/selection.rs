@@ -142,6 +142,7 @@ fn tool_lens_option_parses_available_values_and_refuses_unavailable_or_persisten
     };
     for (raw, expected) in [
         ("auto", LensSelection::Auto),
+        (" off ", LensSelection::Pinned(LensId::Canonical)),
         ("canonical", LensSelection::Pinned(LensId::Canonical)),
         ("anthropic", LensSelection::Pinned(LensId::Anthropic)),
         ("google", LensSelection::Pinned(LensId::Google)),
@@ -155,10 +156,16 @@ fn tool_lens_option_parses_available_values_and_refuses_unavailable_or_persisten
         }
     }
 
-    assert!(
-        parse_eph("bogus").is_err(),
-        "invalid --tool-lens bogus must fail loudly"
-    );
+    for invalid in ["bogus", "   "] {
+        let error = parse_eph(invalid)
+            .err()
+            .ok_or("invalid lens accepted")?
+            .to_string();
+        assert!(
+            error.contains("--tool-lens") && error.contains("openai-shell"),
+            "{error}"
+        );
+    }
     let persistent = CliCommand::parse(
         [
             "run",
@@ -201,6 +208,8 @@ fn context_compiler_option_parses_embedded_and_advertises_in_help() -> TestResul
         )
     };
     for (raw, expected) in [
+        (" on ", ContextCompilerMode::Compiler),
+        ("off", ContextCompilerMode::Baseline),
         ("baseline", ContextCompilerMode::Baseline),
         ("compiler", ContextCompilerMode::Compiler),
     ] {
@@ -211,7 +220,16 @@ fn context_compiler_option_parses_embedded_and_advertises_in_help() -> TestResul
             other => return Err(format!("expected Run command, got {other:?}").into()),
         }
     }
-    assert!(parse_emb("bogus").is_err(), "invalid mode must fail loudly");
+    for invalid in ["bogus", "   "] {
+        let error = parse_emb(invalid)
+            .err()
+            .ok_or("invalid mode accepted")?
+            .to_string();
+        assert!(
+            error.contains("--context-compiler") && error.contains("baseline"),
+            "{error}"
+        );
+    }
     assert!(
         CliCommand::parse(
             [

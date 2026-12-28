@@ -362,3 +362,68 @@ fn nt_native_tool_failures_retain_detail_without_admitting_foreign_text() {
     );
     assert_eq!(eligible_public_failure_detail(&foreign), None);
 }
+
+#[test]
+fn local_failure_projection_only_exposes_closed_diagnostics(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use grapt_types::{ToolExecution, ToolFailureReason};
+    let (root, artifacts) = artifact_store()?;
+    let generic = "Tool failed: EffectFailed";
+    let encrypted = grapt_tools::pdf::PdfError::Encrypted.to_string();
+    let unsupported =
+        grapt_tools::pdf::PdfError::Unsupported("AES-256 encryption (V=5)").to_string();
+    let web = grapt_tools::web::FetchError::Url.to_string();
+    let cases = [
+        ("read_pdf", encrypted.as_str(), "unencrypted copy", Some("read")),
+        ("read_pdf", &unsupported, "AES-256", None),
+        ("read_notebook", "notebook has no cell at index 4", "index 4", Some("read")),
+        ("edit_notebook", "tool preparation failed: insert requires cell_type", "cell_type", None),
+        ("edit", "edit old_text not found in /PRIVATE/path; reread the file and copy the exact text", "reread the file", Some("fs.modify")),
+        ("apply_patch", "tool preparation failed: invalid patch: The first line of the patch must be '*** Begin Patch'", "*** Begin Patch", None),
+        ("spawn_agent", "tool preparation failed: task_name must use 1–64 lowercase letters, digits or underscores", "task_name", None),
+        ("web_fetch", &web, "public host", None),
+        ("readd", "provider requested an unknown tool (did you mean `Read`?)", "Read", None),
+        ("unknown", "requested tool is not available in this tool surface; advertised tools: `Edit`, `Read`", "advertised tools", None),
+        ("edit", "tool input is invalid: 1 unknown parameter (did you mean `old_string`?); missing required parameter `old_string`; Edit takes: file_path, old_string, new_string", "old_string", None),
+    ];
+    for (tool, cause, expected, action) in cases {
+        let mut row = projection(
+            tool,
+            format!("{generic}\n{cause}"),
+            generic,
+            ToolFailureReason::EffectFailed,
+        );
+        row.permission_tool = action
+            .map(|name| grapt_provider::ToolName::new(name).ok_or("action"))
+            .transpose()?;
+        let dto: Value = serde_json::from_str(&tool_state_json(&row, &artifacts, true)?)?;
+        let message = dto["error"]["message"].as_str().ok_or("message")?;
+        assert!(
+            message.contains(expected) && !message.contains("PRIVATE") && message.len() <= 2048,
+            "{message}"
+        );
+        assert_eq!(dto["content"][0]["text"], message);
+        row.execution = ToolExecution::ProviderHosted;
+        assert_eq!(eligible_public_failure_detail(&row), None);
+        row.execution = ToolExecution::Local;
+        row.permission_tool = grapt_provider::ToolName::new("mcp");
+        assert_eq!(eligible_public_failure_detail(&row), None);
+        row.permission_tool = None;
+        row.failure_reason = Some(ToolFailureReason::InfrastructureFailed);
+        assert_eq!(eligible_public_failure_detail(&row), None);
+        row.failure_reason = Some(ToolFailureReason::EffectFailed);
+        for private in [
+            "tool preparation failed: /PRIVATE/file",
+            "provider requested an unknown tool (did you mean `PRIVATE`?)",
+            "tool input is invalid: missing required parameter `PRIVATE`; Edit takes: old_string",
+            "unsupported PDF feature: Bearer PRIVATE",
+            &"x".repeat(2049),
+        ] {
+            row.output = format!("{generic}\n{private}");
+            assert_eq!(eligible_public_failure_detail(&row), None, "{tool}");
+        }
+    }
+    drop(artifacts);
+    root.close()?;
+    Ok(())
+}

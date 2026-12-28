@@ -308,6 +308,14 @@ async fn a_cold_run_is_served_by_the_host_with_no_child() -> TestResult {
     // Each run's services were stopped after its command, before the entry
     // point returned and released the installation guard.
     assert_eq!(*host.finishes.lock().map_err(|_| "finishes")?, [1, 2]);
+    for more in [
+        ["--ephemeral", "--tool-lens", "auto"],
+        ["--ephemeral", "--context-compiler", "off"],
+    ] {
+        let code = entrypoint::run(embedded_run(service, product, &more), embedded.clone()).await;
+        assert_eq!(code, i32::from(grapt_cli::ExitClass::Child.code()));
+    }
+    assert_eq!(host.starts.lock().map_err(|_| "starts")?.len(), 2);
     Ok(())
 }
 

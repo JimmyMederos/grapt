@@ -354,6 +354,17 @@ pub(super) fn nearest<'a>(
         .map(|contribution| contribution.value())
 }
 
+/// The platform's profile reader also serves repository-approved snapshots.
+/// Only the catalog can classify files as user-owned for a given workspace.
+pub(super) fn request_overrides(
+) -> Result<grapt_config::request_policy::RequestOverrides, ConfigPublicationError> {
+    grapt_config::request_policy::RequestOverrides::from_environment(
+        std::env::var_os(grapt_types::tool_lens::TOOL_LENS_ENV).as_deref(),
+        std::env::var_os(grapt_types::request_cache::CONTEXT_COMPILER_ENV).as_deref(),
+    )
+    .map_err(|error| ConfigPublicationError::Load(Box::new(error)))
+}
+
 pub(super) fn service_tier(
     resolution: &Resolution<'_>,
 ) -> Result<Option<grapt_config::service_tier::ServiceTier>, ConfigPublicationError> {

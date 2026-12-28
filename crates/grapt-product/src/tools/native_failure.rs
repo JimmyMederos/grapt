@@ -49,8 +49,10 @@ fn format_protected(
         return redact_whole(raw, protection);
     }
     if !builtin(tool) {
-        if tool == EDIT_TOOL && vocabulary.wire_param_for(EDIT_TOOL, "old_text") == "old_string" {
-            return raw.replace("edit old_text ", "edit old_string ");
+        if tool == EDIT_TOOL {
+            if let Some(projected) = vocabulary.project_edit_failure(raw) {
+                return projected;
+            }
         }
         return raw.to_owned();
     }
@@ -128,7 +130,14 @@ fn diagnostic(
         "" => "(empty)",
         stdout => tail(stdout, STREAM_BYTES),
     });
-    let next = if preparation {
+    let correction;
+    let next = if preparation && vocabulary.name_for(tool) != tool {
+        correction = format!(
+            "Correct the arguments for {}. This call did not execute.",
+            vocabulary.name_for(tool)
+        );
+        correction.as_str()
+    } else if preparation {
         "Correct the arguments; this call did not execute."
     } else if tool == READ_TOOL {
         "Check the path and file format, then adjust the read window."

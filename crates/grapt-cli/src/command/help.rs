@@ -242,11 +242,14 @@ Other run options:
   -i, --image <path>       Attach an image.
   -f, --file <path>        Attach UTF-8 text (up to 16 KiB per file) or an image.
                            Repeat for up to four files and images combined.
-      --tool-lens <auto|canonical|anthropic|google|muse|openai|openai-shell>
-                           Select ToolLens mode for an ephemeral run (default: auto).
-      --context-compiler <baseline|compiler>
-                           Select Context Compiler mode for an embedded or ephemeral run
-                           (overrides GRAPT_CONTEXT_COMPILER=baseline|compiler; default: baseline).
+      --tool-lens <auto|off|canonical|anthropic|google|muse|openai|openai-shell>
+                           Override GRAPT_TOOL_LENS for an ephemeral run.
+                           off selects canonical. The default is auto.
+      --context-compiler <on|compiler|off|baseline>
+                           Override GRAPT_CONTEXT_COMPILER for an embedded or ephemeral run.
+                           on selects compiler. off selects baseline (the default).
+                           Service environment overrides tool_lens and context_compiler
+                           in your own grapt.jsonc. Project files cannot set them.
       --output-schema <path-or-json>
                            Print the validated JSON alone. Omit --json and --jsonl.
       --max-budget-usd <USD>

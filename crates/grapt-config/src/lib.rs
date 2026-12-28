@@ -190,6 +190,7 @@ mod policy_secret {
     }
 }
 pub mod reload;
+pub mod request_policy;
 pub mod resolve;
 pub mod service_tier {
     use std::ffi::OsStr;

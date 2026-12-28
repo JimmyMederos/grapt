@@ -184,6 +184,7 @@ pub(super) fn catalog(
         "$.default_model.id",
     )?;
     Ok(CatalogSpec {
+        request_overrides: super::derive::request_overrides()?,
         service_tier: super::derive::service_tier(resolution)?,
         fallback_chain: super::derive::fallback_chain(resolution)?,
         managed_connections: true,

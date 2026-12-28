@@ -193,22 +193,14 @@ async fn read_ready(child: &mut tokio::process::Child) -> Result<Readiness, Read
     Ok(ready)
 }
 
-/// Use the in-process hosted service fast path only when no per-run env
-/// override needs to be forwarded. Any explicit `--tool-lens <pinned>`
-/// (including `--tool-lens canonical`) stays distinct from `--tool-lens auto`
-/// so benchmark control arms are never silently redirected once `auto` selects
-/// model-specific lenses.
+/// Hosted services inherit the ambient settings. Even explicit defaults
+/// must reach a private child to override a different ambient selection.
 fn uses_hosted_fast_path(
     service_tier: Option<grapt_types::service_tier::ServiceTier>,
     tool_lens: Option<grapt_types::tool_lens::LensSelection>,
     context_compiler: Option<grapt_types::request_cache::ContextCompilerMode>,
 ) -> bool {
-    service_tier.is_none()
-        && context_compiler.is_none()
-        && !matches!(
-            tool_lens,
-            Some(grapt_types::tool_lens::LensSelection::Pinned(_))
-        )
+    service_tier.is_none() && tool_lens.is_none() && context_compiler.is_none()
 }
 
 #[cfg(test)]
@@ -219,9 +211,13 @@ mod tool_lens_fast_path_tests {
     use grapt_types::tool_lens::{LensId, LensSelection};
 
     #[test]
-    fn explicit_canonical_pin_bypasses_hosted_fast_path_while_auto_keeps_it() {
+    fn every_explicit_override_bypasses_the_hosted_fast_path() {
         assert!(uses_hosted_fast_path(None, None, None));
-        assert!(uses_hosted_fast_path(None, Some(LensSelection::Auto), None));
+        assert!(!uses_hosted_fast_path(
+            None,
+            Some(LensSelection::Auto),
+            None
+        ));
         assert!(!uses_hosted_fast_path(
             None,
             Some(LensSelection::Pinned(LensId::Canonical)),

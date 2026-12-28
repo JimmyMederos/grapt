@@ -297,7 +297,9 @@ impl PermissionToolRunner {
                 || false,
                 |canonical| runner.permits_hint_candidate(canonical),
             ) {
-                let outcome = runner.refuse(&tool, refusal, observation.as_deref()).await;
+                let outcome = runner
+                    .refuse(&tool, refusal, observation.as_deref(), &vocabulary)
+                    .await;
                 return finished(observation, outcome);
             }
             if let Some(obs) = observation.as_deref() {
