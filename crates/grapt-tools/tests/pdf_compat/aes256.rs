@@ -50,6 +50,10 @@ impl Entry {
     }
 
     fn dict(&self, keys: &str, extra: &str) -> String {
+        self.raw_dict(keys, &format!("/P -4 /Perms <{PERMS}> {extra}"))
+    }
+
+    fn raw_dict(&self, keys: &str, extra: &str) -> String {
         let revision = self.revision;
         format!("<< /Filter /Standard /V 5 /R {revision} {keys} /StmF /StdCF /StrF /StdCF /CF << /StdCF << /CFM /AESV3 /Length 32 >> >> {extra} >>")
     }
@@ -103,16 +107,47 @@ fn empty_user_password_opens_strings_and_streams() -> TestResult {
             ),
         ] {
             let extra = format!("/Length 256 /P -4 /Perms <{perms}> {flag}");
-            let dict = entry.dict(&entry.keys(), &extra);
+            let dict = entry.raw_dict(&entry.keys(), &extra);
             assert_eq!(read(&dict, &content, STRING)??, "Open");
             let metadata = stream("/Type /Metadata /Subtype /XML", &metadata);
             assert_eq!(read(&dict, &metadata, STRING)??, "Meta");
         }
-        // Also accept writers that omit Length and Perms and zero-pad U.
+        // Also accept writers that omit Length and zero-pad U.
         let padded = entry
             .keys()
             .replace(SALTS, &format!("{SALTS}{}", "0".repeat(158)));
         assert_eq!(read(&entry.dict(&padded, ""), &content, STRING)??, "Open");
+    }
+    Ok(())
+}
+
+#[test]
+fn encrypted_pages_are_indexed_by_a_clear_xref_stream() -> TestResult {
+    let content = open_content()?;
+    let page =
+        b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Font << /F 5 0 R >> >> >>";
+    for entry in &EMPTY {
+        let encrypt = entry.dict(&entry.keys(), "/Length 256");
+        let mut pdf = b"%PDF-2.0\n".to_vec();
+        let mut offsets = Vec::new();
+        for object in [CATALOG, PAGES, page, &content, FONT, encrypt.as_bytes()] {
+            offsets.push(append(&mut pdf, offsets.len() + 1, object)?);
+        }
+        let start = pdf.len();
+        offsets.push(start);
+        // Object zero is free. Each live row has a four-byte offset and generation zero.
+        let mut rows = vec![0, 0, 0, 0, 0, 255, 255];
+        for offset in offsets {
+            rows.push(1);
+            rows.extend_from_slice(&u32::try_from(offset)?.to_be_bytes());
+            rows.extend_from_slice(&[0, 0]);
+        }
+        let trailer = format!(
+            "/Type /XRef /Size 8 /W [1 4 2] /Root 1 0 R /Encrypt 6 0 R /ID [<{SALTS}> <{SALTS}>]"
+        );
+        append(&mut pdf, 7, &stream(&trailer, &rows))?;
+        writeln!(pdf, "startxref\n{start}\n%%EOF")?;
+        assert_eq!(page_text(&pdf, "1")?, "Open");
     }
     Ok(())
 }
@@ -160,7 +195,7 @@ fn crypt_filter_exempts_only_identity_streams() -> TestResult {
 #[test]
 fn a_required_user_password_is_refused() -> TestResult {
     for entry in &LOCKED {
-        let dict = entry.dict(&entry.keys(), &format!("/Perms <{PERMS}>"));
+        let dict = entry.dict(&entry.keys(), "");
         assert!(matches!(
             read(&dict, &open_content()?, STRING)?,
             Err(PdfError::Encrypted)
@@ -199,16 +234,39 @@ fn malformed_entries_and_versions_are_refused() -> TestResult {
                 Err(PdfError::Unsupported("encryption version or revision"))
             ));
         }
-        // Perms checks the unwrapped key when present.
-        for (keys, perms) in [
-            (keys.replace(entry.wrapped, &"0".repeat(64)), PERMS),
-            (keys, &PERMS[2..]),
+    }
+    Ok(())
+}
+
+#[test]
+fn permissions_must_match_the_file_key_and_encryption_dictionary() -> TestResult {
+    let content = open_content()?;
+    for entry in &EMPTY {
+        let keys = entry.keys();
+        for dict in [
+            entry.raw_dict(&keys, "/P -4"),
+            entry.raw_dict(&keys, &format!("/Perms <{PERMS}>")),
+            entry.raw_dict(&keys, &format!("/P /Bad /Perms <{PERMS}>")),
+            entry.raw_dict(&keys, "/P -4 /Perms /Bad"),
+            entry.raw_dict(&keys, &format!("/P -4 /Perms <{}>", &PERMS[2..])),
+            entry.raw_dict(&keys, &format!("/P -4 /Perms <{PERMS}00>")),
+            entry.raw_dict(&keys, &format!("/P -8 /Perms <{PERMS}>")),
+            entry.dict(&keys, "/EncryptMetadata false"),
+            entry.raw_dict(
+                &keys,
+                &format!("/P -4 /Perms <{PERMS_PLAIN_METADATA}> /EncryptMetadata true"),
+            ),
+            // Correct P and metadata, but the decrypted marker is "bad".
+            entry.raw_dict(&keys, "/P -4 /Perms <bf99fe92036cee3dfacc46b064b3aa5f>"),
+            entry.dict(&keys.replace(entry.wrapped, &"0".repeat(64)), ""),
         ] {
-            let dict = entry.dict(&keys, &format!("/Perms <{perms}>"));
-            assert!(matches!(
-                read(&dict, &content, STRING)?,
-                Err(PdfError::Malformed("invalid encryption permissions"))
-            ));
+            assert!(
+                matches!(
+                    read(&dict, &content, STRING)?,
+                    Err(PdfError::Malformed("invalid encryption permissions"))
+                ),
+                "{dict}"
+            );
         }
     }
     Ok(())

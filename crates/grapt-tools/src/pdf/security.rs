@@ -72,7 +72,7 @@ fn method(dict: &Dict, key: &[u8], version: usize) -> Result<Method, PdfError> {
 }
 
 /// Recover the AES-256 file key from the user entry with the empty password.
-fn aes256_key(dict: &Dict, revision: usize) -> Result<FileKey, PdfError> {
+fn aes256_key(dict: &Dict, revision: usize, metadata: bool) -> Result<FileKey, PdfError> {
     if !matches!(
         dict.get(b"Length".as_slice()),
         None | Some(Value::Integer(256))
@@ -101,16 +101,23 @@ fn aes256_key(dict: &Dict, revision: usize) -> Result<FileKey, PdfError> {
     // UE is exactly two blocks, with an implicit zero IV and no padding.
     cbc_decrypt(&aes256_schedule(&hash(&user[40..48])), [0; 16], &mut key);
     let keys = Box::new(aes256_schedule(&key));
-    // Perms is a single ECB block. Its fixed marker checks the unwrapped key.
-    if let Some(perms) = dict.get(b"Perms".as_slice()) {
-        let mut perms = perms
-            .bytes()
-            .and_then(|bytes| <[u8; 16]>::try_from(bytes).ok())
-            .ok_or(PdfError::Malformed("invalid encryption permissions"))?;
-        cbc_decrypt(keys.as_slice(), [0; 16], &mut perms);
-        if &perms[9..12] != b"adb" {
-            return Err(PdfError::Malformed("invalid encryption permissions"));
-        }
+
+    const INVALID_PERMISSIONS: PdfError = PdfError::Malformed("invalid encryption permissions");
+    let Some(Value::Integer(permissions)) = dict.get(b"P".as_slice()) else {
+        return Err(INVALID_PERMISSIONS);
+    };
+    let mut perms = dict
+        .get(b"Perms".as_slice())
+        .and_then(Value::bytes)
+        .and_then(|bytes| <[u8; 16]>::try_from(bytes).ok())
+        .ok_or(INVALID_PERMISSIONS)?;
+    // Perms is one ECB block, equivalent to one CBC block with a zero IV.
+    cbc_decrypt(keys.as_slice(), [0; 16], &mut perms);
+    if &perms[9..12] != b"adb"
+        || perms[..4] != (*permissions as u32).to_le_bytes()
+        || perms[8] != if metadata { b'T' } else { b'F' }
+    {
+        return Err(INVALID_PERMISSIONS);
     }
     Ok(FileKey::Direct(keys))
 }
@@ -192,7 +199,7 @@ impl Security {
             (1, 2 | 3) => legacy(40)?,
             (2, 3) => legacy(number(b"Length").unwrap_or(40))?,
             (4, 4) => legacy(128)?,
-            (5, 5 | 6) => aes256_key(dict, revision)?,
+            (5, 5 | 6) => aes256_key(dict, revision, metadata)?,
             _ => return Err(PdfError::Unsupported("encryption version or revision")),
         };
         let (strings, streams) = if version >= 4 {
