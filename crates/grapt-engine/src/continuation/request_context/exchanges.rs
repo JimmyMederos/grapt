@@ -547,16 +547,12 @@ fn provider_output(
     if tool.as_str() == "edit"
         && output.failure_reason == Some(grapt_types::ToolFailureReason::EffectFailed)
     {
-        if let Some((header, cause)) = output.output.as_str().split_once('\n') {
-            if let Some(projected) =
-                active_lens.and_then(|lens| lens.vocabulary.project_edit_failure(cause))
-            {
-                return Ok(CodexInputItem::ToolOutput {
-                    call: output.call.clone(),
-                    output: CodexToolText::try_new(format!("{header}\n{projected}"))?,
-                    is_error: true,
-                });
-            }
+        if let Some(lens) = active_lens {
+            return Ok(CodexInputItem::ToolOutput {
+                call: output.call.clone(),
+                output: edit_failure_text(&output.output, &lens.vocabulary),
+                is_error: true,
+            });
         }
     }
     let receipt = (is_native_image_receipt(
@@ -594,8 +590,39 @@ fn provider_output(
     })
 }
 
+fn edit_failure_text(
+    original: &CodexToolText,
+    vocabulary: &crate::tool_lens::LensVocabulary,
+) -> CodexToolText {
+    // A longer wire spelling must never make previously valid history unreadable.
+    let projected = original
+        .as_str()
+        .split_once('\n')
+        .and_then(|(header, cause)| {
+            let cause = vocabulary.project_edit_failure(cause)?;
+            CodexToolText::try_new(format!("{header}\n{cause}")).ok()
+        });
+    projected.unwrap_or_else(|| original.clone())
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn edit_failure_at_the_text_limit_keeps_the_recorded_output(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use grapt_provider::{CodexToolText, MAX_CODEX_TOOL_TEXT_BYTES};
+        let vocabulary = crate::tool_lens::LensVocabulary::from_pairs([("edit", "Replace")])?;
+        let mut text = String::from("Tool failed: EffectFailed\nedit old_text not found in ");
+        let short = CodexToolText::try_new(text.clone())?;
+        assert!(super::edit_failure_text(&short, &vocabulary)
+            .as_str()
+            .contains("Replace old_text"));
+        text.push_str(&"a".repeat(MAX_CODEX_TOOL_TEXT_BYTES - text.len()));
+        let full = CodexToolText::try_new(text)?;
+        assert_eq!(super::edit_failure_text(&full, &vocabulary), full);
+        Ok(())
+    }
+
     #[test]
     fn a_record_fence_takes_the_first_number_its_texts_leave_free() {
         for (text, fence) in [

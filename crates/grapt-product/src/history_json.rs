@@ -515,32 +515,35 @@ fn eligible_public_failure_detail(projection: &continuation::ToolProjection) -> 
         return Some(grapt_permission::session_mode::REFUSAL.to_owned());
     }
     let generic = projection.error.as_deref()?;
-    if tools::codemode_failure::owns(
-        &projection.name,
-        projection.execution,
-        projection
-            .permission_tool
-            .as_ref()
-            .map(|tool| tool.as_str()),
-    ) {
-        let detail = projection
-            .output
-            .strip_prefix(generic)
-            .and_then(|text| text.strip_prefix('\n'))
-            .unwrap_or("");
-        return tools::codemode_failure::public(projection.failure_reason?, detail);
+    let detail = projection
+        .output
+        .strip_prefix(generic)
+        .and_then(|text| text.strip_prefix('\n'));
+    let action = projection
+        .permission_tool
+        .as_ref()
+        .map(|tool| tool.as_str());
+    // A malformed execute call can be refused before the CodeMode worker
+    // starts. Prefer a validated repair hint over the worker's fallback.
+    if projection.failure_reason == Some(grapt_types::ToolFailureReason::EffectFailed)
+        && projection.execution == grapt_types::ToolExecution::Local
+    {
+        if let Some(public) =
+            detail.and_then(|text| tools::public_failure::detail(&projection.name, action, text))
+        {
+            return Some(public.to_owned());
+        }
     }
-    borrowed_public_failure_detail(projection, generic).map(str::to_owned)
+    if tools::codemode_failure::owns(&projection.name, projection.execution, action) {
+        return tools::codemode_failure::public(projection.failure_reason?, detail.unwrap_or(""));
+    }
+    borrowed_public_failure_detail(projection, detail?).map(str::to_owned)
 }
 
 fn borrowed_public_failure_detail<'a>(
     projection: &'a continuation::ToolProjection,
-    generic: &str,
+    detail: &'a str,
 ) -> Option<&'a str> {
-    let detail = projection
-        .output
-        .strip_prefix(generic)?
-        .strip_prefix('\n')?;
     if matches!(
         projection.failure_reason,
         Some(
@@ -561,20 +564,6 @@ fn borrowed_public_failure_detail<'a>(
             detail,
         ) {
             return Some(detail);
-        }
-    }
-    if projection.failure_reason == Some(grapt_types::ToolFailureReason::EffectFailed)
-        && projection.execution == grapt_types::ToolExecution::Local
-    {
-        if let Some(public) = tools::public_failure::detail(
-            &projection.name,
-            projection
-                .permission_tool
-                .as_ref()
-                .map(|tool| tool.as_str()),
-            detail,
-        ) {
-            return Some(public);
         }
     }
     if projection.name == tools::image::TOOL {

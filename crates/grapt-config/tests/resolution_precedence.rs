@@ -292,7 +292,8 @@ fn request_settings_validate_shadowed_documents_and_preserve_explicit_defaults(
         let doc = decode(&format!(
             r#"{{"tool_lens":"{lens}", "context_compiler":"{mode}"}}"#
         ))?;
-        let file = empty.resolve([doc.value()])?;
+        let document = ("grapt.jsonc", doc.value());
+        let file = empty.resolve([document])?;
         assert_eq!(
             (file.tool_lens, file.context_compiler),
             (LensSelection::Pinned(id), compiler)
@@ -302,7 +303,7 @@ fn request_settings_validate_shadowed_documents_and_preserve_explicit_defaults(
             file
         );
         let explicit = env(Some("auto".as_ref()), Some("off".as_ref()))?;
-        assert_eq!(explicit.resolve([doc.value()])?, defaults);
+        assert_eq!(explicit.resolve([document])?, defaults);
     }
     let valid = decode(r#"{"tool_lens":"auto","context_compiler":"on"}"#)?;
     for (key, variable, spelling) in [
@@ -312,11 +313,20 @@ fn request_settings_validate_shadowed_documents_and_preserve_explicit_defaults(
         for bad in ["null", "true", "2", r#"" ""#, r#""invalid""#] {
             let invalid = decode(&format!(r#"{{"{key}":{bad}}}"#))?;
             let error = env(Some("auto".as_ref()), Some("on".as_ref()))?
-                .resolve([invalid.value(), valid.value()])
+                .resolve([
+                    ("first.jsonc", invalid.value()),
+                    ("second.jsonc", valid.value()),
+                ])
                 .err()
                 .ok_or("shadowed invalid setting accepted")?
                 .to_string();
-            assert!(error.contains(key) && error.contains(spelling), "{error}");
+            assert!(
+                error.contains(key)
+                    && error.contains(spelling)
+                    && error.contains("first.jsonc")
+                    && !error.contains("second.jsonc"),
+                "{error}"
+            );
         }
         for bad in ["", " ", "invalid"] {
             let error = env(

@@ -35,7 +35,7 @@ pub(super) enum PreparationError {
     #[error("{0}")]
     Compaction(grapt_extensions::compaction_config::CompactionConfigError),
     #[error("{0}")]
-    RequestSetting(#[from] grapt_config::request_policy::InvalidRequestSetting),
+    RequestSetting(#[from] RequestSettingError),
     #[error("{0}")]
     PromptCache(#[from] crate::prompt_cache_ttl::PromptCacheTtlError),
     #[error("{0}")]
@@ -57,20 +57,21 @@ impl std::fmt::Debug for LiveLocation {
     }
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("{}", grapt_extensions::refusal_text(&.0.source.to_string(), std::path::Path::new(&.0.path)))]
+pub(crate) struct RequestSettingError(#[from] grapt_config::request_policy::InvalidRequestDocument);
+
 pub(super) fn request_policy(
     sources: &CatalogSources,
     overrides: grapt_config::request_policy::RequestOverrides,
-) -> Result<
-    grapt_config::request_policy::RequestPolicy,
-    grapt_config::request_policy::InvalidRequestSetting,
-> {
-    overrides.resolve(
+) -> Result<grapt_config::request_policy::RequestPolicy, RequestSettingError> {
+    Ok(overrides.resolve(
         sources
             .documents
             .iter()
             .filter(|document| grapt_extensions::user_owned(document.origin))
-            .map(|document| &document.value),
-    )
+            .map(|document| (document.source.as_str(), &document.value)),
+    )?)
 }
 
 impl LiveLocation {

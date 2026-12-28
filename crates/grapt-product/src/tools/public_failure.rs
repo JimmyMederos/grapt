@@ -8,7 +8,22 @@ use super::{catalog, APPLY_PATCH_TOOL, EDIT_TOOL};
 use grapt_tools::{notebook::NotebookError, pdf::PdfError, web::FetchError};
 
 pub(crate) fn detail<'a>(tool: &str, action: Option<&str>, detail: &'a str) -> Option<&'a str> {
-    if detail.len() > super::native_failure::MAX_BYTES || detail.chars().any(char::is_control) {
+    if detail.len() > super::native_failure::MAX_BYTES {
+        return None;
+    }
+    // Mismatches quote file lines and paths. Only fixed advice may survive
+    // embedded newlines or tabs, never any of the supplied text.
+    if tool == APPLY_PATCH_TOOL && action.is_none() {
+        let cause = detail
+            .strip_prefix("tool preparation failed: ")
+            .unwrap_or(detail);
+        if cause.starts_with("Failed to find context '")
+            || cause.starts_with("Failed to find expected lines in ")
+        {
+            return Some("Patch context did not match. Reread the file and copy the exact lines.");
+        }
+    }
+    if detail.chars().any(char::is_control) {
         return None;
     }
     if action.is_none() && catalog::repair_schemas().is_public_refusal(tool, detail) {
@@ -16,7 +31,7 @@ pub(crate) fn detail<'a>(tool: &str, action: Option<&str>, detail: &'a str) -> O
     }
     let expected = match tool {
         READ_PDF_TOOL | READ_NOTEBOOK_TOOL => "read",
-        EDIT_NOTEBOOK_TOOL | EDIT_TOOL => "fs.modify",
+        EDIT_NOTEBOOK_TOOL | EDIT_TOOL => EDIT_TOOL,
         SPAWN_AGENT_TOOL => SPAWN_AGENT_TOOL,
         FETCH_TOOL => "webfetch",
         APPLY_PATCH_TOOL if action.is_none() => "patch",
@@ -214,11 +229,6 @@ fn patch(cause: &str) -> Option<&str> {
     }
     if cause.starts_with("invalid hunk at line ") {
         return Some("Invalid patch hunk. Check the file header, @@ context and line prefixes.");
-    }
-    if cause.starts_with("Failed to find context '")
-        || cause.starts_with("Failed to find expected lines in ")
-    {
-        return Some("Patch context did not match. Reread the file and copy the exact lines.");
     }
     None
 }

@@ -24,19 +24,19 @@ impl PermissionToolRunner {
         nested: Option<grapt_runtime::NestedTools>,
     ) -> ToolTerminalOutcome {
         let vocabulary = self.vocabulary_for_call(options.canonical_vocabulary);
+        let refuse =
+            |reason, detail| self.early_failure_for_lens(&tool, reason, detail, &vocabulary);
         if let Some((reason, detail)) = early_builtin_policy_refusal(
             &self.approvals.policy,
             &vocabulary,
             &tool,
             options.observation.as_deref(),
         ) {
-            return self.early_failure(&tool, reason, detail).await;
+            return refuse(reason, detail).await;
         }
         if self.workspace.ephemeral {
             if let Err(detail) = ephemeral::ensure_supported(&tool) {
-                return self
-                    .early_failure(&tool, ToolFailureReason::EffectFailed, detail.to_string())
-                    .await;
+                return refuse(ToolFailureReason::EffectFailed, detail.to_string()).await;
             }
         }
         // Every published MCP or plugin tool keeps its original schema on
@@ -45,42 +45,32 @@ impl PermissionToolRunner {
             if options.hook.input.is_some() {
                 return self.rejected_hook_input(&tool, error).await;
             }
-            return self
-                .early_failure(
-                    &tool,
-                    ToolFailureReason::EffectFailed,
-                    format!("tool input does not match its published schema: {error}"),
-                )
-                .await;
+            return refuse(
+                ToolFailureReason::EffectFailed,
+                format!("tool input does not match its published schema: {error}"),
+            )
+            .await;
         }
         let preparation = self.prepare_tool_effect(&tool, &input, nested).await;
         let (mut prepared, private) = match preparation {
             Ok(prepared) => prepared,
             Err(error) => {
                 return self
-                    .preparation_failure(&tool, options.hook.input.is_some(), error)
+                    .preparation_failure(&tool, options.hook.input.is_some(), error, &vocabulary)
                     .await;
             }
         };
         if self.approvals.policy.denies_memory_write() && prepared.action == "memory.write" {
-            return self
-                .early_failure(
-                    &tool,
-                    ToolFailureReason::AuthorityUnavailable,
-                    "memory.write is denied by the agent permission policy; do not repeat the call"
-                        .to_owned(),
-                )
-                .await;
+            return refuse(
+                ToolFailureReason::AuthorityUnavailable,
+                "memory.write is denied by the agent permission policy; do not repeat the call"
+                    .to_owned(),
+            )
+            .await;
         }
         if let EffectTarget::TerminalExec(spec) = &mut prepared.target {
             if let Err(error) = self.workspace.terminals.prepare_grants(&self.project, spec) {
-                return self
-                    .early_failure(
-                        &tool,
-                        ToolFailureReason::AuthorityUnavailable,
-                        error.to_string(),
-                    )
-                    .await;
+                return refuse(ToolFailureReason::AuthorityUnavailable, error.to_string()).await;
             }
         }
         let call = PreparedCall {
@@ -231,10 +221,16 @@ impl PermissionToolRunner {
         tool: &str,
         hook_replaced_input: bool,
         error: PreparationError,
+        vocabulary: &grapt_engine::tool_lens::LensVocabulary,
     ) -> ToolTerminalOutcome {
         if matches!(&error, PreparationError::PlanMode) {
             return self
-                .early_failure(tool, ToolFailureReason::PlanMode, error.to_string())
+                .early_failure_for_lens(
+                    tool,
+                    ToolFailureReason::PlanMode,
+                    error.to_string(),
+                    vocabulary,
+                )
                 .await;
         }
         let error = error.to_string();
@@ -246,7 +242,7 @@ impl PermissionToolRunner {
         } else {
             format!("tool preparation failed: {error}")
         };
-        self.early_failure(tool, ToolFailureReason::EffectFailed, detail)
+        self.early_failure_for_lens(tool, ToolFailureReason::EffectFailed, detail, vocabulary)
             .await
     }
 

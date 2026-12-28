@@ -34,6 +34,13 @@ pub enum InvalidRequestSetting {
     },
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("{source} in {path}")]
+pub struct InvalidRequestDocument {
+    pub path: String,
+    pub source: InvalidRequestSetting,
+}
+
 impl RequestOverrides {
     /// The CLI supplies explicit settings in its private child's environment.
     /// Keep absence distinct from an explicit default such as `auto`.
@@ -65,41 +72,53 @@ impl RequestOverrides {
     /// Validate every user-owned contribution, including shadowed ones.
     pub fn resolve<'a>(
         self,
-        user_documents: impl IntoIterator<Item = &'a ConfigValue>,
-    ) -> Result<RequestPolicy, InvalidRequestSetting> {
+        user_documents: impl IntoIterator<Item = (&'a str, &'a ConfigValue)>,
+    ) -> Result<RequestPolicy, InvalidRequestDocument> {
         let mut policy = RequestPolicy::default();
-        for document in user_documents {
-            let ConfigValue::Object(entries) = document else {
-                continue;
-            };
-            for (key, value) in entries {
-                let raw = value.value().as_str();
-                match key.value().as_str() {
-                    "tool_lens" => {
-                        policy.tool_lens = raw
-                            .ok_or(InvalidLensSelection)
-                            .and_then(str::parse)
-                            .map_err(|source| InvalidRequestSetting::Lens {
-                                name: "tool_lens",
-                                source,
-                            })?
-                    }
-                    "context_compiler" => {
-                        policy.context_compiler = raw
-                            .ok_or(InvalidContextCompilerMode)
-                            .and_then(ContextCompilerMode::parse_setting)
-                            .map_err(|source| InvalidRequestSetting::Compiler {
-                                name: "context_compiler",
-                                source,
-                            })?
-                    }
-                    _ => {}
-                }
-            }
+        for (path, document) in user_documents {
+            policy
+                .apply(document)
+                .map_err(|source| InvalidRequestDocument {
+                    path: path.to_owned(),
+                    source,
+                })?;
         }
         Ok(RequestPolicy {
             tool_lens: self.lens.unwrap_or(policy.tool_lens),
             context_compiler: self.compiler.unwrap_or(policy.context_compiler),
         })
+    }
+}
+
+impl RequestPolicy {
+    fn apply(&mut self, document: &ConfigValue) -> Result<(), InvalidRequestSetting> {
+        let ConfigValue::Object(entries) = document else {
+            return Ok(());
+        };
+        for (key, value) in entries {
+            let raw = value.value().as_str();
+            match key.value().as_str() {
+                "tool_lens" => {
+                    self.tool_lens = raw
+                        .ok_or(InvalidLensSelection)
+                        .and_then(str::parse)
+                        .map_err(|source| InvalidRequestSetting::Lens {
+                            name: "tool_lens",
+                            source,
+                        })?
+                }
+                "context_compiler" => {
+                    self.context_compiler = raw
+                        .ok_or(InvalidContextCompilerMode)
+                        .and_then(ContextCompilerMode::parse_setting)
+                        .map_err(|source| InvalidRequestSetting::Compiler {
+                            name: "context_compiler",
+                            source,
+                        })?
+                }
+                _ => {}
+            }
+        }
+        Ok(())
     }
 }

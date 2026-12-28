@@ -42,7 +42,7 @@ pub(crate) enum TransientGenerationError {
     #[error("{0}")]
     Cache(#[from] crate::cache_scope::CacheAffinityError),
     #[error("{0}")]
-    RequestSetting(#[from] grapt_config::request_policy::InvalidRequestSetting),
+    RequestSetting(#[from] super::location::RequestSettingError),
     #[error("{0}")]
     CacheTtl(#[from] crate::prompt_cache_ttl::PromptCacheTtlError),
     #[error("{0}")]

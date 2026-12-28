@@ -295,9 +295,118 @@ fn explicit_auto_overrides_host_lens_and_still_validates_the_user_file(
     let rejected = run()?;
     let error = String::from_utf8_lossy(&rejected.stderr);
     assert!(
-        !rejected.status.success() && error.contains("tool_lens"),
+        !rejected.status.success() && error.contains("tool_lens") && error.contains("grapt.jsonc"),
         "{error}"
     );
     assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
+    Ok(())
+}
+
+#[test]
+fn malformed_ambient_settings_are_rejected_before_cli_overrides(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let _journey = process_journey_custody();
+    let base = root("invalid-ambient");
+    let _cleanup = terminal_coordination::RootCleanup(base.clone());
+    let layout = process_fixture::SiblingWorkspace::prepare(&base, 120_000);
+    let provider = ProviderFixture::start(vec![Script::Success]);
+    let installed = process_fixture::installed_product_binary();
+    for (ephemeral, variable, flag, value, spelling) in [
+        (
+            true,
+            "GRAPT_TOOL_LENS",
+            "--tool-lens",
+            "auto",
+            "openai-shell",
+        ),
+        (
+            true,
+            "GRAPT_CONTEXT_COMPILER",
+            "--context-compiler",
+            "off",
+            "baseline",
+        ),
+        (
+            false,
+            "GRAPT_CONTEXT_COMPILER",
+            "--context-compiler",
+            "on",
+            "baseline",
+        ),
+    ] {
+        let mut run = process_fixture::embedded_run(&layout, provider.address, installed.path());
+        if ephemeral {
+            run.arg("--ephemeral");
+        }
+        let result = run
+            .args([flag, value, "hello"])
+            .env(variable, "PRIVATE-invalid")
+            .output()?;
+        let error = String::from_utf8_lossy(&result.stderr);
+        assert!(
+            !result.status.success()
+                && error.contains(variable)
+                && error.contains(spelling)
+                && !error.contains("PRIVATE-invalid"),
+            "{error}"
+        );
+    }
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
+    Ok(())
+}
+
+#[test]
+fn prepared_read_and_approved_edit_keep_lens_diagnostics() -> Result<(), Box<dyn std::error::Error>>
+{
+    let _journey = process_journey_custody();
+    let base = root("approved-edit");
+    let _cleanup = terminal_coordination::RootCleanup(base.clone());
+    let layout = process_fixture::SiblingWorkspace::prepare(&base, 120_000);
+    let global = layout.service.join("global-config");
+    fs::create_dir_all(&global)?;
+    fs::write(
+        global.join("grapt.json"),
+        r#"{"permission":{"edit":"ask"}}"#,
+    )?;
+    fs::write(layout.workspace.join("anchor.txt"), "unchanged")?;
+    let provider = ProviderFixture::start(vec![
+        Script::Raw(skill_activation::tool_call(
+            "call_invalid_offset",
+            "Read",
+            serde_json::json!({"file_path":"anchor.txt", "offset":0}),
+        )),
+        Script::Raw(skill_activation::tool_call(
+            "call_approved_edit",
+            "Edit",
+            serde_json::json!({"file_path":"anchor.txt","old_string":"missing","new_string":"new"}),
+        )),
+        Script::Success,
+    ]);
+    let mut child =
+        layout.spawn_controlled_with(provider.address, &[("GRAPT_TOOL_LENS", "anthropic")]);
+    let address = await_ready(&layout.service, &mut child);
+    let _approver = approval::Attachment::open(address, "*");
+    let session = create(address);
+    json(
+        address,
+        "POST",
+        &format!("/api/session/{session}/prompt"),
+        r#"{"id":"msg_approved_edit","text":"inspect","delivery":"queue","resume":true}"#,
+    );
+    let ask = write_overwrite::asked(address, &session, "call_approved_edit");
+    assert_eq!(ask["action"], "fs.modify");
+    write_overwrite::reply(address, &session, &ask, "once");
+    permission_residuals::wait_session_idle(address, &session);
+    for (id, expected) in [
+        ("call_invalid_offset", "Correct the arguments for Read"),
+        ("call_approved_edit", "reread the file"),
+    ] {
+        let state = transcript_state(address, &session, id)?;
+        let message = state["error"]["message"]
+            .as_str()
+            .ok_or("missing failure")?;
+        assert!(message.contains(expected), "{id}: {message}");
+    }
+    child.stop_after_witness(&layout.service);
     Ok(())
 }

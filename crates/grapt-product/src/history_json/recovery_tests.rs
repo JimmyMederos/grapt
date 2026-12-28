@@ -378,7 +378,8 @@ fn local_failure_projection_only_exposes_closed_diagnostics(
         ("read_pdf", &unsupported, "AES-256", None),
         ("read_notebook", "notebook has no cell at index 4", "index 4", Some("read")),
         ("edit_notebook", "tool preparation failed: insert requires cell_type", "cell_type", None),
-        ("edit", "edit old_text not found in /PRIVATE/path; reread the file and copy the exact text", "reread the file", Some("fs.modify")),
+        ("edit", "edit old_text not found in /PRIVATE/path; reread the file and copy the exact text", "reread the file", Some("edit")),
+        ("edit_notebook", "notebook has no cell at index 9", "index 9", Some("edit")),
         ("apply_patch", "tool preparation failed: invalid patch: The first line of the patch must be '*** Begin Patch'", "*** Begin Patch", None),
         ("spawn_agent", "tool preparation failed: task_name must use 1–64 lowercase letters, digits or underscores", "task_name", None),
         ("web_fetch", &web, "public host", None),
@@ -426,4 +427,58 @@ fn local_failure_projection_only_exposes_closed_diagnostics(
     drop(artifacts);
     root.close()?;
     Ok(())
+}
+
+#[test]
+fn patch_mismatches_publish_only_fixed_advice_for_quoted_lines() {
+    use grapt_tools::local::patch::PatchMatchError;
+    let generic = "Tool failed: EffectFailed";
+    for error in [
+        PatchMatchError::Lines {
+            path: "PRIVATE/path".into(),
+            lines: vec!["PRIVATE text".into(), "another line".into()],
+        },
+        PatchMatchError::Context {
+            path: "PRIVATE/path".into(),
+            context: "\tPRIVATE context".into(),
+        },
+    ] {
+        let mut row = projection(
+            tools::APPLY_PATCH_TOOL,
+            format!("{generic}\ntool preparation failed: {error}"),
+            generic,
+            grapt_types::ToolFailureReason::EffectFailed,
+        );
+        assert_eq!(
+            eligible_public_failure_detail(&row).as_deref(),
+            Some("Patch context did not match. Reread the file and copy the exact lines.")
+        );
+        row.execution = grapt_types::ToolExecution::ProviderHosted;
+        assert_eq!(eligible_public_failure_detail(&row), None);
+        row.execution = grapt_types::ToolExecution::Local;
+        row.output =
+            format!("{generic}\ntool preparation failed: No files were modified.\nPRIVATE");
+        assert_eq!(eligible_public_failure_detail(&row), None);
+    }
+}
+
+#[test]
+fn execute_keeps_only_validated_pre_permission_repair_hints() {
+    let generic = "Tool failed: EffectFailed";
+    let hint = "tool input is invalid: a parameter is repeated; execute takes: code, description";
+    let mut row = projection(
+        "execute",
+        format!("{generic}\n{hint}"),
+        generic,
+        grapt_types::ToolFailureReason::EffectFailed,
+    );
+    assert_eq!(eligible_public_failure_detail(&row).as_deref(), Some(hint));
+    row.output.push_str(", PRIVATE");
+    assert!(eligible_public_failure_detail(&row).is_some_and(|text| text
+        .starts_with("CodeMode [cause_unavailable]")
+        && !text.contains("PRIVATE")));
+    row.output = format!("{generic}\n{hint}");
+    row.permission_tool = grapt_provider::ToolName::new("execute");
+    assert!(eligible_public_failure_detail(&row)
+        .is_some_and(|text| text.starts_with("CodeMode [cause_unavailable]")));
 }

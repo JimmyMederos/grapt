@@ -87,15 +87,7 @@ pub(super) async fn connect_ephemeral(
     if let Some(tier) = service_tier {
         launch.env(grapt_types::service_tier::SERVICE_TIER_ENV, tier.as_str());
     }
-    if let Some(lens) = tool_lens {
-        launch.env(grapt_types::tool_lens::TOOL_LENS_ENV, lens.as_str());
-    }
-    if let Some(mode) = context_compiler {
-        launch.env(
-            grapt_types::request_cache::CONTEXT_COMPILER_ENV,
-            mode.as_str(),
-        );
-    }
+    super::forward_request_overrides(&mut launch, tool_lens, context_compiler)?;
     let mut child = launch
         .arg("serve-ephemeral")
         .arg("--service")
