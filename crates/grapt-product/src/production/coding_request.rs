@@ -89,6 +89,7 @@ impl ProductPlan {
             self.ephemeral,
             self.offerings.policy.as_ref(),
             held.is_some_and(|tools| tools.lens.keeps_background()),
+            self.shell_continuation,
         )
         .map_err(|error| PlanRefusal::new(error.to_string(), None))
     }

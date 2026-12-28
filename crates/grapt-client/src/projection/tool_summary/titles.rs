@@ -20,7 +20,7 @@ pub(super) fn title(tool: &DurableTool, input: Option<&Value>, argument: &str) -
     );
     let verb = |active, done| if running { active } else { done };
     let target = compact(argument.lines().next().unwrap_or_default(), 100);
-    let action = match tool.name.as_str() {
+    let action = match tool.canonical_name() {
         "request_sandbox_access" if !get("host").is_empty() => format!(
             "{} host access: {}",
             verb("Requesting", "Requested"),

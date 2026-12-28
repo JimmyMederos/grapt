@@ -109,6 +109,7 @@ impl PermissionToolRunner {
                 return finished(observation, refused.await);
             }
             let run = ToolRunOptions {
+                create_only: false,
                 machine_output: options.machine_output,
                 canonical_vocabulary: true,
                 plugin_hooks: options.plugin_hooks,
@@ -194,20 +195,21 @@ impl PermissionToolRunner {
             // Decode active lens wire parameter names (e.g. `file_path` -> `path`,
             // `old_string` -> `old_text`, `Bash` `timeout` -> `timeout_ms`) on direct
             // model calls before Tier 1 repair, hooks, preparation, and permissions.
-            let input = match decode_direct_input(nested_call, &vocabulary, &tool, input) {
-                Ok(decoded) => decoded,
-                Err(detail) => {
-                    let outcome = runner
-                        .early_failure_for_lens(
-                            &tool,
-                            ToolFailureReason::EffectFailed,
-                            detail.into(),
-                            &vocabulary,
-                        )
-                        .await;
-                    return finished(observation, outcome);
-                }
-            };
+            let (input, create_only) =
+                match decode_direct_input(nested_call, &vocabulary, &tool, input) {
+                    Ok(decoded) => decoded,
+                    Err(detail) => {
+                        let outcome = runner
+                            .early_failure_for_lens(
+                                &tool,
+                                ToolFailureReason::EffectFailed,
+                                detail.into(),
+                                &vocabulary,
+                            )
+                            .await;
+                        return finished(observation, outcome);
+                    }
+                };
             // Before hooks, preparation and permissions: every later check
             // sees the repaired call.
             let (input, repair) = catalog::repair_schemas().repair(&tool, input);
@@ -232,6 +234,7 @@ impl PermissionToolRunner {
                     tool,
                     input,
                     ToolRunOptions {
+                        create_only,
                         machine_output: nested_call,
                         canonical_vocabulary: nested_call,
                         plugin_hooks: true,
@@ -456,13 +459,15 @@ fn decode_direct_input(
     vocabulary: &grapt_engine::tool_lens::LensVocabulary,
     canonical_tool: &str,
     input: BoundedToolInput,
-) -> Result<BoundedToolInput, &'static str> {
+) -> Result<(BoundedToolInput, bool), &'static str> {
     if nested_call {
-        return Ok(input);
+        return Ok((input, false));
     }
     match vocabulary.decode_wire_input_checked(canonical_tool, input) {
         grapt_engine::tool_lens::WireDecodeResult::Unchanged(decoded)
-        | grapt_engine::tool_lens::WireDecodeResult::Decoded(decoded) => Ok(decoded),
+        | grapt_engine::tool_lens::WireDecodeResult::Decoded(decoded) => Ok((decoded, false)),
+        grapt_engine::tool_lens::WireDecodeResult::CreateOnly(decoded) => Ok((decoded, true)),
+        grapt_engine::tool_lens::WireDecodeResult::Invalid(reason) => Err(reason),
         grapt_engine::tool_lens::WireDecodeResult::Ambiguous(_) => Err(
             "tool input is invalid: conflicting alias and canonical parameters; pass only the advertised parameter name",
         ),

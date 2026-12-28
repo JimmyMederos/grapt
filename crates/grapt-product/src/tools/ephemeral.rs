@@ -77,7 +77,7 @@ pub(super) fn run_coding(
     })?;
     if matches!(
         target,
-        coding::CodingTarget::Write(_)
+        coding::CodingTarget::Write { .. }
             | coding::CodingTarget::Overwrite { .. }
             | coding::CodingTarget::Patch(_)
     ) {

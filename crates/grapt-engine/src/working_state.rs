@@ -151,6 +151,7 @@ struct CallMeta {
 }
 
 struct SettledEvent {
+    pin: Option<grapt_types::tool_lens::LensPin>,
     term_seq: u64,
     call_seq: u64,
     call_id: ToolCallId,
@@ -234,6 +235,12 @@ impl WorkingState {
             }
         }
 
+        let projections = crate::continuation::tool_history::tool_projections(
+            store,
+            session,
+            (window_from, None),
+            MAX_CONTINUATION_ROWS,
+        )?;
         let mut events: Vec<SettledEvent> = Vec::new();
         for row in terminals {
             let StoredTerminal::Readable(fact) = row.terminal else {
@@ -253,6 +260,7 @@ impl WorkingState {
                 payload: meta.payload.clone(),
                 output: output.clone(),
                 nested: false,
+                pin: projections.get(fact.call()).map(|p| p.lens),
             });
         }
 
@@ -325,7 +333,7 @@ impl WorkingState {
     }
 
     fn apply_completed_read(&mut self, ctx: &ApplyContext<'_>, event: &SettledEvent) {
-        let args = read_args_json(ctx.artifacts, event.payload.as_ref());
+        let args = read_args_json(ctx.artifacts, event);
         let Some(path) = args
             .as_ref()
             .and_then(|v| extract_canonical_path(v, ctx.workspace_root))
@@ -408,13 +416,13 @@ impl WorkingState {
                 .as_deref()
                 .and_then(|text| extract_json_path(text, ctx.workspace_root))
                 .or_else(|| {
-                    args_cache = read_args_json(ctx.artifacts, event.payload.as_ref());
+                    args_cache = read_args_json(ctx.artifacts, event);
                     args_cache
                         .as_ref()
                         .and_then(|v| extract_canonical_path(v, ctx.workspace_root))
                 })
         } else {
-            args_cache = read_args_json(ctx.artifacts, event.payload.as_ref());
+            args_cache = read_args_json(ctx.artifacts, event);
             args_cache
                 .as_ref()
                 .and_then(|v| extract_canonical_path(v, ctx.workspace_root))
@@ -439,7 +447,7 @@ impl WorkingState {
                 return None;
             }
             if args_cache.is_none() {
-                args_cache = read_args_json(ctx.artifacts, event.payload.as_ref());
+                args_cache = read_args_json(ctx.artifacts, event);
             }
             args_cache
                 .as_ref()
@@ -706,6 +714,7 @@ fn load_nested_mutations(
             payload: meta.payload.clone(),
             output: output.clone(),
             nested: true,
+            pin: None,
         });
     }
     Ok(settled)

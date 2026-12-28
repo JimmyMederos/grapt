@@ -29,6 +29,12 @@ pub(crate) fn detail<'a>(tool: &str, action: Option<&str>, detail: &'a str) -> O
     if action.is_none() && catalog::repair_schemas().is_public_refusal(tool, detail) {
         return Some(detail);
     }
+    if tool == super::WRITE_TOOL && matches!(action, None | Some("fs.create")) {
+        let cause = detail
+            .strip_prefix("tool preparation failed: ")
+            .unwrap_or(detail);
+        return exact(cause, [super::coding::WriteError::CreateOnly]);
+    }
     let expected = match tool {
         READ_PDF_TOOL | READ_NOTEBOOK_TOOL => "read",
         EDIT_NOTEBOOK_TOOL | EDIT_TOOL => EDIT_TOOL,
@@ -194,6 +200,16 @@ fn notebook(cause: &str, editing: bool) -> Option<&str> {
 
 fn edit(cause: &str) -> Option<&str> {
     use super::effects::EditEffectError;
+    if cause.starts_with("edit_file Target not found in ")
+        && cause.ends_with("; reread the file and copy the exact text")
+    {
+        return Some("edit_file Target was not found. Reread the file and copy the exact text.");
+    }
+    if cause.starts_with("edit_file Target occurs ")
+        && cause.ends_with("; add surrounding lines to make it unique or set ReplaceAll=true")
+    {
+        return Some("edit_file Target must be unique unless ReplaceAll=true.");
+    }
     if cause.starts_with("edit old_text not found in ")
         && cause.ends_with("; reread the file and copy the exact text")
     {
@@ -266,4 +282,25 @@ fn fetch(cause: &str) -> Option<&str> {
             ],
         )
     })
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn google_edit_guidance_requires_the_complete_product_suffix() {
+        for (prefix, suffix) in [
+            (
+                "edit_file Target not found in a",
+                "; reread the file and copy the exact text",
+            ),
+            (
+                "edit_file Target occurs 2 times in a",
+                "; add surrounding lines to make it unique or set ReplaceAll=true",
+            ),
+        ] {
+            assert!(super::edit(prefix).is_none());
+            assert!(super::edit(&format!("{prefix}{suffix}")).is_some());
+            assert!(super::edit(&format!("{prefix}{suffix} extra")).is_none());
+        }
+    }
 }

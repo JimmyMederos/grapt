@@ -40,17 +40,15 @@ const MAX_COMPARED_CELLS: usize = 40_000;
 /// The text and row marks for a `patch`, `write` or `edit` call, or `None`
 /// for any other tool and for input that is not (yet) a whole object.
 pub(super) fn present(tool: &DurableTool, first: &str) -> Option<(String, Vec<Mark>)> {
-    let (input, output, error) = match &tool.state {
+    let (output, error) = match &tool.state {
         DurableToolState::Streaming { .. } => return None,
-        DurableToolState::Running { input } => (input, None, None),
-        DurableToolState::Completed { input, output } => (input, Some(output.as_str()), None),
-        DurableToolState::Error { input, error, .. } => (input, None, Some(error)),
+        DurableToolState::Running { .. } => (None, None),
+        DurableToolState::Completed { output, .. } => (Some(output.as_str()), None),
+        DurableToolState::Error { error, .. } => (None, Some(error)),
     };
-    let input: serde_json::Value = serde_json::from_str(input).ok()?;
-    let recorded = if matches!(
-        tool.name.as_str(),
-        "patch" | "apply_patch" | "edit" | "write"
-    ) {
+    let input = tool.recorded_input()?;
+    let name = tool.canonical_name();
+    let recorded = if matches!(name, "patch" | "apply_patch" | "edit" | "write") {
         output.and_then(execution::changes)
     } else {
         None
@@ -59,7 +57,7 @@ pub(super) fn present(tool: &DurableTool, first: &str) -> Option<(String, Vec<Ma
     let mut changes = if let Some(changes) = recorded {
         changes
     } else {
-        match tool.name.as_str() {
+        match name {
             "apply_patch" => patch::parse(input.get("input")?.as_str()?)?,
             "patch" => input
                 .get("operations")?
@@ -68,7 +66,7 @@ pub(super) fn present(tool: &DurableTool, first: &str) -> Option<(String, Vec<Ma
                 .map(operation)
                 .collect::<Option<Vec<_>>>()?,
             "write" => {
-                let path = shown(input_path(&input)?);
+                let path = shown(input.get("path")?.as_str()?);
                 if let Some((first, old, new)) = output.and_then(receipt) {
                     vec![compare(path, &old, &new, Some(first))]
                 } else {
@@ -115,7 +113,7 @@ pub(super) fn present(tool: &DurableTool, first: &str) -> Option<(String, Vec<Ma
             _ => return None,
         }
     };
-    if matches!(tool.name.as_str(), "apply_patch" | "patch")
+    if matches!(name, "apply_patch" | "patch")
         && !has_receipt
         && matches!(tool.state, DurableToolState::Completed { .. })
     {
@@ -131,7 +129,7 @@ pub(super) fn present(tool: &DurableTool, first: &str) -> Option<(String, Vec<Ma
     }
     let mut out = Out::default();
     out.push(first.to_owned(), Mark::Plain);
-    render::render(&changes, &tool.name, &tool.state, &mut out);
+    render::render(&changes, name, &tool.state, &mut out);
     if let Some(error) = error {
         out.push(
             format!("  error {}: {}", shown(&error.kind), shown(&error.message)),
@@ -265,32 +263,19 @@ fn added(action: Action, path: String, content: &str) -> Change {
     change
 }
 
-fn input_path(input: &serde_json::Value) -> Option<&str> {
-    input
-        .get("path")
-        .or_else(|| input.get("file_path"))?
-        .as_str()
-}
-
 /// An `edit` call. Once it has run, its receipt holds the whole lines it
 /// changed and where they start, so the rows are numbered; before that, or
 /// when the receipt left its patch out, the call's own texts are compared
 /// without numbers.
 fn edit(input: &serde_json::Value, output: Option<&str>) -> Option<Change> {
-    let path = shown(input_path(input)?);
+    let path = shown(input.get("path")?.as_str()?);
     if let Some((first, old, new)) = output.and_then(receipt) {
         return Some(compare(path, &old, &new, Some(first)));
     }
     let mut change = compare(
         format!("{path} (requested change; applied diff unavailable)"),
-        input
-            .get("old_text")
-            .or_else(|| input.get("old_string"))?
-            .as_str()?,
-        input
-            .get("new_text")
-            .or_else(|| input.get("new_string"))?
-            .as_str()?,
+        input.get("old_text")?.as_str()?,
+        input.get("new_text")?.as_str()?,
         None,
     );
     change.counts_known = false;

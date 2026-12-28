@@ -914,12 +914,33 @@ fn tool_lens_replay_preserves_same_pin_verbatim_projects_compatible_and_notes_in
     let raw_args = r#"{"file_path":"src/lib.rs","old_string":"a","new_string":"b"}"#;
     let output = r#"{"ok":true,"path":"src/lib.rs"}"#;
     let fixture = LensFixture::new(exchange(["edit", "Edit"], raw_args, output))?;
-    let v2 = LensPin::new(LensId::Anthropic, LensVersion::V2, HostShell::PosixSh);
+    let windows = LensPin::new(LensId::Anthropic, LensVersion::V1, HostShell::WindowsCmd);
     for (pin, kind) in [
         (ANTHROPIC, LensDiagnosticKind::ReplayVerbatim),
-        (v2, LensDiagnosticKind::ReplayProjected),
+        (windows, LensDiagnosticKind::ReplayProjected),
     ] {
-        let lens = replay_lens(pin, &[("edit", "Edit"), ("read", "Read")])?;
+        let caps = crate::tool_lens::wire_capabilities(
+            grapt_provider::ProtocolFamily::AnthropicMessages,
+            true,
+            false,
+            false,
+            false,
+            true,
+        );
+        let compiled = crate::tool_lens::CompiledLens::compile(
+            pin,
+            &caps,
+            vec![grapt_provider::ToolDefinition {
+                name: "edit".into(),
+                description: None,
+                input_schema: "{}".into(),
+                input_format: grapt_provider::ToolInputFormat::Json,
+            }],
+        )?;
+        let lens = ActiveReplayLens {
+            pin,
+            vocabulary: compiled.vocabulary().clone(),
+        };
         let diag = LensDiagnostics::default();
         let items = fixture.items(&EngineToolOutputHost, &lens, Some(&diag))?;
         assert!(items.iter().any(|i| matches!(i, CodexInputItem::ToolCall { tool, arguments, .. } if tool.as_str() == "Edit" && arguments.as_str() == raw_args)));
@@ -1010,9 +1031,54 @@ fn tool_lens_external_mcp_and_gemini_native_drop() -> Result<(), Box<dyn std::er
 
     let google = |version| {
         let pin = LensPin::new(LensId::Google, version, HostShell::PosixSh);
-        replay_lens(pin, &[("edit", "replace"), ("read", "read_file")])
+        replay_lens(
+            pin,
+            &[
+                (
+                    "edit",
+                    if version == LensVersion::V1 {
+                        "replace"
+                    } else {
+                        "edit_file"
+                    },
+                ),
+                ("read", "read_file"),
+                ("write", "write_file"),
+            ],
+        )
     };
     let (google_v1, google_v2) = (google(LensVersion::V1)?, google(LensVersion::V2)?);
+    for (origin, active, key) in [
+        (&google_v1, &google_v2, "file_path"),
+        (&google_v2, &google_v1, "Path"),
+    ] {
+        for tool in [["read", "read_file"], ["write", "write_file"]] {
+            let mut args = serde_json::json!({(key):"a.rs"});
+            if tool[0] == "write" {
+                args[if key == "Path" { "Content" } else { "content" }] = "new".into();
+            }
+            let native = serde_json::json!({"kind":"gemini-part-v1","binding":vec![0u8;32],"item":{"functionCall":{"id":"call_lens_1","name":tool[1],"args":args},"thoughtSignature":"sig"}});
+            let original = args.to_string();
+            let fixture = LensFixture::new(LensExchangeSeed {
+                pin: origin.pin,
+                native: Some(native),
+                ..exchange(tool, &original, "ok")
+            })?;
+            let same = fixture.items(&EngineToolOutputHost, origin, None)?;
+            assert!(same
+                .iter()
+                .any(|i| matches!(i, CodexInputItem::ProviderReplay(_))));
+            assert!(same.iter().any(|i| matches!(i, CodexInputItem::ToolCall { arguments,.. } if arguments.as_str() == original)));
+            let switched = fixture.items(&EngineToolOutputHost, active, None)?;
+            assert!(recorded_note(&switched)?.contains(tool[1]));
+            assert!(!switched.iter().any(|i| matches!(
+                i,
+                CodexInputItem::ProviderReplay(_)
+                    | CodexInputItem::ToolCall { .. }
+                    | CodexInputItem::ToolOutput { .. }
+            )));
+        }
+    }
     let (mcp, args) = ("mcp_github__list_issues", r#"{"repo":"grapt"}"#);
     let items = LensFixture::new(exchange([mcp, mcp], args, r#"{"issues":[]}"#))?.items(
         &EngineToolOutputHost,

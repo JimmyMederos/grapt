@@ -55,6 +55,7 @@ pub fn run(
     service: &Path,
     session: &str,
     price_path: Option<&Path>,
+    artifacts: Option<grapt_store::artifact::FilesystemArtifactStore>,
 ) -> Result<String, AccountingCommandError> {
     let session = session
         .parse::<SessionId>()
@@ -72,7 +73,8 @@ pub fn run(
     let log = grapt_store::EventLog::open_read_only(&path).map_err(AccountingCommandError::Open)?;
     let (snapshot, compaction_eval) = log.read_snapshot(|source| {
         let snapshot = SessionHistoryStore::accounting_snapshot(source, &session)?;
-        let compaction_eval = SessionHistoryStore::compaction_eval(source, &session, &snapshot)?;
+        let compaction_eval =
+            SessionHistoryStore::compaction_eval(source, &session, &snapshot, artifacts)?;
         Ok::<_, AccountingError>((snapshot, compaction_eval))
     })??;
     let report = report(
@@ -150,7 +152,7 @@ mod tests {
         rusqlite::Connection::open(root.path().join("database.sqlite3"))?.execute_batch(
             "CREATE TABLE provider_attempt_coverage (session_id TEXT PRIMARY KEY);",
         )?;
-        let error = run(root.path(), "ses_usage_source", None)
+        let error = run(root.path(), "ses_usage_source", None, None)
             .err()
             .ok_or("accepted bad ledger")?;
         let accounting = error

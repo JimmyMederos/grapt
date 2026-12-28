@@ -581,7 +581,7 @@ fn classify_tool_call(
     reads: &mut Vec<FileNomination>,
     cap: usize,
 ) {
-    let lower = tool.to_ascii_lowercase();
+    let lower = grapt_types::tool_lens::arguments::recorded_tool(tool).to_ascii_lowercase();
     let is_edit = matches!(
         lower.as_str(),
         "edit" | "write" | "patch" | "apply_patch" | "edit_notebook"
@@ -610,15 +610,20 @@ fn classify_tool_call(
         }
         return;
     }
-    let Ok(val) = serde_json::from_str::<serde_json::Value>(raw_args) else {
+    let Ok(fields) = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(raw_args)
+    else {
         return;
     };
-    let Some(obj) = val.as_object() else {
+    let Some(obj) = grapt_types::tool_lens::arguments::recorded_arguments(
+        None,
+        tool,
+        fields,
+        serde_json::Value::as_u64,
+    ) else {
         return;
     };
     let path = obj
         .get("path")
-        .or_else(|| obj.get("file_path"))
         .and_then(serde_json::Value::as_str)
         .and_then(clean_path);
     if is_edit {

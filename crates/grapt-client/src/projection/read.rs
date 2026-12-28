@@ -4,20 +4,16 @@ use crate::wire::{DurableTool, DurableToolState};
 const PREVIEW_LINES: usize = 12;
 
 pub(super) fn present(tool: &DurableTool) -> Option<(String, usize)> {
-    if !matches!(tool.name.as_str(), "read" | "read_lines") {
+    let name = tool.canonical_name();
+    if !matches!(name, "read" | "read_lines") {
         return None;
     }
-    let DurableToolState::Completed { input, output } = &tool.state else {
+    let DurableToolState::Completed { output, .. } = &tool.state else {
         return None;
     };
-    let input: serde_json::Value = serde_json::from_str(input).ok()?;
-    let path = display_line(
-        input
-            .get("path")
-            .or_else(|| input.get("file_path"))?
-            .as_str()?,
-    );
-    if tool.name == "read"
+    let input = tool.recorded_input()?;
+    let path = display_line(input.get("path")?.as_str()?);
+    if name == "read"
         && output.starts_with("Viewed ")
         && output.ends_with(" image.")
         && !output.contains('\n')
@@ -26,7 +22,7 @@ pub(super) fn present(tool: &DurableTool) -> Option<(String, usize)> {
         let start = summary.len();
         return Some((summary, start));
     }
-    let lines = if tool.name == "read_lines" {
+    let lines = if name == "read_lines" {
         read_lines(output)
     } else {
         numbered_lines(output)
@@ -238,7 +234,7 @@ pub(super) fn tool_rows(tool: &DurableTool) -> Option<Vec<(u64, String)>> {
     let DurableToolState::Completed { output, .. } = &tool.state else {
         return None;
     };
-    let (rows, _) = match tool.name.as_str() {
+    let (rows, _) = match tool.canonical_name() {
         "read" => numbered_lines(output)?,
         "read_lines" => read_lines(output)?,
         _ => return None,

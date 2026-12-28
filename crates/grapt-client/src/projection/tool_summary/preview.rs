@@ -91,7 +91,7 @@ fn clean(text: &str) -> String {
 
 fn changes(tool: &DurableTool) -> Option<(Vec<String>, usize)> {
     if !matches!(
-        tool.name.as_str(),
+        tool.canonical_name(),
         "edit" | "write" | "patch" | "apply_patch"
     ) {
         return None;

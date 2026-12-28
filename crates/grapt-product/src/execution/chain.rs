@@ -33,6 +33,7 @@ struct Opening<'a> {
     step: StepNumber,
     admitted: Admitted,
     hooks: Arc<HookRuntime>,
+    child: bool,
 }
 
 impl LiveLocation {
@@ -54,7 +55,7 @@ impl LiveLocation {
         let refusal = |reason: String| self.refused(session, reason);
         let refuse_input = |error: helpers::InputReadError| refusal(error.to_string());
         let (mut admitted, first_target) = self.admit(session)?;
-        let hooks = self.chain_hooks(session, &gateway, &admitted).await?;
+        let (hooks, child) = self.chain_hooks(session, &gateway, &admitted).await?;
         let (prompt, approval_owner, prompt_background_timeout) =
             promoted_turn(&gateway, session, promotion)
                 .await
@@ -72,6 +73,7 @@ impl LiveLocation {
             gateway,
             step,
             admitted,
+            child,
             hooks,
         };
         let principal = &opening.admitted.principal;
@@ -208,7 +210,7 @@ impl LiveLocation {
         session: &SessionId,
         gateway: &InboxGateway,
         admitted: &Admitted,
-    ) -> Result<Arc<HookRuntime>, LocationError> {
+    ) -> Result<(Arc<HookRuntime>, bool), LocationError> {
         let refusal = |reason: String| self.refused(session, reason);
         let hooks = Arc::new(if admitted.policy.mode == grapt_types::SessionMode::Plan {
             HookRuntime::disabled(&admitted.tool_root)
@@ -242,7 +244,7 @@ impl LiveLocation {
                 .remember(session, &hooks)
                 .map_err(|error| refusal(error.to_string()))?;
         }
-        Ok(hooks)
+        Ok((hooks, child))
     }
 
     /// Commit the turn's notices, then publish the promotion.
@@ -391,7 +393,7 @@ impl LiveLocation {
             continuation.share(),
             opening.step,
         )
-        .with_ephemeral(self.ephemeral)
+        .with_execution_mode(self.ephemeral, opening.child)
         .with_tool_lens(admitted.request_policy.tool_lens)
         .with_conversation_cache(admitted.conversation_cache)
         .with_retry_feedback(retry_feedback.clone())

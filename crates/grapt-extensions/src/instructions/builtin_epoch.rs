@@ -180,6 +180,19 @@ pub(super) fn base_for_lens(pin: grapt_types::tool_lens::LensPin) -> String {
             .replacen(CANONICAL_USING_TOOLS, OPENAI_USING_TOOLS, 1)
             .replacen(CANONICAL_CREATE_WITH_WRITE, LENS_CREATE_WITH_OFFERED, 1),
         LensId::Muse => super::BASE.replacen(CANONICAL_USING_TOOLS, MUSE_USING_TOOLS, 1),
+        LensId::Google if pin.version == grapt_types::tool_lens::LensVersion::V2 => {
+            let shell = if pin.host == HostShell::PosixSh {
+                "run_command"
+            } else {
+                "shell"
+            };
+            let guidance = format!("- Explore with glob, grep and list. Use read_file (Path, optional 1-based inclusive StartLine and EndLine) for text. Use {shell} for builds, tests and git.
+- Read the relevant section before editing. Use edit_file (Path, Target, Replacement). Target must be unique unless ReplaceAll=true. Use write_file (Path, Content) for new files. Set Overwrite=true to request replacement of an existing file.
+- Use read_file with only Path to inspect local images,");
+            super::BASE
+                .replacen(CANONICAL_USING_TOOLS, &guidance, 1)
+                .replacen(CANONICAL_CREATE_WITH_WRITE, GOOGLE_CREATE_WITH_WRITE, 1)
+        }
         LensId::Google if pin.host == HostShell::PosixSh => super::BASE
             .replacen(CANONICAL_USING_TOOLS, GOOGLE_POSIX_USING_TOOLS, 1)
             .replacen(CANONICAL_CREATE_WITH_WRITE, GOOGLE_CREATE_WITH_WRITE, 1),
@@ -242,6 +255,24 @@ mod tests {
         assert!(muse.contains("spawn_agent with wait_agent"));
         assert!(!muse.contains("exec_command") && !muse.contains("use view_image"));
 
+        for (host, shell) in [
+            (HostShell::PosixSh, "run_command"),
+            (HostShell::WindowsCmd, "shell"),
+        ] {
+            let text = base_for_lens(LensPin::new(LensId::Google, LensVersion::V2, host));
+            for term in [
+                shell,
+                "StartLine",
+                "EndLine",
+                "edit_file",
+                "Target",
+                "ReplaceAll=true",
+                "Overwrite=true",
+            ] {
+                assert!(text.contains(term), "{term}");
+            }
+            assert!(!text.contains("list_directory") && !text.contains("grep_search"));
+        }
         let g_sh = base_for_lens(LensPin::new(
             LensId::Google,
             LensVersion::V1,

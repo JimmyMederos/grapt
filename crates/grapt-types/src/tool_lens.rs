@@ -6,6 +6,8 @@
 //! wire dialect pinned for one cache epoch without weakening `ModelRef`'s
 //! sealed routing family.
 
+pub mod arguments;
+
 use std::fmt;
 use std::num::NonZeroU16;
 use std::str::FromStr;
@@ -246,7 +248,7 @@ impl LensPin {
             (self.id, self.version.value()),
             (LensId::Canonical, 1 | 2)
                 | (LensId::Anthropic, 1)
-                | (LensId::Google, 1)
+                | (LensId::Google, 1 | 2)
                 | (LensId::Muse, 1)
                 | (LensId::OpenAi, 1)
                 | (LensId::OpenAiShell, 1)

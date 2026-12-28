@@ -816,7 +816,7 @@ fn a_model_switch_moves_an_auto_lens_with_its_guidance_and_date(
         (3, ModelToolFamily::Muse, "muse@1+sh", "1970-01-03"),
         (3, ModelToolFamily::GptCodex, "canonical@2+sh", "1970-01-04"),
         (4, ModelToolFamily::Muse, "muse@1+sh", "1970-01-05"),
-        (4, ModelToolFamily::Gemini, "google@1+sh", "1970-01-05"),
+        (4, ModelToolFamily::Gemini, "google@2+sh", "1970-01-05"),
     ] {
         fixture.effective.clock = Arc::new(Day(day));
         let (selection, host) = (LensSelection::Auto, HostShell::PosixSh);
@@ -839,7 +839,7 @@ fn a_model_switch_moves_an_auto_lens_with_its_guidance_and_date(
         );
         let reader = match family {
             ModelToolFamily::Claude => "and Read reads",
-            ModelToolFamily::Gemini => "and read_file reads",
+            ModelToolFamily::Gemini => "Use read_file (Path",
             ModelToolFamily::Muse => "and read reads UTF-8",
             ModelToolFamily::GptCodex | ModelToolFamily::Unknown => "and read reads files",
         };

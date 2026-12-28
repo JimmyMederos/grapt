@@ -100,11 +100,18 @@ fn normalize_path_string(raw: &str) -> String {
 
 pub(super) fn read_args_json(
     artifacts: &FilesystemArtifactStore,
-    payload: Option<&(ArtifactRef, CaptureDisposition)>,
+    event: &super::SettledEvent,
 ) -> Option<serde_json::Value> {
-    let (reference, disposition) = payload?;
+    let (reference, disposition) = event.payload.as_ref()?;
     let text = read_bounded_text(artifacts, reference, *disposition)?;
-    serde_json::from_str(&text).ok()
+    let fields: serde_json::Map<String, serde_json::Value> = serde_json::from_str(&text).ok()?;
+    grapt_types::tool_lens::arguments::recorded_arguments(
+        event.pin,
+        &event.tool,
+        fields,
+        serde_json::Value::as_u64,
+    )
+    .map(serde_json::Value::Object)
 }
 
 pub(super) fn read_bounded_text(
@@ -137,10 +144,7 @@ pub(super) fn extract_canonical_path(
     args: &serde_json::Value,
     workspace_root: &Path,
 ) -> Option<String> {
-    let raw = args
-        .get("path")
-        .or_else(|| args.get("file_path"))
-        .and_then(serde_json::Value::as_str)?;
+    let raw = args.get("path").and_then(serde_json::Value::as_str)?;
     canonicalize_workspace_path(workspace_root, raw)
 }
 
