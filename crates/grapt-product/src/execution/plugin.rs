@@ -99,18 +99,17 @@ impl LiveLocation {
             .collect())
     }
 
-    pub(super) fn shell_description(
+    pub(super) fn shell_environment(
         &self,
         workspace: &Path,
-    ) -> Result<String, ShellDescriptionError> {
+    ) -> Result<crate::tools::shell_environment::Environment, ShellDescriptionError> {
         let credentials = self.credential_environment_names()?;
-        let environment = crate::tools::shell_environment::Environment::read(
+        crate::tools::shell_environment::Environment::read(
             &self.service_root,
             workspace,
             &credentials,
         )
-        .map_err(ShellDescriptionError::Environment)?;
-        Ok(crate::tools::exec_description(&environment))
+        .map_err(ShellDescriptionError::Environment)
     }
 
     pub(super) fn load_hooks(

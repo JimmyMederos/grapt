@@ -2,6 +2,7 @@
 //! The Session instruction epoch retains this value; routes remain execution-owned.
 use std::sync::Arc;
 
+use grapt_engine::tool_lens::ExternalRestriction;
 use grapt_extensions::mcp::PublishedTools;
 use grapt_provider::ToolDefinition;
 use grapt_runtime::PlanRefusal;
@@ -13,6 +14,31 @@ pub(super) struct ToolOfferings {
     pub(super) text_only: bool,
     pub(super) policy: Option<crate::permission_preset::ResolvedPolicy>,
     pub(super) shell_description: Option<String>,
+    pub(super) stateengine_cli: bool,
+}
+
+impl super::ProductPlan {
+    pub(crate) fn with_shell_environment(
+        mut self,
+        environment: crate::tools::shell_environment::Environment,
+    ) -> Self {
+        // Only the resolver-backed launch of this exact server and original
+        // tool gets the unqualified name. A configured "atlas" can produce the
+        // same wire spelling but never establishes CLI authority.
+        self.offerings.stateengine_cli = self
+            .offerings
+            .published
+            .routes
+            .get("stateengine_atlas")
+            .is_some_and(|route| {
+                route.server == "stateengine"
+                    && route.tool.as_str() == "stateengine_atlas"
+                    && crate::commit_executor::blocking(|| {
+                        environment.calls_stateengine(std::path::Path::new(&route.launch.program))
+                    })
+            });
+        self.with_shell_description(crate::tools::exec_description(&environment))
+    }
 }
 
 impl ToolOfferings {
@@ -22,6 +48,7 @@ impl ToolOfferings {
             text_only: false,
             policy: None,
             shell_description: None,
+            stateengine_cli: false,
         }
     }
 
@@ -58,7 +85,14 @@ impl ToolOfferings {
             .map_err(|detail| PlanRefusal::new(detail.to_string(), None))?
             .into_iter()
             .filter(|tool| match eligibility(tool) {
-                Eligibility::Eligible => true,
+                Eligibility::Eligible => {
+                    !self.stateengine_route(&tool.name)
+                        || (!self.text_only
+                            && self
+                                .policy
+                                .as_ref()
+                                .is_none_or(|policy| !policy.withholds(&tool.name)))
+                }
                 Eligibility::Excluded(reason) => {
                     excluded.push((tool.name.clone(), reason.as_str()));
                     false
@@ -67,9 +101,107 @@ impl ToolOfferings {
             .collect())
     }
 
-    pub(super) fn mcp_guidance(&self) -> Result<String, PlanRefusal> {
-        guidance(&self.published, self.policy.as_ref())
+    pub(super) fn stateengine_route(&self, name: &str) -> bool {
+        self.published
+            .routes
+            .get(name)
+            .is_some_and(|route| route.server == "stateengine")
+    }
+
+    pub(super) fn stateengine(
+        &self,
+        offered: &[ToolDefinition],
+    ) -> Result<grapt_extensions::instructions::StateEngine, PlanRefusal> {
+        let mut peer = grapt_extensions::instructions::StateEngine::default();
+        if self.text_only || self.published.refresh_failed {
+            return Ok(peer);
+        }
+        for tool in offered {
+            let Some(route) = self
+                .published
+                .routes
+                .get(&tool.name)
+                .filter(|route| route.server == "stateengine")
+            else {
+                continue;
+            };
+            if matches!(route.tool.as_str(), "stateengine_atlas" | "atlas") {
+                peer.atlas = Some(tool.name.clone());
+            }
+            peer.tools.push(tool.name.clone());
+        }
+        peer.cli = self.stateengine_cli
+            && peer.tools.iter().any(|name| name == "stateengine_atlas")
+            && self.policy.as_ref().is_none_or(|policy| {
+                policy.mode != grapt_types::SessionMode::Plan
+                    && crate::tools::selection::policy_permits_builtin(policy, "shell")
+            });
+        if !peer.tools.is_empty() {
+            peer.server_guidance = self.mcp_guidance(true)?;
+        }
+        Ok(peer)
+    }
+
+    pub(super) fn mcp_guidance(&self, stateengine: bool) -> Result<String, PlanRefusal> {
+        guidance(&self.published, self.policy.as_ref(), stateengine)
             .map_err(|detail| PlanRefusal::new(detail.to_string(), None))
+    }
+
+    /// Dispatch uses the same live publication as planning, but a name in
+    /// the final header need not belong to its live claimant. Carry refusals
+    /// with the execution's vocabulary, including post-hook withdrawals.
+    pub(super) fn external_restrictions(
+        &self,
+        tools: &[ToolDefinition],
+        instructions: Option<&crate::instructions::PreparedInstructions>,
+    ) -> std::collections::BTreeMap<String, ExternalRestriction> {
+        let offered: std::collections::BTreeSet<_> =
+            tools.iter().map(|tool| tool.name.as_str()).collect();
+        let mut restrictions = std::collections::BTreeMap::new();
+        for tool in &self.published.definitions {
+            let name = &tool.name;
+            if !offered.contains(name.as_str()) {
+                let nested = offered.contains(crate::tools::EXECUTE_TOOL)
+                    && self.published.routes.get(name).is_some_and(|route| {
+                        self.published.codemode_servers.contains(&route.server)
+                    });
+                restrictions.insert(
+                    name.clone(),
+                    if nested {
+                        ExternalRestriction::NestedOnly
+                    } else {
+                        ExternalRestriction::Unavailable
+                    },
+                );
+            }
+        }
+        if let Some(pinned) = instructions.and_then(|i| i.tools.stateengine.as_deref()) {
+            for tool in pinned {
+                if !self.stateengine_route(&tool.name)
+                    || self.published.codemode_servers.contains("stateengine")
+                {
+                    restrictions.insert(tool.name.clone(), ExternalRestriction::Unavailable);
+                }
+            }
+        }
+        restrictions
+    }
+
+    pub(super) fn session_catalog<'a>(
+        &self,
+        instructions: Option<&'a crate::instructions::PreparedInstructions>,
+        offered: &'a [ToolDefinition],
+    ) -> &'a [ToolDefinition] {
+        let frozen = instructions.and_then(|i| i.tools.frozen.as_deref());
+        if self.published.refresh_failed {
+            frozen.unwrap_or_default()
+        } else {
+            // A newly available peer or a list change can change membership
+            // even after reopening a Session with an old empty header.
+            frozen
+                .filter(|prior| same_membership(prior, offered))
+                .unwrap_or(offered)
+        }
     }
 
     /// Assemble built-ins, frozen or offered MCP catalog, and live routes,
@@ -79,8 +211,8 @@ impl ToolOfferings {
         &self,
         builtins: &[ToolDefinition],
         vocabulary: &grapt_engine::tool_lens::LensVocabulary,
-        instructions: Option<&crate::instructions::PreparedInstructions>,
-        offered: &[ToolDefinition],
+        stateengine: Option<&[ToolDefinition]>,
+        catalog: &[ToolDefinition],
         excluded: &mut Vec<(String, &'static str)>,
     ) -> Vec<ToolDefinition> {
         let mut tools = builtins.to_vec();
@@ -90,21 +222,17 @@ impl ToolOfferings {
         ) {
             tool.description = Some(description.clone());
         }
-        let frozen = instructions.and_then(|instructions| instructions.tools.frozen.as_deref());
-        let catalog = if self.published.refresh_failed {
-            frozen.unwrap_or_default()
-        } else {
-            // A newly available peer or a list change can change membership
-            // even after reopening a Session with an old empty header.
-            frozen
-                .filter(|prior| same_membership(prior, offered))
-                .unwrap_or(offered)
+        let pinned = stateengine.unwrap_or_default();
+        let mut unshadowed = |tool: &&ToolDefinition| {
+            if pinned.iter().any(|held| held.name == tool.name) {
+                excluded.push((tool.name.clone(), "a pinned MCP tool answers to its name"));
+                return false;
+            }
+            true
         };
-        let external: Vec<ToolDefinition> = catalog
-            .iter()
-            .cloned()
-            .chain(live(&self.published).cloned())
-            .collect();
+        let mut external: Vec<_> = catalog.iter().filter(&mut unshadowed).cloned().collect();
+        external.extend_from_slice(pinned);
+        external.extend(live(&self.published).filter(unshadowed).cloned());
         // Apply case-insensitive external collision filtering for closed or
         // renamed lenses; open canonical@1/@2 preserve publication's exact-match
         // rules and never drop case-variant MCP/plugin tools mid-session.
@@ -199,13 +327,18 @@ pub(super) fn live(published: &PublishedTools) -> impl Iterator<Item = &ToolDefi
         .filter(|tool| !published.routes.contains_key(&tool.name))
 }
 
-pub(super) fn guidance(
+fn guidance(
     published: &PublishedTools,
     policy: Option<&crate::permission_preset::ResolvedPolicy>,
+    stateengine: bool,
 ) -> Result<String, ToolCatalogError> {
     let servers: Vec<_> = published
         .instructions
         .iter()
+        // Direct peer instructions travel with the pinned tool definitions.
+        .filter(|(server, _)| {
+            (server.as_str() == "stateengine" && !published.codemode_servers.contains(server.as_str())) == stateengine
+        })
         .filter(|(server, _)| {
             let can_execute = !published.codemode_servers.contains(*server)
                 || policy.is_none_or(|policy| !policy.withholds("execute"));

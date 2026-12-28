@@ -211,6 +211,13 @@ pub enum WireDecodeResult {
     BoundExceeded(grapt_runtime::BoundedToolInput),
 }
 
+/// How a request restricts an otherwise live external tool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExternalRestriction {
+    NestedOnly,
+    Unavailable,
+}
+
 /// Pure bidirectional mapping between canonical tool names/parameters and active
 /// wire tool names/parameters, plus case-insensitive collision reservation.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -223,6 +230,9 @@ pub struct LensVocabulary {
     /// Per canonical tool: `wire_param -> canonical_param`.
     param_wire_to_canonical: BTreeMap<String, BTreeMap<String, String>>,
     closed: bool,
+    /// Published names withheld from direct dispatch. Some may still be
+    /// visible in the header on behalf of a different, epoch-pinned owner.
+    external_restrictions: std::sync::Arc<BTreeMap<String, ExternalRestriction>>,
 }
 
 impl LensVocabulary {
@@ -235,6 +245,7 @@ impl LensVocabulary {
             param_canonical_to_wire: BTreeMap::new(),
             param_wire_to_canonical: BTreeMap::new(),
             closed: false,
+            external_restrictions: Default::default(),
         }
     }
 
@@ -274,6 +285,7 @@ impl LensVocabulary {
             param_canonical_to_wire: BTreeMap::new(),
             param_wire_to_canonical: BTreeMap::new(),
             closed: false,
+            external_restrictions: Default::default(),
         })
     }
 
@@ -299,6 +311,22 @@ impl LensVocabulary {
                 .or_insert(name);
         }
         self
+    }
+
+    pub fn with_external_restrictions(
+        mut self,
+        restrictions: BTreeMap<String, ExternalRestriction>,
+    ) -> Self {
+        self.external_restrictions = restrictions.into();
+        self
+    }
+
+    pub fn external_unavailable(&self, name: &str, nested: bool) -> bool {
+        match self.external_restrictions.get(name) {
+            Some(ExternalRestriction::Unavailable) => true,
+            Some(ExternalRestriction::NestedOnly) => !nested,
+            None => false,
+        }
     }
 
     /// True when this vocabulary enforces closed-vocabulary built-in dispatch.
@@ -363,6 +391,7 @@ impl LensVocabulary {
             param_canonical_to_wire,
             param_wire_to_canonical,
             closed: self.closed,
+            external_restrictions: self.external_restrictions.clone(),
         }
     }
 

@@ -175,8 +175,44 @@ pub(super) fn base_for_lens(pin: LensPin) -> String {
     let slots = ToolSlots::for_pin(pin);
     super::BASE
         .replace("{TOOLS}", &slots.tools)
-        .replace("{DISCOVERY_TOOLS}", slots.discovery)
         .replace("{SPAWN_TOOL}", slots.spawn)
+}
+
+/// Direct, eligible StateEngine routes in provider order. The CLI is a
+/// separate capability, even when the bundled Atlas server is running.
+#[derive(Debug, Default)]
+pub struct StateEngine {
+    pub tools: Vec<String>,
+    pub atlas: Option<String>,
+    pub cli: bool,
+    pub server_guidance: String,
+}
+
+impl StateEngine {
+    pub fn guidance(&self, pin: LensPin) -> Option<String> {
+        if self.tools.is_empty() {
+            return None;
+        }
+        let names = self.tools.join("`, `");
+        let mut text = format!("StateEngine MCP tools: `{names}`.");
+        if let Some(atlas) = &self.atlas {
+            text.push_str(&format!(
+                " Prefer `{atlas}` for code navigation and pre-edit impact analysis (callers, dependents, tests, and recent edits)."
+            ));
+        }
+        if self.cli {
+            text.push_str(" When shell execution permits, use `se atlas \"<question>\"` for code navigation, `se delegate` for cross-harness delegation, `se launch` to start saved agents, `se watch` to observe them, and `se msg` for agent mail.");
+        }
+        let discovery = ToolSlots::for_pin(pin).discovery;
+        text.push_str(&format!(
+            " Use {discovery} for exact patterns and filenames or if results are unavailable, stale, or incomplete. Keep live StateEngine SQLite databases strictly read-only."
+        ));
+        if !self.server_guidance.is_empty() {
+            text.push('\n');
+            text.push_str(&self.server_guidance);
+        }
+        Some(text)
+    }
 }
 
 /// What fills the slots of [`super::BASE`] for one lens.
@@ -343,11 +379,26 @@ impl NativeNames {
 mod tests {
     use super::*;
 
+    fn guidance_with_atlas(pin: LensPin) -> String {
+        let base = base_for_lens(pin);
+        assert!(!base.contains("StateEngine") && !base.contains("se atlas"));
+        assert!(StateEngine::default().guidance(pin).is_none());
+        let atlas = StateEngine {
+            tools: vec!["stateengine_atlas".into()],
+            atlas: Some("stateengine_atlas".into()),
+            ..Default::default()
+        }
+        .guidance(pin)
+        .unwrap_or_default();
+        assert!(atlas.contains("`stateengine_atlas`") && !atlas.contains("`se "));
+        format!("{base}\n{atlas}")
+    }
+
     #[test]
     fn every_executable_pin_fills_every_slot_with_its_own_names() {
         let mut seen = 0;
         for pin in executable_pins() {
-            let base = base_for_lens(pin);
+            let base = guidance_with_atlas(pin);
             assert!(!base.contains(['{', '}']), "{pin}: {base}");
             let posix = pin.host == HostShell::PosixSh;
             let (names, absent): (&[&str], &[&str]) = match pin.id {

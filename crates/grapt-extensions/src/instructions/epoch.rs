@@ -1,6 +1,7 @@
 //! Model context uses the owner's immutable epoch baseline and ordered deltas.
 //! Copyright 2025 OpenAI (Apache-2.0).
 //! Modified: typed durable instruction keys and sequences replace text matching.
+use super::tool_epoch::{CURRENT, FROZEN, STATEENGINE};
 use super::*;
 use grapt_session::instruction::{InstructionChange, InstructionHistory, InstructionUpdate};
 use std::collections::BTreeMap;
@@ -24,6 +25,12 @@ pub(super) struct NextEpoch {
 
 impl NextEpoch {
     fn new(held_back: &[InstructionChange], current: &BTreeMap<InstructionKey, String>) -> Self {
+        let keep = visible(held_back, current);
+        let held_back: Vec<_> = held_back
+            .iter()
+            .filter(|change| keep(change))
+            .cloned()
+            .collect();
         if held_back.is_empty() {
             return Self::default();
         }
@@ -40,7 +47,7 @@ impl NextEpoch {
             InstructionChange::Removed { .. } => None,
         });
         Self {
-            update: vec![changes(held_back)],
+            update: vec![changes(&held_back)],
             growth: growth.collect(),
         }
     }
@@ -66,7 +73,9 @@ pub fn prepare(
         .into_iter()
         .map(|instruction| (instruction.key, instruction.value))
         .collect();
-    for update in &history.updates {
+    let mut updates = Vec::new();
+    for mut update in history.updates {
+        let keep = visible(&update.changes, &current);
         for change in &update.changes {
             match change {
                 InstructionChange::Value(instruction) => {
@@ -77,6 +86,10 @@ pub fn prepare(
                 }
             }
         }
+        update.changes.retain(keep);
+        if !update.changes.is_empty() {
+            updates.push(update);
+        }
     }
     let next_epoch = NextEpoch::new(held_back, &current);
     let current_session_index = current
@@ -85,14 +98,30 @@ pub fn prepare(
         .position(|(key, _)| key.as_str() == "session/id");
     let frozen = current
         .iter()
-        .find(|(key, _)| key.as_str() == super::tool_epoch::FROZEN)
+        .find(|(key, _)| key.as_str() == FROZEN)
         .map(|(_, value)| value);
     let frozen_tools = frozen
         .map(|value| super::tool_epoch::decode(value))
         .transpose()?;
+    let mut tools = super::tool_epoch::SessionTools::frozen(frozen_tools);
+    tools.stateengine = current
+        .get(&key(STATEENGINE)?)
+        .map(|value| super::tool_epoch::decode(value))
+        .transpose()?;
+    for change in held_back {
+        match change {
+            InstructionChange::Value(value) if value.key.as_str() == STATEENGINE => {
+                tools.next_stateengine = Some(tool_epoch::decode(&value.value)?);
+            }
+            InstructionChange::Removed { key } if key.as_str() == STATEENGINE => {
+                tools.next_stateengine = Some(Vec::new());
+            }
+            _ => {}
+        }
+    }
     let current_tools = current
         .iter()
-        .find(|(key, _)| key.as_str() == super::tool_epoch::CURRENT)
+        .find(|(key, _)| key.as_str() == CURRENT)
         .map(|(_, value)| value);
     let tool_update = current_tools
         .filter(|value| frozen != Some(*value))
@@ -116,13 +145,12 @@ pub fn prepare(
         .collect::<Result<Vec<_>, InstructionsError>>()?;
     let mut current = current;
     current.extend(tool_update);
-    let updates = without_metadata(history.updates);
     Ok(PreparedInstructions {
         initial_session_index,
         current_session_index,
         standalone_child_context: None,
         next_epoch,
-        tools: super::tool_epoch::SessionTools::frozen(frozen_tools),
+        tools,
         initial,
         current,
         updates,
@@ -137,11 +165,11 @@ fn initial_messages(
 ) -> Vec<CodexInputItem> {
     let initial_frozen = initial
         .iter()
-        .find(|instruction| instruction.key.as_str() == super::tool_epoch::FROZEN)
+        .find(|instruction| instruction.key.as_str() == FROZEN)
         .map(|instruction| &instruction.value);
     let initial_catalog = initial
         .iter()
-        .find(|instruction| instruction.key.as_str() == super::tool_epoch::CURRENT)
+        .find(|instruction| instruction.key.as_str() == CURRENT)
         .filter(|instruction| Some(&instruction.value) != initial_frozen)
         .map(|instruction| message(super::tool_epoch::update(&instruction.value)));
     let mut messages: Vec<_> = initial
@@ -166,22 +194,36 @@ fn initial_messages(
     messages
 }
 
-/// Tool records are encoded in the tools header, so a change to one must not
-/// also become a system message. Only the live MCP catalog's change is shown.
-fn without_metadata(updates: Vec<InstructionUpdate>) -> Vec<InstructionUpdate> {
-    updates
-        .into_iter()
-        .filter_map(|mut update| {
-            update.changes.retain(|change| {
-                let key = match change {
-                    InstructionChange::Value(value) => value.key.as_str(),
-                    InstructionChange::Removed { key } => key.as_str(),
-                };
-                key == super::tool_epoch::CURRENT || !super::tool_epoch::metadata(key)
-            });
-            (!update.changes.is_empty()).then_some(update)
-        })
-        .collect()
+/// Project held-back changes and journal deltas the same way. During an
+/// upgrade the new header can replace both catalog records at once. Only
+/// ordinary live changes (including a reversion to the old schema) need text.
+fn visible(
+    changes: &[InstructionChange],
+    current: &BTreeMap<InstructionKey, String>,
+) -> impl Fn(&InstructionChange) -> bool {
+    fn entry(change: &InstructionChange) -> (&str, Option<&str>) {
+        match change {
+            InstructionChange::Value(value) => (value.key.as_str(), Some(&value.value)),
+            InstructionChange::Removed { key } => (key.as_str(), None),
+        }
+    }
+    let changed = |name| changes.iter().map(entry).find(|(key, _)| *key == name);
+    let prior = |name| {
+        current
+            .iter()
+            .find(|(key, _)| key.as_str() == name)
+            .map(|(_, value)| value.as_str())
+    };
+    let migrating = changed(STATEENGINE).is_some() && prior(STATEENGINE).is_none();
+    let frozen = changed(FROZEN);
+    let reset = (migrating || frozen.is_some())
+        && changed(CURRENT).is_some_and(|(_, value)| {
+            value == frozen.map_or_else(|| prior(FROZEN), |(_, value)| value)
+        });
+    move |change| {
+        let name = entry(change).0;
+        !tool_epoch::metadata(name) || (name == CURRENT && !reset)
+    }
 }
 
 pub fn update(update: &InstructionUpdate) -> CodexInputItem {
@@ -193,7 +235,7 @@ fn changes(changes: &[InstructionChange]) -> CodexInputItem {
     for change in changes {
         match change {
             InstructionChange::Value(instruction) => {
-                if instruction.key.as_str() == super::tool_epoch::CURRENT {
+                if instruction.key.as_str() == CURRENT {
                     text.push_str(&super::tool_epoch::update(&instruction.value));
                     text.push_str("\n\n");
                     continue;

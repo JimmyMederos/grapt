@@ -1,6 +1,6 @@
 //! Admission diagnosis state and coding-request snapshots shared with compaction.
 
-use grapt_provider::{CodexInputItem, ProviderRequest};
+use grapt_provider::{CodexInputItem, ProviderRequest, ToolDefinition};
 use std::sync::Arc;
 
 use grapt_types::ContextFailure;
@@ -115,6 +115,8 @@ pub(super) struct DiagnosisState {
     /// What this plan's leading instructions grow by once a compaction begins
     /// the next instruction epoch.
     pub(super) prefix_growth: Vec<CodexInputItem>,
+    /// The complete reconciled header after compaction, for sizing only.
+    pub(super) next_tools: Option<Vec<ToolDefinition>>,
 }
 
 /// The history a coding request can carry: nothing after the Session head
@@ -460,6 +462,10 @@ impl DiagnosisSlot {
     /// there.
     pub fn record_prefix_growth(&self, growth: Vec<CodexInputItem>) {
         super::lock(&self.0).prefix_growth = growth;
+    }
+
+    pub fn record_next_tools(&self, tools: Vec<ToolDefinition>) {
+        super::lock(&self.0).next_tools = Some(tools);
     }
 
     /// The admitted count this plan judged its request by, never a margin

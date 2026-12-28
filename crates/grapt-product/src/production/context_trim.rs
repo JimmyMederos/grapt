@@ -35,14 +35,14 @@ pub(super) struct ContextAdmission {
     pub(super) compactable_items: usize,
     /// What an uncalibrated count charges a unit per byte, measured on the
     /// request as it will be sent (after any trim): those items, and the
-    /// agent mail appended beside them. Where the envelope fills the window
-    /// alone ([`Self::envelope_fills_window`]) the rest, which no compaction
-    /// removes, is judged on the densest bound like a request with nothing
+    /// agent mail appended beside them. Where the envelope crowds out a
+    /// budgeted summary ([`Self::envelope_fills_window`]), the fixed part
+    /// is judged on the densest bound like a request with nothing
     /// compactable. `None`, or an envelope that fits, charges the whole
     /// request a unit per byte.
     pub(super) byte_charged: Option<ByteCharge>,
-    /// Whether this request's instructions and tools alone fill its window
-    /// a unit per byte ([`envelope_fills`]).
+    /// Whether charging instructions and tools a unit per byte would leave
+    /// too little room for the budgeted summary ([`envelope_fills`]).
     pub(super) envelope_fills_window: bool,
     /// Where this request's history starts when a trimmed retry reads from
     /// the newest window the read bounds serve; what lies before is omitted.
@@ -298,9 +298,9 @@ impl ContextAdmission {
     /// that bound for an estimated or provisional count, less the `charged`
     /// units and image tokens counted apart.
     ///
-    /// Where the instructions and tools alone fill the window a unit per
-    /// byte, the same holds for the part of a request no compaction removes:
-    /// its instructions, tools and current input. Uncalibrated, only
+    /// Where instructions and tools leave too little room for the budgeted summary at
+    /// a unit per byte, the same holds for the part no compaction removes,
+    /// including instructions, tools and current input. Uncalibrated, only
     /// `charged`, what compaction could remove and the agent mail Grapt chose
     /// to pack beside it, is then charged a unit per byte. Charging the rest
     /// so too gave a 32K-window model that reports no usage a first request
@@ -575,13 +575,10 @@ impl ContextAdmission {
     /// and any body limit the serving target enforced; and that reserve.
     ///
     /// The window bounds are counted in encoded bytes, a byte per token.
-    /// Where the instructions and tools before `history_start` alone fill
-    /// the window, by the one test admission applies ([`envelope_fills`]),
-    /// that bound cannot be the provider's: their first request went out on
-    /// the densest bound, as admission still judges them. They are then
-    /// credited down to that bound, as admission credits them, so a trimmed
-    /// retry of a small-window Session is judged as its first request was;
-    /// admission then judges the projection itself ([`Self::admits_trimmed`]).
+    /// Where the instructions and tools before `history_start` crowd out a
+    /// budgeted summary ([`envelope_fills`]), credit them down to the densest
+    /// bound as admission does on the first request. Admission then judges
+    /// the projection itself ([`Self::admits_trimmed`]).
     fn trim_limit(
         &self,
         request: &ProviderRequest,

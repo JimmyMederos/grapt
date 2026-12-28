@@ -15,12 +15,9 @@ pub(in crate::production) fn notice_credit(after: u64, judged: u64, envelope_cre
     envelope_credit.max(after.saturating_sub(judged))
 }
 
-/// Whether what precedes `history_start` in `request`, its instructions
-/// and tools among it, alone fills `budget` beside the output reserve a unit
-/// per byte, as a small window's can. Only then did the Session's first
-/// request go out on the densest bound alone, so only then is the part of a
-/// later one no compaction removes judged there too. The rebuilt request a
-/// summary leaves credits the same envelope by the same test.
+/// Whether charging the instructions and tools a unit per byte would
+/// leave too little room for the budgeted summary beside the output reserve. Use
+/// the same test as the summary's pre-commit check.
 pub(super) fn envelope_fills(
     request: &ProviderRequest,
     history_start: usize,
@@ -35,7 +32,7 @@ pub(super) fn envelope_fills(
         .zip(admission::units(rest).ok())
         .map(|(whole, rest)| whole.saturating_sub(rest));
     envelope.is_some_and(|units| {
-        !admission::fits(units, admission::output_reserve(request, budget), budget)
+        !admission::envelope_fits(units, admission::output_reserve(request, budget), budget)
     })
 }
 

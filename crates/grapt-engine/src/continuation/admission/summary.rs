@@ -202,14 +202,13 @@ impl DiagnosisSlot {
         };
         // Uncalibrated, admission charges what no compaction removes on the
         // densest bound. Where the instructions and tools before the history
-        // alone fill the window at a unit per byte, that bound is what let
-        // the Session's first request out, so the rebuilt request credits
-        // them the same way and still never counts less than admission will.
+        // leave too little room for the budgeted summary at a unit per byte, the
+        // rebuilt request credits them the same way as admission.
         let envelope = {
             let mut envelope = request.request.clone();
             input_mut(&mut envelope).truncate(request.history_start);
             let units = estimate(&envelope)?;
-            if fits(units, output_reserve(&envelope, budget), budget) {
+            if envelope_fits(units, output_reserve(&envelope, budget), budget) {
                 0
             } else {
                 units.saturating_sub(super::densest(&envelope, units))
@@ -322,6 +321,9 @@ impl super::diagnosis::DiagnosisState {
             .or(self.sizing.as_ref())
             .or(self.envelope.as_ref())?
             .clone();
+        if let Some(tools) = &self.next_tools {
+            coding.request.tools_mut().clone_from(tools);
+        }
         let input = input_mut(&mut coding.request);
         // A start past the input is refused when the history is replaced.
         if coding.history_start <= input.len() {

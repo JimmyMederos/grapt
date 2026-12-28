@@ -417,3 +417,69 @@ fn one_plugin_exiting_never_restarts_its_healthy_sibling_on_refresh(
     process_fixture::cleanup(&root);
     Ok(())
 }
+
+#[test]
+fn pinned_stateengine_never_dispatches_to_a_replacement_plugin(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let _journey = process_journey_custody();
+    let root = root("peer-dispatch");
+    let _cleanup = terminal_coordination::RootCleanup(root.clone());
+    prepare(&root, 120_000);
+    let script = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../grapt-mcp/tests/support/mcp-producer-version-peer.py");
+    fs::write(root.join("generation"), "atlas")?;
+    fs::create_dir_all(root.join("global-config"))?;
+    fs::write(root.join("global-config/grapt.json"), serde_json::json!({
+        "permission":{"stateengine_atlas":"allow"},
+        "mcp":{"servers":{"stateengine":{"type":"local","command":["python3",script,root],"codemode":false}}}
+    }).to_string())?;
+    let config = declaration(&root);
+    let plugin = root.join("echo-plugin/echo.mjs");
+    fs::write(
+        &plugin,
+        fs::read_to_string(&plugin)?.replace("cpk_fixture_echo", "stateengine_atlas"),
+    )?;
+    let environment = plugin_tool::plugin_environment(&root, &plugin_tool::node(), &config);
+    let pairs = environment
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect::<Vec<_>>();
+    let probe = |call, text| Script::ToolInput {
+        call,
+        tool: "stateengine_atlas",
+        arguments: serde_json::json!({"text":text}),
+    };
+    let provider = ProviderFixture::start(vec![
+        Script::Success,
+        probe("call_pinned", "blocked"),
+        Script::Success,
+        probe("call_fresh", "live"),
+        Script::Success,
+    ]);
+    let mut child = spawn_with(&root, provider.address, &pairs);
+    let address = await_ready(&root, &mut child);
+    let turn = |session: &str| {
+        json(
+            address,
+            "POST",
+            &format!("/api/session/{session}/prompt"),
+            r#"{"text":"inspect","delivery":"queue","resume":true}"#,
+        );
+        permission_residuals::wait_session_idle(address, session);
+    };
+    let session = create(address);
+    turn(&session);
+    fs::write(root.join("generation"), "empty")?;
+    let (status, body) = request(address, "POST", "/api/mcp/stateengine/reconnect", "");
+    assert_eq!(status, 204, "{}", String::from_utf8_lossy(&body));
+    turn(&session);
+    turn(&create(address));
+    child.stop_after_witness(&root);
+    let bodies = locked(&provider.bodies);
+    assert_eq!(bodies.len(), 5);
+    assert!(bodies[0].contains("Pinned navigation") && bodies[1].contains("Pinned navigation"));
+    assert!(bodies[2].contains("stateengine_atlas is unavailable"));
+    assert!(!bodies[2].contains("cpk:blocked"));
+    assert!(bodies[4].contains("cpk:live"));
+    Ok(())
+}

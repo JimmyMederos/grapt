@@ -1,5 +1,6 @@
 //! Shape a prepared coding input into the request its protocol family sends.
 use super::*;
+use grapt_provider::ToolDefinition;
 
 use crate::continuation::admission::OUTPUT_RESERVE;
 
@@ -157,7 +158,7 @@ impl ProductPlan {
         let mut tools = self.offerings.assemble_tools(
             compiled.definitions(),
             compiled.vocabulary(),
-            instructions,
+            instructions.and_then(|i| i.tools.stateengine.as_deref()),
             offered,
             &mut pass_excluded,
         );
@@ -218,7 +219,11 @@ impl ProductPlan {
             Option<&crate::instructions::PreparedInstructions>,
             &ResolvedModelTarget,
         ),
-        (prior_exclusions, native_reserved): (crate::tools::selection::ExcludedReplacements, usize),
+        (prior_exclusions, native_reserved, catalog): (
+            crate::tools::selection::ExcludedReplacements,
+            usize,
+            &[grapt_provider::ToolDefinition],
+        ),
         (compiled_lens, tools, excluded): (
             &mut grapt_engine::tool_lens::CompiledLens,
             &mut Vec<grapt_provider::ToolDefinition>,
@@ -269,8 +274,13 @@ impl ProductPlan {
                 }
             }
         }
+        // Capture hook edits and restored built-ins before either header is truncated.
+        self.record_next_tools(instructions, catalog, compiled_lens, tools, native_reserved);
         within_capacity(tools, native_reserved, excluded);
-        let final_vocab = compiled_lens.vocabulary().retain_offered(tools);
+        let final_vocab = compiled_lens
+            .vocabulary()
+            .retain_offered(tools)
+            .with_external_restrictions(self.offerings.external_restrictions(tools, instructions));
         let force_reasoning_content =
             self.sync_lens_vocab(compiled_lens.pin(), &final_vocab, target, !tools.is_empty());
         Ok((final_vocab, force_reasoning_content))
@@ -289,19 +299,52 @@ impl ProductPlan {
         }
     }
 
-    /// A compaction ends this epoch, so the request it leaves is sized with
-    /// what the next one takes: a longer prefix, recorded here, or an update
-    /// after the baseline, returned for the overlay.
-    pub(super) fn record_next_epoch<'a>(
+    /// Reconcile the pending pins with the full catalog before applying
+    /// capacity. Dropping a pin can expose a different owner under the same
+    /// name or free a slot for a tool beyond the active header's cutoff.
+    fn record_next_tools(
         &self,
-        instructions: Option<&'a crate::instructions::PreparedInstructions>,
-        epochs: bool,
-    ) -> &'a [grapt_provider::CodexInputItem] {
-        let (update, growth) =
-            instructions.map_or((&[][..], &[][..]), |prepared| prepared.next_epoch(epochs));
-        let diagnosis = &self.admission.diagnosis;
-        diagnosis.record_prefix_growth(growth.to_vec());
-        update
+        instructions: Option<&crate::instructions::PreparedInstructions>,
+        catalog: &[ToolDefinition],
+        compiled: &grapt_engine::tool_lens::CompiledLens,
+        current: &[ToolDefinition],
+        native_reserved: usize,
+    ) {
+        let Some(session) = instructions.map(|i| &i.tools) else {
+            return;
+        };
+        let Some(next) = session.next_stateengine.as_deref() else {
+            return;
+        };
+        let vocabulary = compiled.vocabulary();
+        let mut excluded = Vec::new();
+        let mut external =
+            self.offerings
+                .assemble_tools(&[], vocabulary, Some(next), catalog, &mut excluded);
+        // Carry forward hook edits and removals only for unchanged owners.
+        // A replacement must use its own schema, never its predecessor's.
+        let prior = session.stateengine.as_deref().unwrap_or_default();
+        let active: std::collections::BTreeMap<_, _> =
+            current.iter().map(|t| (t.name.as_str(), t)).collect();
+        external.retain_mut(|tool| {
+            if prior.iter().chain(next).any(|pin| pin.name == tool.name) {
+                return true;
+            }
+            if let Some(original) = active.get(tool.name.as_str()) {
+                tool.clone_from(original);
+                return true;
+            }
+            false
+        });
+        image_input::filter_tools(&mut external, self.route.targets.image_input_supported());
+        let mut header: Vec<_> = current
+            .iter()
+            .filter(|t| vocabulary.offers_wire(&t.name))
+            .cloned()
+            .collect();
+        header.extend(judge_definitions(external, &mut excluded));
+        within_capacity(&mut header, native_reserved, &mut excluded);
+        self.admission.diagnosis.record_next_tools(header);
     }
 
     /// The post-compaction instructions, tools, and overlay this plan carries,
@@ -309,15 +352,31 @@ impl ProductPlan {
     /// built (as a structural bound refuses one) still judges `/compact`
     /// against the current baseline compaction promotes, never an older epoch
     /// or an empty overlay.
-    pub(super) fn record_envelope(
+    pub(super) fn record_envelope<'a>(
         &self,
         target: &ResolvedModelTarget,
-        instructions: Option<&crate::instructions::PreparedInstructions>,
-        tools: &[grapt_provider::ToolDefinition],
+        instructions: Option<&'a crate::instructions::PreparedInstructions>,
+        (compiled, tools, catalog): (
+            &grapt_engine::tool_lens::CompiledLens,
+            &[ToolDefinition],
+            &[ToolDefinition],
+        ),
         web_search: &Option<grapt_provider::WebSearchSpec>,
         force_reasoning_content: bool,
-        epoch_update: &[grapt_provider::CodexInputItem],
-    ) {
+        epochs: bool,
+    ) -> &'a [grapt_provider::CodexInputItem] {
+        let (epoch_update, growth) =
+            instructions.map_or((&[][..], &[][..]), |prepared| prepared.next_epoch(epochs));
+        self.admission
+            .diagnosis
+            .record_prefix_growth(growth.to_vec());
+        self.record_next_tools(
+            instructions,
+            catalog,
+            compiled,
+            tools,
+            usize::from(web_search.is_some()),
+        );
         let mut input = self.instruction_prefix(instructions, false);
         if let Some(prepared) = instructions {
             input.extend(prepared.notices.iter().cloned());
@@ -364,6 +423,7 @@ impl ProductPlan {
                 .diagnosis
                 .record_envelope(request, start, overlay);
         }
+        epoch_update
     }
 
     #[cfg(test)]

@@ -132,6 +132,30 @@ impl PermissionToolRunner {
         })
     }
 
+    /// Check ownership before plugin input callbacks. Nested calls use
+    /// canonical names but must respect the same request's external routes.
+    fn dispatch_vocabulary(
+        &self,
+        tool: &str,
+        nested: bool,
+    ) -> Result<grapt_engine::tool_lens::LensVocabulary, BoxFuture<'static, ToolTerminalOutcome>>
+    {
+        let active = self.vocabulary_for_call(false);
+        if active.external_unavailable(tool, nested) {
+            return Err(self.early_failure_for_lens(
+                tool,
+                ToolFailureReason::AuthorityUnavailable,
+                format!("Tool {tool} is unavailable for this request"),
+                &active,
+            ));
+        }
+        Ok(if nested {
+            grapt_engine::tool_lens::LensVocabulary::canonical()
+        } else {
+            active
+        })
+    }
+
     pub(in crate::tools) fn run_for_output(
         &self,
         attempt: Option<grapt_types::PhysicalAttemptId>,
@@ -142,10 +166,11 @@ impl PermissionToolRunner {
         nested: Option<grapt_runtime::NestedTools>,
     ) -> BoxFuture<'static, ToolTerminalOutcome> {
         let nested_call = matches!(origin, shadow::Origin::Nested);
-        let vocabulary = self.vocabulary_for_call(nested_call);
-        let unadvertised_closed_builtin =
-            is_unadvertised_closed_builtin(nested_call, &vocabulary, &tool);
-        if unadvertised_closed_builtin {
+        let vocabulary = match self.dispatch_vocabulary(&tool, nested_call) {
+            Ok(vocabulary) => vocabulary,
+            Err(refusal) => return refusal,
+        };
+        if is_unadvertised_closed_builtin(nested_call, &vocabulary, &tool) {
             return self
                 .refuse_unadvertised_closed_builtin(attempt, tool, input, origin, vocabulary);
         }

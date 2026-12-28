@@ -1,5 +1,6 @@
 use super::*;
 use crate::application::test_gateway::TestGateway;
+use crate::production::tests::publication;
 use crate::test_clock::FixedClock;
 use crate::tmp_guard::Dir;
 use grapt_extensions::instructions::ScopedInstruction;
@@ -217,6 +218,8 @@ fn scc_session_context_renders_strings_and_excludes_the_superseded_identity_pack
     assert!(rendered.contains("Keep the coding task moving"));
     assert!(!rendered.contains("SCC_OLD_PACKET"));
     assert!(rendered.contains(crate::application::stateengine_resume::BOUND_RESUME_GUIDANCE));
+    assert_eq!(held(&fixture, "core/stateengine")?, None);
+    assert!(!rendered.contains("se atlas"));
     Ok(())
 }
 
@@ -993,7 +996,14 @@ fn a_compaction_is_sized_with_what_its_new_epoch_takes() -> TestResult {
             let targets = projection_targets_for_model(family, provider, model)?;
             let context = durable.then_some(continuation);
             let route = (family, targets);
-            let request = plan_in(&fixture, Default::default(), route, context, slot.clone())?;
+            let request = plan_in(
+                &fixture,
+                Default::default(),
+                route,
+                context,
+                slot.clone(),
+                false,
+            )?;
             let bytes = slot
                 .rebuilt_wire_bytes(&history)
                 .map_err(|error| format!("{error:?}"))?;
@@ -1333,36 +1343,324 @@ fn planned_catalog_request(
     definitions: Vec<grapt_provider::ToolDefinition>,
     refresh_failed: bool,
 ) -> TestResult<grapt_provider::ChatGptCodexRequest> {
-    let mut published = grapt_extensions::mcp::PublishedTools {
-        definitions,
-        refresh_failed,
-        ..Default::default()
+    plan_published(
+        fixture,
+        publication("epoch-fixture", definitions, refresh_failed)?,
+    )
+}
+
+#[test]
+fn stateengine_guidance_and_header_follow_the_same_epoch() -> TestResult {
+    let mut fixture = Fixture::new()?;
+    // Exclusion notices require a created session, beyond the journal alone.
+    let seed = grapt_session::SessionSeed::new(
+        grapt_types::ProjectId::new("prj_peer").ok_or("project")?,
+        "/work/peer",
+        "peer",
+    )?;
+    let ids = fixture.effective.ids.clone();
+    let clock = fixture.effective.clock.clone();
+    fixture.effective.session = fixture.on_writer(move |inbox| {
+        let auth = grapt_types::DeterministicAuthorities::new(&*clock, &*ids);
+        Ok(grapt_session::create_session(inbox.store_mut(), &auth, &seed, &mut [])?.session)
+    })?;
+    let mut tools = catalog(r#"{"type":"object"}"#);
+    tools[0].name = "stateengine_atlas".into();
+    let mut other_tool = tools[0].clone();
+    other_tool.name = "stateengine_foo_bar".into();
+    tools.push(other_tool.clone());
+    let mut live = publication("stateengine", tools.clone(), false)?;
+    live.routes
+        .get_mut(&other_tool.name)
+        .ok_or("peer route")?
+        .tool = grapt_mcp::McpToolName::new("foo_bar").ok_or("peer name")?;
+    live.instructions
+        .insert("stateengine".into(), "peer initialization".into());
+    let absent = plan_published(&fixture, Default::default())?;
+    assert_eq!(held(&fixture, "core/stateengine")?, None);
+    assert!(!says(&absent.input, "StateEngine") && !says(&absent.input, "se atlas"));
+    let late = plan_published(&fixture, live.clone())?;
+    assert_eq!(absent.tools, late.tools);
+    assert_eq!(absent.input, late.input);
+    assert_eq!(held(&fixture, "core/mcp-guidance")?, None);
+    compact(&fixture, "evt_peer_arrived", 2_000)?;
+    let first = plan_published(&fixture, live.clone())?;
+    assert!(offers(&first, "stateengine_atlas"));
+    assert!(says(
+        &first.input,
+        "StateEngine MCP tools: `stateengine_atlas`"
+    ));
+    assert!(!says(&first.input, "`se "));
+    assert!(says(&first.input, "peer initialization"));
+    let session = fixture.effective.session.clone();
+    let side = fixture.on_writer(move |inbox| Ok(snapshot(inbox, &session, true)?))?;
+    assert!(first.input.starts_with(&side) && says(&side, "peer initialization"));
+    let mut changed = live.clone();
+    changed
+        .instructions
+        .insert("stateengine".into(), "changed initialization".into());
+    assert_eq!(plan_published(&fixture, changed)?.input, first.input);
+    // Underscore qualification makes stateengine.foo_bar and
+    // stateengine_foo.bar indistinguishable on the wire.
+    other_tool.description = Some("ordinary replacement".into());
+    let mut other = publication("stateengine_foo", vec![other_tool], false)?;
+    other
+        .routes
+        .get_mut("stateengine_foo_bar")
+        .ok_or("ordinary route")?
+        .tool = grapt_mcp::McpToolName::new("bar").ok_or("ordinary name")?;
+    assert_eq!(plan_published(&fixture, other)?.tools, first.tools);
+    let mut plugin = live.clone();
+    plugin.routes.clear();
+    plugin.definitions.truncate(1);
+    plugin.definitions[0].description = Some("plugin replacement".into());
+    assert_eq!(plan_published(&fixture, plugin)?.tools, first.tools);
+    let session = fixture.effective.session.clone();
+    fixture.on_writer(move |inbox| {
+        let notices = grapt_session::notice::read_notices(inbox.store().connection(), &session)?;
+        for name in ["stateengine_foo_bar", "stateengine_atlas"] {
+            assert!(notices
+                .tool_excluded
+                .iter()
+                .flat_map(|n| &n.excluded)
+                .any(|tool| tool.name == name && tool.reason.contains("pinned")));
+        }
+        Ok(())
+    })?;
+    fixture.reopen("stateengine-reopen")?;
+    for published in [Default::default(), publication("stateengine", tools, true)?] {
+        let next = plan_published(&fixture, published)?;
+        assert_eq!(first.tools, next.tools);
+        let prefix = first
+            .input
+            .iter()
+            .take_while(|item| {
+                matches!(item,
+                    CodexInputItem::Message(message) if message.role == MessageRole::System
+                )
+            })
+            .count();
+        assert!(prefix > 0 && next.input.starts_with(&first.input[..prefix]));
+    }
+    compact(&fixture, "evt_peer_left", 3_000)?;
+    let gone = plan_published(&fixture, Default::default())?;
+    assert_eq!(gone.tools, absent.tools);
+    assert_eq!(held(&fixture, "core/stateengine")?, None);
+    assert!(!says(&gone.input, "StateEngine"));
+    rewind(&fixture)?;
+    let restored = plan_published(&fixture, live)?;
+    assert_eq!(first.tools, restored.tools);
+    assert!(says(&restored.input, "stateengine_atlas"));
+    Ok(())
+}
+
+#[test]
+fn stateengine_tracks_the_effective_lens_and_an_upgrade_keeps_the_old_base() -> TestResult {
+    let canonical = lens(
+        LensId::Canonical,
+        HostShell::PosixSh,
+        ModelToolFamily::GptCodex,
+    );
+    let fixture = upgraded(canonical)?;
+    let mut tools = catalog(r#"{"title":"private peer schema"}"#);
+    tools[0].name = "mcp__stateengine__atlas".into();
+    let ordinary = catalog(r#"{"title":"private ordinary schema"}"#);
+    let mut both = tools.clone();
+    both.extend(ordinary.clone());
+    let refresh = |choice, catalog: &[grapt_provider::ToolDefinition]| {
+        let peer = StateEngine {
+            tools: vec![tools[0].name.clone()],
+            atlas: Some(tools[0].name.clone()),
+            ..Default::default()
+        };
+        fixture
+            .effective
+            .refresh_with_catalog(Some((catalog, false)), Some(("", peer)), choice)
     };
-    for definition in &published.definitions {
-        published.routes.insert(
-            definition.name.clone(),
-            grapt_extensions::mcp::McpRoute {
-                description: definition.description.clone(),
-                output_schema: None,
-                server: "epoch-fixture".into(),
-                tool: grapt_mcp::McpToolName::new(&definition.name).ok_or("tool")?,
-                launch: grapt_extensions::mcp::LaunchIdentity {
-                    declaration: std::sync::Arc::new(grapt_extensions::mcp::Declaration::Disabled),
-                    program: "fixture".into(),
-                    cwd: "/fixture".into(),
-                    arguments: Vec::new(),
-                    incarnation: 1,
-                },
-            },
-        );
+    let first = plan_published(&fixture, publication("stateengine", tools.clone(), false)?)?;
+    assert!(!offers(&first, &tools[0].name));
+    let pending = refresh(canonical, &both)?;
+    for items in [pending.next_epoch(true).0, pending.next_epoch(false).1] {
+        assert!(says(items, "mcp__stateengine__atlas"));
+        assert!(!says(items, "schema") && !says(items, "MCP catalog update"));
     }
-    if !published.definitions.is_empty() {
-        published.instructions.insert(
-            "epoch-fixture".into(),
-            "Use fixture_lookup for exact record identifiers.".into(),
-        );
+    assert_eq!(held(&fixture, "core/base")?.as_deref(), Some(OLD_BASE));
+    assert_eq!(held(&fixture, "core/stateengine")?, None);
+    let claude = lens(
+        LensId::Anthropic,
+        HostShell::PosixSh,
+        ModelToolFamily::Claude,
+    );
+    let moved = refresh(claude, &both)?;
+    assert_eq!(moved.tools.stateengine, Some(tools.clone()));
+    assert_eq!(moved.tools.frozen, Some(ordinary));
+    let updates =
+        |plan: &PreparedInstructions| plan.updates.iter().map(epoch_update).collect::<Vec<_>>();
+    assert!(!says(&updates(&moved), "MCP catalog update"));
+    let changed = refresh(claude, &tools)?;
+    assert!(says(
+        &updates(&changed),
+        "Separately pinned tools are unchanged"
+    ));
+    let guidance = held(&fixture, "core/stateengine")?.ok_or("missing peer")?;
+    assert!(
+        guidance.contains("Glob, Grep, and Read") && guidance.contains("mcp__stateengine__atlas")
+    );
+    fixture
+        .effective
+        .refresh_with_catalog(Some((&[], false)), None, canonical)?;
+    assert_eq!(held(&fixture, "core/stateengine")?, None);
+    Ok(())
+}
+
+fn sized_catalog(
+    fixture: &Fixture,
+    published: grapt_extensions::mcp::PublishedTools,
+) -> TestResult<(Vec<grapt_provider::ToolDefinition>, u64)> {
+    use crate::continuation::admission::DiagnosisSlot;
+    use grapt_provider::ProtocolFamily::ChatGptCodex;
+    let slot = DiagnosisSlot::default();
+    let route = (
+        ChatGptCodex,
+        crate::production::tests::projection_targets(ChatGptCodex)?,
+    );
+    let request = plan_in(fixture, published, route, None, slot.clone(), false)?;
+    let size = slot
+        .rebuilt_wire_bytes(&[])
+        .map_err(|e| format!("{e:?}"))?
+        .ok_or("size")?;
+    Ok((request.tools().to_vec(), size))
+}
+
+fn atlas_schema(bytes: usize) -> Vec<grapt_provider::ToolDefinition> {
+    let mut tools =
+        catalog(&serde_json::json!({"type":"object","description":"x".repeat(bytes)}).to_string());
+    tools[0].name = "stateengine_atlas".into();
+    tools
+}
+
+#[test]
+fn pending_peer_schemas_are_sized_once_in_the_rebuilt_header() -> TestResult {
+    let fixture = Fixture::new()?;
+    let sized = |bytes| {
+        sized_catalog(
+            &fixture,
+            publication("stateengine", atlas_schema(bytes), false)?,
+        )
+    };
+    let absent = plan_published(&fixture, Default::default())?;
+    let (pending, small) = sized(80)?;
+    let (larger, big) = sized(8080)?;
+    assert_eq!(pending, absent.tools);
+    assert_eq!(pending, larger);
+    assert_eq!(big - small, 8000);
+    compact(&fixture, "evt_peer_schema", 2000)?;
+    let (current, actual) = sized(8080)?;
+    assert_ne!(current, absent.tools);
+    assert_eq!(actual, big);
+    let (held, grown) = sized(16080)?;
+    assert_eq!(held, current);
+    assert_eq!(grown - actual, 8000);
+    Ok(())
+}
+
+#[test]
+fn compaction_sizes_the_plugin_unshadowed_by_a_departing_peer() -> TestResult {
+    use grapt_provider::tool_eligibility::MAX_REQUEST_TOOLS;
+    let fixture = Fixture::new()?;
+    let peer = publication("stateengine", atlas_schema(80), false)?;
+    let pinned = plan_published(&fixture, peer)?.tools;
+    let plugin = |bytes, ahead| {
+        let mut live = grapt_extensions::mcp::PublishedTools::default();
+        for index in 0..ahead {
+            let mut tool = catalog("{}").remove(0);
+            tool.name = format!("plugin_{index}");
+            live.definitions.push(tool);
+        }
+        live.definitions.extend(atlas_schema(bytes));
+        sized_catalog(&fixture, live)
+    };
+    let (small, before) = plugin(80, 0)?;
+    let (large, projected) = plugin(32080, 0)?;
+    assert_eq!(small, pinned);
+    assert_eq!(large, pinned);
+    assert_eq!(projected - before, 32000);
+
+    // The replacement moves behind the other plugins and can lose its slot.
+    let full = MAX_REQUEST_TOOLS + 1 - pinned.len();
+    assert_eq!(plugin(80, full)?.1, plugin(32080, full)?.1);
+    compact(&fixture, "evt_plugin_schema", 2000)?;
+    let (active, actual) = plugin(32080, 0)?;
+    assert_ne!(active, pinned);
+    assert_eq!(actual - plugin(80, 0)?.1, projected - before);
+    Ok(())
+}
+
+#[test]
+fn legacy_schema_changes_reach_the_prompt_beside_the_frozen_header() -> TestResult {
+    let fixture = upgraded(lens(
+        LensId::Canonical,
+        HostShell::PosixSh,
+        ModelToolFamily::GptCodex,
+    ))?;
+    let old =
+        r#"[{"name":"fixture_lookup","description":null,"input_schema":"{}","grammar":null}]"#;
+    fixture.record(
+        "evt_legacy_schema",
+        1_001,
+        vec![held_value(tool_epoch::FROZEN, old)?],
+    )?;
+    let changed = catalog(r#"{"type":"object","description":"new schema"}"#);
+    let request = planned_catalog_request(&fixture, changed, false)?;
+    let tool = request
+        .tools
+        .iter()
+        .find(|tool| tool.name == "fixture_lookup")
+        .ok_or("missing")?;
+    assert_eq!(tool.input_schema, "{}");
+    assert!(says(&request.input, "MCP catalog update") && says(&request.input, "new schema"));
+    Ok(())
+}
+
+#[test]
+fn legacy_empty_header_allows_ordinary_membership_recovery() -> TestResult {
+    let fixture = upgraded(lens(
+        LensId::Canonical,
+        HostShell::PosixSh,
+        ModelToolFamily::GptCodex,
+    ))?;
+    fixture.record(
+        "evt_legacy_header",
+        1_001,
+        vec![held_value(tool_epoch::FROZEN, "[]")?],
+    )?;
+    for failed in [true, false] {
+        let request = plan_published(&fixture, publication("ordinary", catalog("{}"), failed)?)?;
+        assert_eq!(offers(&request, "fixture_lookup"), !failed);
+        assert_eq!(held(&fixture, tool_epoch::STATEENGINE)?, None);
     }
-    plan_published(fixture, published)
+    Ok(())
+}
+
+#[test]
+fn new_text_only_epoch_omits_peer_tools_and_guidance() -> TestResult {
+    use grapt_provider::ProtocolFamily::ChatGptCodex;
+    let fixture = Fixture::new()?;
+    let route = (
+        ChatGptCodex,
+        crate::production::tests::projection_targets(ChatGptCodex)?,
+    );
+    let mut peer = publication("stateengine", catalog("{}"), false)?;
+    peer.instructions
+        .insert("stateengine".into(), "peer guidance".into());
+    plan_in(&fixture, peer, route, None, Default::default(), true)?;
+    assert_eq!(
+        held(&fixture, tool_epoch::STATEENGINE)?.as_deref(),
+        Some("[]")
+    );
+    assert_eq!(held(&fixture, "core/stateengine")?, None);
+    assert_eq!(held(&fixture, "core/mcp-guidance")?, None);
+    Ok(())
 }
 
 fn plan_published(
@@ -1374,7 +1672,7 @@ fn plan_published(
         ChatGptCodex,
         crate::production::tests::projection_targets(ChatGptCodex)?,
     );
-    match plan_in(fixture, published, route, None, Default::default())? {
+    match plan_in(fixture, published, route, None, Default::default(), false)? {
         ProviderRequest::ChatGptCodex(request) => Ok(request),
         _ => Err("wrong family".into()),
     }
@@ -1390,6 +1688,7 @@ fn plan_in(
     ),
     durable: Option<crate::continuation::DurableContinuation>,
     slot: crate::continuation::admission::DiagnosisSlot,
+    text_only: bool,
 ) -> TestResult<grapt_provider::ProviderRequest> {
     use crate::production::ProductPlan;
     use grapt_runtime::{AttemptPlan, HistoryGeneration};
@@ -1413,6 +1712,7 @@ fn plan_in(
         Some(durable) => ProductPlan::new(route, "hello".into(), cache, published, durable, step),
         None => ProductPlan::transient(route, "hello".into(), cache, published, Vec::new(), step),
     };
+    let plan = if text_only { plan.text_only() } else { plan };
     let mut plan = plan
         .with_admission_diagnosis(slot)
         .with_instructions(instructions);

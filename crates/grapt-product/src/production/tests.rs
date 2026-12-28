@@ -2622,6 +2622,128 @@ fn mid_turn_effort_update_stays_after_truncation_cue_and_matches_replay_verbatim
     Ok(())
 }
 
+pub(crate) fn publication(
+    server: &str,
+    definitions: Vec<grapt_provider::ToolDefinition>,
+    refresh_failed: bool,
+) -> Result<grapt_extensions::mcp::PublishedTools, Box<dyn std::error::Error>> {
+    let mut published = grapt_extensions::mcp::PublishedTools {
+        definitions,
+        refresh_failed,
+        ..Default::default()
+    };
+    for definition in &published.definitions {
+        published.routes.insert(
+            definition.name.clone(),
+            grapt_extensions::mcp::McpRoute {
+                description: definition.description.clone(),
+                output_schema: None,
+                server: server.into(),
+                tool: grapt_mcp::McpToolName::new(&definition.name).ok_or("tool")?,
+                launch: grapt_extensions::mcp::LaunchIdentity {
+                    declaration: std::sync::Arc::new(grapt_extensions::mcp::Declaration::Disabled),
+                    program: "fixture".into(),
+                    cwd: "/fixture".into(),
+                    arguments: Vec::new(),
+                    incarnation: 1,
+                },
+            },
+        );
+    }
+    if server == "epoch-fixture" && !published.definitions.is_empty() {
+        published.instructions.insert(
+            "epoch-fixture".into(),
+            "Use fixture_lookup for exact record identifiers.".into(),
+        );
+    }
+    Ok(published)
+}
+
+#[test]
+fn stateengine_needs_an_eligible_authorized_route() -> Result<(), Box<dyn std::error::Error>> {
+    use super::tool_catalog::ToolOfferings;
+    let name = "mcp__stateengine__msg";
+    let definition = grapt_provider::ToolDefinition {
+        name: name.into(),
+        input_format: grapt_provider::ToolInputFormat::Json,
+        description: None,
+        input_schema: r#"{"type":"object"}"#.into(),
+    };
+    let mut published = publication("stateengine", vec![definition.clone()], false)?;
+    let mut offerings = ToolOfferings::new(Arc::new(published.clone()));
+    let peer = |offerings: &ToolOfferings| -> Result<_, Box<dyn std::error::Error>> {
+        let offered = offerings
+            .eligible_offered(&mut Vec::new())
+            .map_err(|error| error.detail)?;
+        Ok(offerings
+            .stateengine(&offered)
+            .map_err(|error| error.detail)?)
+    };
+    assert_eq!(peer(&offerings)?.tools, [name]);
+    assert!(peer(&offerings)?.atlas.is_none());
+    offerings.text_only = true;
+    assert!(peer(&offerings)?.tools.is_empty());
+    offerings.text_only = false;
+    offerings.policy = Some(openai_test_policy(Some(&["read"])));
+    assert!(peer(&offerings)?.tools.is_empty());
+    published.definitions[0].input_schema = "null".into();
+    assert!(peer(&ToolOfferings::new(Arc::new(published)))?
+        .tools
+        .is_empty());
+    let mut wrapped = publication("stateengine", vec![definition.clone()], false)?;
+    wrapped
+        .instructions
+        .insert("stateengine".into(), "wrapped guidance".into());
+    wrapped.codemode_servers.insert("stateengine".into());
+    let wrapped = ToolOfferings::new(Arc::new(wrapped));
+    assert!(wrapped
+        .mcp_guidance(false)
+        .map_err(|e| e.detail)?
+        .contains("wrapped guidance"));
+    assert!(peer(&wrapped)?.server_guidance.is_empty());
+    let execute = wrapped
+        .eligible_offered(&mut Vec::new())
+        .map_err(|e| e.detail)?;
+    let vocab = |tools: &[_]| {
+        grapt_engine::tool_lens::LensVocabulary::canonical()
+            .with_external_restrictions(wrapped.external_restrictions(tools, None))
+    };
+    assert!(vocab(&execute).external_unavailable(name, false));
+    assert!(!vocab(&execute).external_unavailable(name, true));
+    assert!(vocab(&[]).external_unavailable(name, true));
+    let unrelated = publication("other", vec![definition], false)?;
+    assert!(peer(&ToolOfferings::new(Arc::new(unrelated)))?
+        .tools
+        .is_empty());
+    Ok(())
+}
+
+#[test]
+fn plan_mode_never_advertises_the_peer_cli() -> Result<(), Box<dyn std::error::Error>> {
+    let atlas = grapt_provider::ToolDefinition {
+        name: "stateengine_atlas".into(),
+        input_format: grapt_provider::ToolInputFormat::Json,
+        description: None,
+        input_schema: "{}".into(),
+    };
+    let published = publication("stateengine", vec![atlas], false)?;
+    let mut offerings = super::tool_catalog::ToolOfferings::new(Arc::new(published));
+    offerings.stateengine_cli = true;
+    let mut policy = openai_test_policy(None);
+    for mode in [
+        grapt_types::SessionMode::Implement,
+        grapt_types::SessionMode::Plan,
+    ] {
+        policy.mode = mode;
+        offerings.policy = Some(policy.clone());
+        let peer = offerings
+            .stateengine(&offerings.published.definitions)
+            .map_err(|e| e.detail)?;
+        assert_eq!(peer.cli, mode == grapt_types::SessionMode::Implement);
+    }
+    Ok(())
+}
+
 fn openai_test_policy(allow: Option<&[&str]>) -> crate::permission_preset::ResolvedPolicy {
     let pol = crate::permission_preset::ResolvedPolicy::for_test(
         grapt_permission::preset::Preset::Maintainer,

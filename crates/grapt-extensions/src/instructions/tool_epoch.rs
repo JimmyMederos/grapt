@@ -8,8 +8,11 @@ use serde::{Deserialize, Serialize};
 
 use super::InstructionsError;
 
-pub(super) const FROZEN: &str = "core/mcp-tool-epoch";
+pub const FROZEN: &str = "core/mcp-tool-epoch";
 pub(super) const CURRENT: &str = "core/mcp-tools";
+/// Unlike other MCP membership, the direct StateEngine definitions move
+/// with their instruction. An empty list pins absence as well.
+pub const STATEENGINE: &str = "core/stateengine-tools";
 const MAX_BYTES: usize = 1024 * 1024;
 // Matches the provider request ceiling; plugin generations remain live.
 const MAX_TOOLS: usize = 1024;
@@ -28,6 +31,10 @@ struct StoredTool {
 pub struct SessionTools {
     /// The MCP catalog frozen into the Session's cached prefix, if any.
     pub frozen: Option<Vec<ToolDefinition>>,
+    /// None for an older open epoch whose header predates the separate source.
+    pub stateengine: Option<Vec<ToolDefinition>>,
+    /// Pending replacement for pre-commit sizing only, never dispatch.
+    pub next_stateengine: Option<Vec<ToolDefinition>>,
     /// Which built-in tools it advertises; unread until a refresh reads it.
     pub epoch: super::BuiltinEpoch,
     /// Pinned ToolLens epoch for this Session; derived from `epoch` when absent.
@@ -38,6 +45,8 @@ impl SessionTools {
     pub(super) fn frozen(frozen: Option<Vec<ToolDefinition>>) -> Self {
         Self {
             frozen,
+            stateengine: None,
+            next_stateengine: None,
             epoch: super::BuiltinEpoch::Unreadable,
             lens: super::LensEpoch::Unreadable,
         }
@@ -48,55 +57,100 @@ impl SessionTools {
 pub(super) fn metadata(key: &str) -> bool {
     matches!(
         key,
-        FROZEN | CURRENT | super::builtin_epoch::KEY | super::lens_epoch::KEY
+        FROZEN | CURRENT | STATEENGINE | super::builtin_epoch::KEY | super::lens_epoch::KEY
     )
 }
 
-pub fn observations(
-    tools: &[ToolDefinition],
-    failed: bool,
-) -> Result<Vec<SourceObservation>, InstructionsError> {
-    if tools.len() > MAX_TOOLS {
-        return Err(InstructionsError::ToolEpochCountBound);
-    }
-    let stored: Vec<_> = tools
-        .iter()
-        .map(|tool| StoredTool {
-            name: tool.name.clone(),
-            description: tool.description.clone(),
-            input_schema: tool.input_schema.clone(),
-            grammar: match &tool.input_format {
-                ToolInputFormat::Json => None,
-                ToolInputFormat::Text { grammar } => Some(grammar.clone()),
-            },
+/// Encode and bound the entire catalog before entering the journal writer.
+/// A separate, epoch-pinned header keeps the Atlas definitions and guidance
+/// together while ordinary MCP servers can still change membership.
+#[derive(Debug)]
+pub struct Catalog {
+    ordinary: InstructionValue,
+    direct: InstructionValue,
+    pub failed: bool,
+}
+
+impl Catalog {
+    pub fn new(
+        tools: &[ToolDefinition],
+        failed: bool,
+        stateengine: &super::StateEngine,
+    ) -> Result<Self, InstructionsError> {
+        if tools.len() > MAX_TOOLS {
+            return Err(InstructionsError::ToolEpochCountBound);
+        }
+        let (direct, ordinary): (Vec<_>, Vec<_>) = tools
+            .iter()
+            .map(|tool| StoredTool {
+                name: tool.name.clone(),
+                description: tool.description.clone(),
+                input_schema: tool.input_schema.clone(),
+                grammar: match &tool.input_format {
+                    ToolInputFormat::Json => None,
+                    ToolInputFormat::Text { grammar } => Some(grammar.clone()),
+                },
+            })
+            .partition(|tool| stateengine.tools.contains(&tool.name));
+        let ordinary = serde_json::to_value(ordinary)?;
+        let direct = serde_json::to_value(direct)?;
+        let extra = if stateengine.tools.is_empty() {
+            0
+        } else {
+            direct.to_string().len()
+        };
+        if ordinary.to_string().len() + extra > MAX_BYTES {
+            return Err(InstructionsError::ToolEpochSizeBound);
+        }
+        Ok(Self {
+            ordinary: InstructionValue::Structured(ordinary),
+            direct: InstructionValue::Structured(direct),
+            failed,
         })
-        .collect();
-    let value = serde_json::to_value(stored)?;
-    if value.to_string().len() > MAX_BYTES {
-        return Err(InstructionsError::ToolEpochSizeBound);
     }
-    Ok(vec![
-        if failed {
-            SourceObservation::Unavailable {
-                key: super::key(FROZEN)?,
+
+    pub fn observations(
+        self,
+        prior: Option<&grapt_session::instruction::RecordedValue>,
+        frozen: Option<&grapt_session::instruction::RecordedValue>,
+        changes_prefix: bool,
+    ) -> Result<Vec<SourceObservation>, InstructionsError> {
+        let pinned = |key, value| {
+            if changes_prefix {
+                SourceObservation::Available { key, value }
+            } else {
+                SourceObservation::AvailableAtEpochStart { key, value }
             }
-        } else {
-            SourceObservation::AvailableOnce {
-                key: super::key(FROZEN)?,
-                value: InstructionValue::Structured(value.clone()),
-            }
-        },
-        if failed {
-            SourceObservation::Unavailable {
-                key: super::key(CURRENT)?,
-            }
-        } else {
-            SourceObservation::Available {
-                key: super::key(CURRENT)?,
-                value: InstructionValue::Structured(value),
-            }
-        },
-    ])
+        };
+        let mut result = vec![pinned(super::key(STATEENGINE)?, self.direct)];
+        // An older open Session held StateEngine in its ordinary header.
+        // Move it out of both records atomically at the next prefix change.
+        let upgrading = matches!(
+            prior,
+            Some(grapt_session::instruction::RecordedValue::Absent)
+        );
+        // A legacy header still carries the old schemas. Keep publishing
+        // ordinary schema updates until both records migrate at the boundary.
+        let legacy_header = matches!(
+            frozen,
+            Some(grapt_session::instruction::RecordedValue::Present(_))
+        );
+        for (name, value) in [(FROZEN, self.ordinary.clone()), (CURRENT, self.ordinary)] {
+            let key = super::key(name)?;
+            result.push(match (upgrading, self.failed) {
+                (true, true) if changes_prefix => SourceObservation::Removed { key },
+                (true, true) => SourceObservation::RemovedAtEpochStart { key },
+                (true, false) if name == CURRENT && legacy_header => {
+                    SourceObservation::Available { key, value }
+                }
+                (true, false) => pinned(key, value),
+                (false, true) => SourceObservation::Unavailable { key },
+                (false, false) if name == FROZEN => SourceObservation::AvailableOnce { key, value },
+                (false, false) => SourceObservation::Available { key, value },
+            });
+        }
+        Ok(result)
+    }
 }
 
 pub(super) fn decode(value: &str) -> Result<Vec<ToolDefinition>, InstructionsError> {
@@ -124,7 +178,7 @@ pub(super) fn decode(value: &str) -> Result<Vec<ToolDefinition>, InstructionsErr
 
 pub(super) fn update(value: &str) -> String {
     format!(
-        "MCP catalog update. Use the tools offered in this request and the current \
-         parameter schemas below. Tools absent from the current catalog are unavailable.\n{value}"
+        "MCP catalog update. Use the tools offered in this request with the live \
+         MCP schemas below. Separately pinned tools are unchanged.\n{value}"
     )
 }

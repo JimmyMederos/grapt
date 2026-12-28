@@ -48,11 +48,13 @@ fn elicitation_product(
     let root = root(name);
     prepare(&root, 120_000);
     fs::create_dir_all(root.join("global-config"))?;
+    // The scripted provider calls elicit_confirm directly. With the
+    // default CodeMode exposure it would have to call through execute.
     fs::write(
         root.join("global-config/grapt.json"),
         serde_json::json!({
             "permission":{"elicit_confirm":"allow"},
-            "mcp":{"elicit":{"type":"local","command":["python3","-c",SERVER,root.join("elicitation-answer.json"),schema.to_string()]}}
+            "mcp":{"elicit":{"type":"local","codemode":false,"command":["python3","-c",SERVER,root.join("elicitation-answer.json"),schema.to_string()]}}
         })
         .to_string(),
     )?;
@@ -92,7 +94,7 @@ fn prompt(address: SocketAddr, session: &str) {
 fn headless_empty_schema_elicitation_declines_instead_of_accepting_or_waiting(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let _journey = process_journey_custody();
-    let (root, _provider, mut child, address) = elicitation_product(
+    let (root, provider, mut child, address) = elicitation_product(
         "mcp-elicitation",
         1,
         serde_json::json!({"type":"object","properties":{}}),
@@ -100,6 +102,12 @@ fn headless_empty_schema_elicitation_declines_instead_of_accepting_or_waiting(
     let session = create(address);
     prompt(address, &session);
     permission_residuals::wait_session_idle(address, &session);
+    let first: serde_json::Value = serde_json::from_str(&locked(&provider.bodies)[0])?;
+    assert!(first["tools"]
+        .as_array()
+        .ok_or("provider omitted tools")?
+        .iter()
+        .any(|tool| tool["name"] == "elicit_confirm"));
     assert_eq!(
         answers(&root)?,
         vec![serde_json::json!({"action":"decline"})]

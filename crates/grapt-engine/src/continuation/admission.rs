@@ -18,8 +18,8 @@ pub use diagnosis::{
 };
 pub(super) use sizing::item_charge;
 pub use sizing::{
-    estimate, fits, input, input_mut, message_charge, output_reserve, summary_output_reserve,
-    HEADROOM, OUTPUT_RESERVE,
+    envelope_fits, estimate, fits, input, input_mut, message_charge, output_reserve,
+    summary_output_reserve, HEADROOM, OUTPUT_RESERVE,
 };
 pub use usage::{
     auto_compact_reached, ceiling_size, confirmed_usage_in, ConfirmedUsage, ConfirmedUsageError,
@@ -832,6 +832,10 @@ mod tests {
         let budget = 32_000;
         let threshold = budget - u64::from(reserve) - HEADROOM;
         assert!(fits(threshold - 1, reserve, budget));
+        assert!(!envelope_fits(threshold - 1, reserve, budget));
+        let envelope = threshold - u64::from(summary_output_reserve(budget));
+        assert!(envelope_fits(envelope - 1, reserve, budget));
+        assert!(!envelope_fits(envelope, reserve, budget));
         assert!(!fits(threshold, reserve, budget));
         assert!(!fits(threshold + 1, reserve, budget));
         assert!(!fits(0, reserve, 100));

@@ -429,8 +429,8 @@ impl LiveLocation {
         )
         .with_compaction(admitted.compaction)
         .with_policy(admitted.policy.clone())
-        .with_shell_description(
-            self.shell_description(&admitted.tool_root)
+        .with_shell_environment(
+            self.shell_environment(&admitted.tool_root)
                 .map_err(|error| refusal(error.to_string()))?,
         )
         .with_web_search(
