@@ -88,6 +88,7 @@ pub use status::{ContextPreparationStage, RetryNotice};
 
 use classification::{carried_up, classify};
 use compaction::compact_and_reload;
+pub use compaction::CompactionOutcome;
 pub use liveness::ProviderWaits;
 pub(crate) use liveness::{provider_activity, until_held_too_long, ProgressOwner};
 
@@ -577,8 +578,9 @@ pub trait HistorySource {
     fn compact_with(
         &mut self,
         context: CompactionContext,
-    ) -> impl std::future::Future<Output = Result<Result<(), CompactionFailure>, InterruptionSource>>
-           + Send {
+    ) -> impl std::future::Future<
+        Output = Result<Result<CompactionOutcome, CompactionFailure>, InterruptionSource>,
+    > + Send {
         let compacting = self.compact();
         async move {
             let mut compacting = std::pin::pin!(compacting);
@@ -588,9 +590,9 @@ pub trait HistorySource {
                     return Err(by);
                 }
                 tokio::select! {
-                    result = &mut compacting => return Ok(result.map_err(CompactionFailure::Failed)),
+                    result = &mut compacting => return Ok(result.map(|()| CompactionOutcome::Reload).map_err(CompactionFailure::Failed)),
                     changed = cancel.changed() => if changed.is_err() {
-                        return Ok(compacting.await.map_err(CompactionFailure::Failed));
+                        return Ok(compacting.await.map(|()| CompactionOutcome::Reload).map_err(CompactionFailure::Failed));
                     },
                 }
             }

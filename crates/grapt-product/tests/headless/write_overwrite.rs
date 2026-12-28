@@ -204,3 +204,65 @@ fn file_tools_refuse_fifos_and_read_only_edits_on_the_wire(
     child.stop_after_witness(&root);
     Ok(())
 }
+
+#[test]
+fn google_v2_create_only_then_authorized_overwrite_and_exact_edit(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use serde_json::json;
+    let _journey = process_journey_custody();
+    let root = root("google-write-intent");
+    let _cleanup = terminal_coordination::RootCleanup(root.clone());
+    prepare(&root, 120_000);
+    attended(&root);
+    let call = |id, name, args| Script::Raw(skill_activation::tool_call(id, name, args));
+    let write = |id, content, overwrite: Option<bool>| {
+        let mut args = json!({"Path":"notes.txt","Content":content});
+        if let Some(value) = overwrite {
+            args["Overwrite"] = value.into();
+        }
+        call(id, "write_file", args)
+    };
+    let provider = ProviderFixture::start(vec![
+        write("call_create", "original", None),
+        write("call_refuse", "lost", None),
+        write("call_false", "lost", Some(false)),
+        write("call_replace", "one one", Some(true)),
+        call(
+            "call_unique",
+            "edit_file",
+            json!({"Path":"notes.txt","Target":"one","Replacement":"fail"}),
+        ),
+        call(
+            "call_all",
+            "edit_file",
+            json!({"Path":"notes.txt","Target":"one","Replacement":"two","ReplaceAll":true}),
+        ),
+        Script::Success,
+    ]);
+    let mut child =
+        process_fixture::spawn_with(&root, provider.address, &[("GRAPT_TOOL_LENS", "google")]);
+    let address = await_ready(&root, &mut child);
+    let _approver = approval::Attachment::open(address, "*");
+    let session = create(address);
+    prompt(address, &session, "msg_google_write", "Edit notes.txt");
+    let permission = asked(address, &session, "call_replace");
+    assert_eq!(permission["action"], "fs.overwrite");
+    let notes = root.join("notes.txt");
+    assert_eq!(fs::read_to_string(&notes)?, "original");
+    reply(address, &session, &permission, "once");
+    compaction_continuity::approve_batch(address, &session, &["call_unique", "call_all"]);
+    permission_residuals::wait_session_idle(address, &session);
+    assert_eq!(fs::read_to_string(notes)?, "two two");
+    child.stop_after_witness(&root);
+    let bodies = locked(&provider.bodies);
+    for (index, call) in [(2, "call_refuse"), (3, "call_false")] {
+        let failure = native_failures::output_of(&bodies[index], call)?;
+        assert!(failure.contains("Overwrite=true"), "{failure}");
+    }
+    let failure = native_failures::output_of(&bodies[5], "call_unique")?;
+    assert!(
+        failure.contains("edit_file Target occurs") && failure.contains("ReplaceAll=true"),
+        "{failure}"
+    );
+    Ok(())
+}

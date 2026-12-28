@@ -154,7 +154,7 @@ pub fn wire_capabilities(
 ///
 /// `LensSelection::Auto` picks the native lens of each family whose A/B
 /// benchmark cleared `canonical@2`; every other family stays on canonical.
-/// Explicit executable pins activate their v1 lenses whatever the model.
+/// Explicit selections activate the current version regardless of model.
 pub const fn resolve_pin(
     selection: LensSelection,
     family: ModelToolFamily,
@@ -175,12 +175,22 @@ pub const fn resolve_pin(
     match id {
         LensId::Canonical if retire_legacy => LensPin::canonical_current(host),
         LensId::Canonical => LensPin::canonical_legacy(host),
-        LensId::Anthropic
-        | LensId::Google
-        | LensId::Muse
-        | LensId::OpenAi
-        | LensId::OpenAiShell => LensPin::new(id, LensVersion::V1, host),
+        LensId::Google => LensPin::new(id, LensVersion::V2, host),
+        LensId::Anthropic | LensId::Muse | LensId::OpenAi | LensId::OpenAiShell => {
+            LensPin::new(id, LensVersion::V1, host)
+        }
     }
+}
+
+/// Only these complete, input-independent codec diagnostics may be public.
+pub(crate) mod refusal {
+    pub(crate) const WRITE_OBJECT: &str = "write_file requires a JSON object with Path and Content";
+    pub(crate) const OVERWRITE: &str = "Overwrite must be a boolean";
+    pub(crate) const END_LINE: &str =
+        "EndLine must be at least StartLine (default 1) and span at most 2000 lines";
+    pub(crate) const WAIT: &str = "WaitMsBeforeAsync must be an integer in 500..600000 ms";
+    pub(crate) const ENCODING: &str = "tool input could not be encoded after decoding";
+    pub(crate) const START_LINE: &str = "StartLine must be a positive integer";
 }
 
 /// Outcome of decoding a direct model call's wire JSON parameters under an
@@ -194,6 +204,9 @@ pub enum WireDecodeResult {
     /// Both a wire alias and its canonical key were present simultaneously.
     /// The input is returned untouched so callers can refuse without partial repair.
     Ambiguous(grapt_runtime::BoundedToolInput),
+    /// Strip the lens-only intent before hooks, retaining the constraint.
+    CreateOnly(grapt_runtime::BoundedToolInput),
+    Invalid(&'static str),
     /// Re-encoding the decoded JSON exceeded [`grapt_runtime::BoundedToolInput`].
     BoundExceeded(grapt_runtime::BoundedToolInput),
 }
@@ -389,7 +402,15 @@ impl LensVocabulary {
         let rest = cause.strip_prefix("edit old_text ")?;
         let tool = self.name_for(EDIT_TOOL);
         let anchor = self.wire_param_for(EDIT_TOOL, "old_text");
-        (tool != EDIT_TOOL || anchor != "old_text").then(|| format!("{tool} {anchor} {rest}"))
+        (tool != EDIT_TOOL || anchor != "old_text").then(|| {
+            let mut cause = format!("{tool} {anchor} {rest}");
+            if rest.starts_with("occurs ") && cause.ends_with(" or set replace_all=true") {
+                cause.truncate(cause.len() - "replace_all=true".len());
+                cause.push_str(self.wire_param_for(EDIT_TOOL, "replace_all"));
+                cause.push_str("=true");
+            }
+            cause
+        })
     }
 
     /// Whether `canonical_param` is explicitly registered in this lens's
@@ -425,30 +446,76 @@ impl LensVocabulary {
         let Some(renames) = self.param_wire_to_canonical.get(canonical_tool) else {
             return WireDecodeResult::Unchanged(input);
         };
+        let guarded_write = canonical_tool == WRITE_TOOL && renames.contains_key("Path");
         let Ok(serde_json::Value::Object(mut obj)) =
             serde_json::from_slice::<serde_json::Value>(input.as_bytes())
         else {
-            return WireDecodeResult::Unchanged(input);
+            return if guarded_write {
+                WireDecodeResult::Invalid(refusal::WRITE_OBJECT)
+            } else {
+                WireDecodeResult::Unchanged(input)
+            };
         };
-        let renamed = || renames.iter().filter(|(wire, canonical)| wire != canonical);
-        if renamed().any(|(wire, canonical)| obj.contains_key(wire) && obj.contains_key(canonical))
-        {
-            return WireDecodeResult::Ambiguous(input);
-        }
+        let mut create_only = false;
         let mut changed = false;
-        for (wire, canonical) in renamed() {
+        let mut inclusive = false;
+        if guarded_write {
+            create_only = match obj.remove("Overwrite") {
+                Some(serde_json::Value::Bool(value)) => {
+                    changed = true;
+                    !value
+                }
+                None => true,
+                Some(_) => return WireDecodeResult::Invalid(refusal::OVERWRITE),
+            };
+        }
+        for (wire, canonical) in renames.iter().filter(|(wire, canonical)| wire != canonical) {
             if let Some(value) = obj.remove(wire) {
-                obj.insert(canonical.clone(), value);
+                inclusive |= canonical_tool == READ_TOOL
+                    && matches!(wire.as_str(), "EndLine" | "endLine" | "end_line");
+                if obj.insert(canonical.clone(), value).is_some() {
+                    return WireDecodeResult::Ambiguous(input);
+                }
                 changed = true;
             }
         }
+        if renames.contains_key("StartLine")
+            && obj
+                .get("offset")
+                .is_some_and(|value| !matches!(value.as_u64(), Some(1..)))
+        {
+            return WireDecodeResult::Invalid(refusal::START_LINE);
+        }
+        if inclusive {
+            let start = obj.get("offset").map_or(Some(1), serde_json::Value::as_u64);
+            let end = obj.get("limit").and_then(serde_json::Value::as_u64);
+            let Some(limit) = start
+                .zip(end)
+                .and_then(|(s, e)| grapt_types::tool_lens::arguments::inclusive_limit(s, e))
+            else {
+                return WireDecodeResult::Invalid(refusal::END_LINE);
+            };
+            obj.insert("limit".into(), limit.into());
+        }
+        if renames.contains_key("WaitMsBeforeAsync")
+            && obj
+                .get("timeout_ms")
+                .is_some_and(|v| !v.as_u64().is_some_and(|ms| (500..=600_000).contains(&ms)))
+        {
+            return WireDecodeResult::Invalid(refusal::WAIT);
+        }
         if !changed {
-            return WireDecodeResult::Unchanged(input);
+            return if create_only {
+                WireDecodeResult::CreateOnly(input)
+            } else {
+                WireDecodeResult::Unchanged(input)
+            };
         }
         let Ok(encoded) = serde_json::to_vec(&serde_json::Value::Object(obj)) else {
-            return WireDecodeResult::Unchanged(input);
+            return WireDecodeResult::Invalid(refusal::ENCODING);
         };
         match grapt_runtime::BoundedToolInput::new(encoded) {
+            Ok(decoded) if create_only => WireDecodeResult::CreateOnly(decoded),
             Ok(decoded) => WireDecodeResult::Decoded(decoded),
             Err(_) => WireDecodeResult::BoundExceeded(input),
         }
@@ -461,11 +528,13 @@ impl LensVocabulary {
         canonical_tool: &str,
         input: grapt_runtime::BoundedToolInput,
     ) -> grapt_runtime::BoundedToolInput {
-        match self.decode_wire_input_checked(canonical_tool, input) {
+        match self.decode_wire_input_checked(canonical_tool, input.clone()) {
             WireDecodeResult::Unchanged(v)
+            | WireDecodeResult::CreateOnly(v)
             | WireDecodeResult::Decoded(v)
             | WireDecodeResult::Ambiguous(v)
             | WireDecodeResult::BoundExceeded(v) => v,
+            WireDecodeResult::Invalid(_) => input,
         }
     }
 
@@ -626,13 +695,13 @@ fn cross_pin_disposition(
     let canonical_str = canonical.as_str();
     let shell_mismatch = is_shell_tool(canonical_str) && origin_lens.host != active.pin.host;
     let same_family_wire_shape = origin_lens.id == active.pin.id
+        && origin_lens.version == active.pin.version
+        && origin_lens.is_executable_pin()
         && active.vocabulary.offers_canonical(canonical_str)
-        && active.vocabulary.name_for(canonical_str) == origin_wire;
-    // Until bidirectional argument codecs land in PR 3+, only cross-pin
-    // switches that stay within the same lens family and preserve wire name and
-    // argument schema (e.g. version bump or non-shell host change) project;
-    // cross-family or renamed switches downgrade to a bounded FactualNote so
-    // origin arguments are never replayed under an incompatible schema.
+        && active.vocabulary.name_for(canonical_str) == origin_wire
+        && compile::compatible_parameters(origin_lens, canonical_str, &active.vocabulary);
+    // Only the shell codec varies by host within a frozen executable
+    // version. Wire names alone do not establish argument compatibility.
     if !shell_mismatch && same_family_wire_shape {
         if let Some(wire_tool) = ToolName::new(origin_wire) {
             return ReplayDisposition::Projected { wire_tool };
@@ -759,7 +828,7 @@ mod tests {
     fn auto_selects_only_benchmarked_families_and_explicit_pins_ignore_the_model() {
         for (provider, model, wire) in [
             ("anthropic", "claude-opus-5-6", "anthropic@1+sh"),
-            ("google", "gemini-3-pro", "google@1+sh"),
+            ("google", "gemini-3-pro", "google@2+sh"),
             ("vllm", "muse-glimmer-1.5-30b", "muse@1+sh"),
             ("openai", "gpt-6.3-astra", "canonical@2+sh"),
             ("openai", "o3", "canonical@2+sh"),
@@ -949,18 +1018,16 @@ mod tests {
                 wire_tool: w_edit.clone()
             }
         );
-        // 2. Same-family version bump with identical wire shape projects safely.
-        assert_eq!(
+        // 2. A matching wire name cannot vouch for a different version.
+        assert!(matches!(
             replay_disposition(
                 orig(anthropic_v1, &w_edit, &c_edit),
                 &c_edit,
                 Some(&active_a2),
                 &builtins
             ),
-            ReplayDisposition::Projected {
-                wire_tool: w_edit.clone()
-            }
-        );
+            ReplayDisposition::FactualNote { .. }
+        ));
         // 3. Cross-family switch (Anthropic Edit -> Google replace) emits FactualNote.
         assert!(matches!(
             replay_disposition(
@@ -1516,6 +1583,193 @@ mod tests {
     }
 
     #[test]
+    fn google_v2_shell_tracks_host_and_continuation() -> Result<(), Box<dyn std::error::Error>> {
+        use HostShell::{PosixSh, WindowsCmd, WindowsPowerShell};
+        for host in [PosixSh, WindowsCmd, WindowsPowerShell] {
+            for (ephemeral, helper, plan_mode) in [
+                (false, false, false),
+                (true, false, false),
+                (false, true, false),
+                (false, false, true),
+            ] {
+                let caps = wire_capabilities(
+                    ProtocolFamily::GoogleGemini,
+                    true,
+                    false,
+                    false,
+                    ephemeral,
+                    true,
+                );
+                let policy = LensDropPolicy {
+                    shell_continuation: !helper,
+                    plan_mode,
+                    ..LensDropPolicy::allow_all()
+                };
+                let pin = LensPin::new(LensId::Google, LensVersion::V2, host);
+                let mut shell = def("shell");
+                shell.description =
+                    Some("Continues in the background and wakes you. Host: test".into());
+                shell.input_schema = serde_json::json!({"type":"object","properties":{
+                    "command":{"type":"string"},"timeout_ms":{"type":"integer"},
+                    "run_in_background":{"type":"boolean"}
+                }})
+                .to_string();
+                let lens = CompiledLens::compile_with_policy(pin, &caps, vec![shell], policy)?;
+                let name = if host == PosixSh {
+                    "run_command"
+                } else {
+                    "shell"
+                };
+                assert_eq!(lens.vocabulary().name_for("shell"), name);
+                let def = lens
+                    .definitions()
+                    .iter()
+                    .find(|d| d.name == name)
+                    .ok_or("shell")?;
+                let schema: serde_json::Value = serde_json::from_str(&def.input_schema)?;
+                let fields = &schema["properties"];
+                let persistent = !ephemeral && !helper && !plan_mode;
+                let background = host == PosixSh && persistent;
+                assert_eq!(
+                    fields.get("run_in_background").is_some(),
+                    host != PosixSh && persistent
+                );
+                let description = def.description.as_deref().ok_or("description")?;
+                assert_eq!(description.contains("wakes"), persistent);
+                assert!(description.ends_with("Host: test"));
+                assert_eq!(fields.get("WaitMsBeforeAsync").is_some(), background);
+                assert_eq!(fields.get("timeout_ms").is_some(), !background);
+                assert_eq!(fields.get("command").is_some(), host != PosixSh);
+                assert_eq!(fields.get("CommandLine").is_some(), host == PosixSh);
+            }
+        }
+        Ok(())
+    }
+
+    fn google_v2_lens() -> Result<CompiledLens, Box<dyn std::error::Error>> {
+        let pin = resolve_pin(
+            LensSelection::Pinned(LensId::Google),
+            ModelToolFamily::Unknown,
+            HostShell::PosixSh,
+            false,
+        );
+        assert_eq!(pin.to_string(), "google@2+sh");
+        let caps = wire_capabilities(
+            ProtocolFamily::GoogleGemini,
+            true,
+            false,
+            false,
+            false,
+            true,
+        );
+        let mut defs = anthropic_base_defs();
+        defs.extend(["send_message", "update_plan", "request_user_input"].map(def));
+        let lens = CompiledLens::compile(pin, &caps, defs)?;
+        assert_eq!(lens.pin(), pin);
+        let names = lens_names(&lens);
+        for tool in [
+            "read_file",
+            "edit_file",
+            "write_file",
+            "run_command",
+            "glob",
+            "grep",
+            "list",
+            "spawn_agent",
+            "send_message",
+            "update_plan",
+            "request_user_input",
+        ] {
+            assert!(names.contains(&tool), "{tool}");
+        }
+        for tool in ["grep_search", "list_directory", "replace", "view_image"] {
+            assert!(!names.contains(&tool));
+        }
+        Ok(lens)
+    }
+
+    #[test]
+    fn google_v2_codecs_are_scoped_and_checked() -> Result<(), Box<dyn std::error::Error>> {
+        use serde_json::json;
+        let lens = google_v2_lens()?;
+        let decode = |tool, args: serde_json::Value| -> Result<_, Box<dyn std::error::Error>> {
+            let input = grapt_runtime::BoundedToolInput::new(serde_json::to_vec(&args)?)?;
+            Ok(lens.vocabulary().decode_wire_input_checked(tool, input))
+        };
+        for (wire, canonical) in [
+            (
+                json!({"Path":"a","StartLine":3,"EndLine":5}),
+                json!({"path":"a","offset":3,"limit":3}),
+            ),
+            (
+                json!({"Path":"a","EndLine":2000}),
+                json!({"path":"a","limit":2000}),
+            ),
+            (
+                json!({"Path":"a","StartLine":9}),
+                json!({"path":"a","offset":9}),
+            ),
+            (
+                json!({"Path":"a","start_line":9,"endLine":9}),
+                json!({"path":"a","offset":9,"limit":1}),
+            ),
+        ] {
+            let WireDecodeResult::Decoded(input) = decode("read", wire)? else {
+                return Err("read decode".into());
+            };
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(input.as_bytes())?,
+                canonical
+            );
+        }
+        for start in [json!("9"), json!(0), json!(-1), json!(1.5), json!(null)] {
+            assert!(matches!(
+                decode("read", json!({"Path":"a","StartLine":start}))?,
+                WireDecodeResult::Invalid(refusal::START_LINE)
+            ));
+        }
+        for (start, end) in [(0, 1), (5, 4), (1, 2001), (1, u64::MAX)] {
+            assert!(matches!(
+                decode("read", json!({"Path":"a","StartLine":start,"EndLine":end}))?,
+                WireDecodeResult::Invalid(_)
+            ));
+        }
+        assert!(matches!(
+            decode("edit", json!({"Path":"a","path":"b"}))?,
+            WireDecodeResult::Ambiguous(_)
+        ));
+        assert_eq!(
+            decode_json(
+                &lens,
+                "send_message",
+                br#"{"Recipient":"id","Message":"text"}"#
+            )?,
+            json!({"target":"id","message":"text"})
+        );
+        assert_eq!(
+            decode_json(
+                &lens,
+                "shell",
+                br#"{"CommandLine":"pwd","toolSummary":"Where","WaitMsBeforeAsync":500}"#
+            )?,
+            json!({"command":"pwd","description":"Where","timeout_ms":500})
+        );
+        for ms in [499, 600001] {
+            assert!(matches!(
+                decode("shell", json!({"CommandLine":"pwd","WaitMsBeforeAsync":ms}))?,
+                WireDecodeResult::Invalid(_)
+            ));
+        }
+        let canonical = LensVocabulary::canonical();
+        let input = grapt_runtime::BoundedToolInput::new(br#"{"Path":"x"}"#.to_vec())?;
+        assert!(matches!(
+            canonical.decode_wire_input_checked("read", input),
+            WireDecodeResult::Unchanged(_)
+        ));
+        Ok(())
+    }
+
+    #[test]
     fn google_lens_windows_auto_and_version_guard() -> Result<(), Box<dyn std::error::Error>> {
         let caps = wire_capabilities(
             ProtocolFamily::GoogleGemini,
@@ -1535,7 +1789,11 @@ mod tests {
             lens_names(&win).contains(&"shell") && !lens_names(&win).contains(&"run_shell_command")
         );
         assert!(CompiledLens::compile(
-            LensPin::new(LensId::Google, LensVersion::V2, HostShell::PosixSh),
+            LensPin::new(
+                LensId::Google,
+                LensVersion::new(3).ok_or("v3")?,
+                HostShell::PosixSh
+            ),
             &caps,
             base
         )

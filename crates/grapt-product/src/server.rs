@@ -183,7 +183,13 @@ fn dispatch_command(command: Command) -> i32 {
             session,
             prices,
         } => {
-            match grapt_engine::usage_accounting::run(&service_root, &session, prices.as_deref()) {
+            let artifacts = crate::production_backing::accounting_artifacts(&service_root);
+            match grapt_engine::usage_accounting::run(
+                &service_root,
+                &session,
+                prices.as_deref(),
+                artifacts,
+            ) {
                 Ok(report) => {
                     println!("{report}");
                     0

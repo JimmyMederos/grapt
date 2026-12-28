@@ -160,7 +160,7 @@ fn a_model_switch_moves_an_auto_lens_and_keeps_a_selected_one(
         fs::write(root.join("first.txt"), "first read")?;
         let provider = ProviderFixture::start(vec![
             gemini_frame(vec![value!({
-                "functionCall":{"id":"call_lens","name":"read_file","args":{"file_path":"first.txt"}},
+                "functionCall":{"id":"call_lens","name":"read_file","args":{"Path":"first.txt"}},
                 "thoughtSignature":"fixture-lens-signature"
             })]),
             gemini_frame(vec![value!({"text":"read"})]),
@@ -202,6 +202,7 @@ fn a_model_switch_moves_an_auto_lens_and_keeps_a_selected_one(
         // Under its own lens Gemini's signed call replays exactly as it was made.
         for body in [&bodies[1], &bodies[3]] {
             assert!(body.contains(r#""name":"read_file""#), "{body}");
+            assert!(body.contains(r#""Path":"first.txt""#), "{body}");
             assert!(body.contains("fixture-lens-signature"), "{body}");
             assert!(!body.contains("[Historical tool"), "{body}");
         }
@@ -240,7 +241,7 @@ fn a_fallback_to_another_family_finishes_a_turn_that_ran_a_tool(
     fs::write(root.join("first.txt"), "first read")?;
     let provider = ProviderFixture::start(vec![
         gemini_frame(vec![value!({
-            "functionCall":{"id":"call_lens","name":"read_file","args":{"file_path":"first.txt"}}
+            "functionCall":{"id":"call_lens","name":"read_file","args":{"Path":"first.txt"}}
         })]),
         Script::Refused {
             status: 503,

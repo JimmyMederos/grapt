@@ -427,6 +427,8 @@ fn swr_c02_a_summary_that_cannot_fit_commits_once_and_ends_the_step() {
     let root = root("swr-c02-no-progress");
     prepare(&root, 500_000);
     prepare_model_inventory(&root, 49_152);
+    // This witness requires the opt-out's did-not-fit stop and restart trim.
+    assert!(compaction_config::set_compiler(&root, "baseline").is_ok());
     fs::write(root.join("seed.txt"), text_lines(b's', 7_524))
         .unwrap_or_else(|error| panic!("seed fixture write failed: {error}"));
     for (_, path) in CONSTRAINED_GROUP {

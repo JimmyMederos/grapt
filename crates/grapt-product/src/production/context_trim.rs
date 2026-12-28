@@ -23,6 +23,8 @@ pub(super) struct ContextAdmission {
     pub(super) accounting: crate::continuation::admission::Accounting,
     pub(super) diagnosis: crate::continuation::admission::DiagnosisSlot,
     pub(super) trim_feedback: Option<crate::application::context_trim_notice::TrimFeedback>,
+    /// A failed proactive summary may defer only this step's ceiling.
+    defer_ceiling: bool,
     /// The encoded estimate of this plan's request as trimmed, which every
     /// later size of the same unchanged request reads.
     trimmed: Option<u64>,
@@ -78,7 +80,8 @@ impl ContextAdmission {
         self.diagnosis.record_encoding(encoding);
     }
 
-    pub(super) fn begin_plan(&mut self) {
+    pub(super) fn begin_plan(&mut self, step: grapt_types::StepNumber) {
+        self.defer_ceiling = self.diagnosis.policy_deferred(step);
         self.diagnosis.clear();
     }
 
@@ -253,14 +256,14 @@ impl ContextAdmission {
         if self.compactable_items == 0 && !admission::fits(judged, reserve, budget) {
             return Err(ContextFailure::ContextUnfittable.into());
         }
-        // Universal ceiling: old auto/suppression settings cannot admit more
-        // work past it. The compactor reports repetition/recovery refusals.
+        // Recheck the actual window even on a deferred step. A hook or new
+        // mail may have changed the request during the summary call.
         //
         // When the previous request's context is retained but its provider
         // reported no usage, judge the ceiling on this request's local estimate:
         // otherwise a provider that omits usage leaves 90% of the window
         // unreachable and the Session runs until the provider overflows.
-        if self.ceiling_reached(judged, context_usage, budget) {
+        if !self.defer_ceiling && self.ceiling_reached(judged, context_usage, budget) {
             return Ok(Some(trigger));
         }
         // Compacting again with nothing new since the last compaction would

@@ -98,6 +98,46 @@ fn stored_event_data(
 }
 
 #[tokio::test]
+async fn only_the_rejected_stream_drain_cutoff_marks_owner_errors_recoverable(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use grapt_provider::{AdapterState, BlockOrdinal, FinishReason};
+    let (continuation, _scratch) = DurableContinuation::empty_for_test("drain-bound")?;
+    let mut owner = summary_owner(&continuation, "drain-bound", Arc::new(Fixed::default()))?;
+    let delta = |text| DurableFact::Fragment {
+        fragment: Box::new(AttemptFragment::TextDelta {
+            block: BlockOrdinal::new(0),
+            text,
+            state: AdapterState::none(),
+        }),
+    };
+    owner
+        .commit(delta("x".repeat(
+            crate::continuation::retained::MAX_SUMMARY_BYTES as usize + 1,
+        )))
+        .await
+        .map_err(|e| e.reason)?;
+    assert_eq!(owner.rejection(), Some(Rejection::TextBound));
+    for _ in 0..64 {
+        owner
+            .commit(delta("ignored".into()))
+            .await
+            .map_err(|e| e.reason)?;
+        assert!(!owner.drain_bound_exceeded());
+    }
+    assert!(owner.commit(delta("ignored".into())).await.is_err());
+    assert!(owner.drain_bound_exceeded());
+    // A terminal without an attempt is an integrity failure even after rejection.
+    assert!(owner
+        .commit(DurableFact::AttemptEnded {
+            finish: FinishReason::Stop
+        })
+        .await
+        .is_err());
+    assert!(!owner.drain_bound_exceeded());
+    Ok(())
+}
+
+#[tokio::test]
 async fn rejected_summary_retains_bounded_content_and_reported_terminal_usage() -> Result<(), String>
 {
     use grapt_provider::{AdapterState, BlockOrdinal, FinishReason};

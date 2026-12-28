@@ -3,14 +3,11 @@
 //! judged before and after it commits.
 use super::*;
 use crate::continuation::summary_owner::SummaryOwner;
-use grapt_runtime::AttemptReport;
-
-/// Why a compaction the provider held open is not tried another way: any
-/// further call could hold the Session as long again.
-pub(super) const HELD_TOO_LONG: &str = "the provider held the compaction open past its time limit";
 
 /// How a server-side compaction attempt ended.
 pub(super) enum ServerAttempt {
+    Skipped,
+    Held,
     /// The provider's compaction is committed.
     Committed,
     /// Grapt's own summary follows, with the recorded fallback reason.
@@ -38,8 +35,13 @@ impl ProductCompactor {
             Ok(prepared) => self
                 .provider_compaction(context.clone(), id, &mut retained_prefix)
                 .await
-                .map(|provider| (prepared, provider))
-                .map_err(ServerAttemptError::ProviderRefused),
+                .map(|provider| (prepared, provider)),
+            Err(ProviderCutError::SummaryPreparationFailed(
+                error @ super::summarization::PreparationError::Failed(_),
+            )) => return Err(error.into_failure()),
+            Err(error @ ProviderCutError::RetentionAccountingFailed { .. }) => {
+                return Err(CompactionFailure::failed_source(error))
+            }
             Err(error) => Err(ServerAttemptError::PreparationFailed(error)),
         };
         if context.cancellation.signal().borrow().is_some() {
@@ -68,11 +70,11 @@ impl ProductCompactor {
                     &provider,
                     verified_evidence.as_ref(),
                     budget,
-                );
+                )?;
                 if unusable.is_some() && verified_evidence.is_some() {
                     verified_evidence = None;
                     unusable =
-                        self.unusable_rebuilt(context.trigger, &prepared, &provider, None, budget);
+                        self.unusable_rebuilt(context.trigger, &prepared, &provider, None, budget)?;
                 }
                 match unusable {
                     Some(reason) => Err(ServerAttemptError::ProviderRefused(reason)),
@@ -99,6 +101,8 @@ impl ProductCompactor {
                 ));
                 Ok(ServerAttempt::Committed)
             }
+            Err(ServerAttemptError::Terminal(failure)) => Err(failure),
+            Err(ServerAttemptError::Held) => Ok(ServerAttempt::Held),
             Err(reason) => {
                 // An admitted provider request already selected a fitting
                 // prefix and its exact coverage. Keep it for the text
@@ -106,12 +110,6 @@ impl ProductCompactor {
                 // preparation or authority binding cannot retain that cut.
                 if !retained_prefix {
                     self.admission_diagnosis.restore_request(fallback_request);
-                }
-                if matches!(reason, ServerAttemptError::ProviderRefused(HELD_TOO_LONG)) {
-                    return Err(failed(HELD_TOO_LONG));
-                }
-                if let Some(cause) = self.failure_cause.filter(|cause| cause.blocks_fallback()) {
-                    return Err(failed(cause.message()));
                 }
                 let reason = if self.size_ceiling.is_some() {
                     "too large".to_owned()
@@ -174,20 +172,22 @@ impl ProductCompactor {
         context: CompactionContext,
         id: &CompactionId,
         retained_prefix: &mut bool,
-    ) -> Result<ProviderCompaction, &'static str> {
-        let request = self.compaction_request()?;
+    ) -> Result<ProviderCompaction, ServerAttemptError> {
+        let request = self
+            .compaction_request()
+            .map_err(ServerAttemptError::ProviderRefused)?;
         let (authority, searching) = self.compaction_authority(&request)?;
         let model = authority.model().model_ref().clone();
         if &model != request.model() {
-            return Err("target changed");
+            return Err(failed("provider compaction target changed").into());
         }
         // Only a prefix rebound to the current model and tool authority can
         // survive a failed provider call. Earlier refusals restore the plan.
-        let bytes = self
-            .wire_bytes(&request)
-            .map_err(|_| "request encoding failed")?;
+        let bytes = self.wire_bytes(&request)?;
         if self.size_ceiling.is_some_and(|ceiling| bytes >= ceiling) {
-            return Err("coding request exceeds provider compaction budget");
+            return Err(ServerAttemptError::ProviderRefused(
+                "coding request exceeds provider compaction budget",
+            ));
         }
         *retained_prefix = true;
         let owner = self.summary_owner(id, context.step, &model);
@@ -197,18 +197,42 @@ impl ProductCompactor {
             request,
             context: None,
         };
+        let automatic = context.trigger != CompactionTrigger::UserRequested
+            && self.compiler_mode == grapt_types::request_cache::ContextCompilerMode::Compiler;
         let (owner, report) = Box::pin(self.call.run(context, planned, owner))
             .await
-            .map_err(|_| "refused")?;
-        self.record_failure_cause(&report);
-        if report.held_too_long() {
-            return Err(HELD_TOO_LONG);
-        }
-        if self.failure_cause == Some(Cause::Context) {
-            self.size_ceiling = Some(bytes);
-            self.failure_cause = None;
+            .map_err(|refusal| {
+                self.failure_cause = Cause::of_refusal(&refusal);
+                if refusal.is_saturated() {
+                    *retained_prefix = false;
+                    ServerAttemptError::ProviderRefused("adapter saturated")
+                } else {
+                    CompactionFailure::failed_source(refusal).into()
+                }
+            })?;
+        if !matches!(report.outcome, StepOutcome::Ended { .. }) {
+            let cause = summary_call::unfinished_cause(&report);
+            let origin = summary_call::Origin::from_report(&report, owner.drain_bound_exceeded());
+            if origin == summary_call::Origin::Terminal
+                || (!automatic && cause.blocks_fallback() && !owner.drain_bound_exceeded())
+            {
+                self.failure_cause = Some(cause);
+                return Err(failed(cause.message()).into());
+            }
+            if report.held_too_long() {
+                self.failure_cause = Some(cause);
+                return Err(if automatic {
+                    ServerAttemptError::Held
+                } else {
+                    failed(summary_call::HELD_TOO_LONG).into()
+                });
+            }
+            if origin == summary_call::Origin::Overflow {
+                self.size_ceiling = Some(bytes);
+            }
         }
         validated_compaction(&owner, report.outcome, searching, &model)
+            .map_err(ServerAttemptError::ProviderRefused)
     }
 
     /// The coding request admission last planned, with any manual
@@ -269,31 +293,36 @@ impl ProductCompactor {
     fn compaction_authority(
         &self,
         request: &ProviderRequest,
-    ) -> Result<(PhysicalAttemptAuthoritySnapshot, bool), &'static str> {
-        let target = self.targets.issue().map_err(|_| "refused")?;
+    ) -> Result<(PhysicalAttemptAuthoritySnapshot, bool), ServerAttemptError> {
+        let target = self
+            .targets
+            .issue()
+            .map_err(CompactionFailure::failed_source)?;
         let mut builder = PhysicalAttemptAuthoritySnapshot::builder();
-        builder.model(target).map_err(|_| "refused")?;
+        builder
+            .model(target)
+            .map_err(CompactionFailure::failed_source)?;
         // The request offers the coding request's tools, byte for byte, so the
         // cached prefix holds; it grants them as the coding attempt did, and
         // the summary call's runner fails any call (NoSummaryTools).
-        for visibility in
-            crate::target_authority::tool_visibilities(request.tools()).map_err(|_| "refused")?
+        for visibility in crate::target_authority::tool_visibilities(request.tools())
+            .map_err(CompactionFailure::failed_source)?
         {
-            builder.tool(visibility).map_err(|_| "refused")?;
+            builder
+                .tool(visibility)
+                .map_err(CompactionFailure::failed_source)?;
         }
         // Hosted web search rides along
         // with the coding request's `tool_choice: auto`.
-        // Only when the grant cannot be made does it fall
-        // back, named and counted.
         let hosted = crate::target_authority::hosted_visibility(request);
         let searching = hosted.is_some();
         if let Some(visibility) = hosted {
             visibility
                 .ok()
-                .and_then(|visibility| builder.tool(visibility).ok())
-                .ok_or("hosted-tool-offered")?;
+                .and_then(|tool| builder.tool(tool).ok())
+                .ok_or(ServerAttemptError::ProviderRefused("hosted-tool-offered"))?;
         }
-        let authority = builder.build().map_err(|_| "refused")?;
+        let authority = builder.build().map_err(CompactionFailure::failed_source)?;
         Ok((authority, searching))
     }
 
@@ -311,35 +340,31 @@ impl ProductCompactor {
         provider: &ProviderCompaction,
         evidence: Option<&VerifiedEvidenceSnapshot>,
         budget: u64,
-    ) -> Option<&'static str> {
-        const UNCOUNTED: &str = "rebuilt request accounting failed";
-        match self.rebuilt_tail_exceeds_structural_bound(prepared, &provider.replays, evidence) {
-            Ok(true) => return Some("rebuilt tail exceeds structural bound"),
-            Ok(false) => {}
-            Err(_) => return Some(UNCOUNTED),
+    ) -> Result<Option<&'static str>, CompactionFailure> {
+        if self
+            .rebuilt_tail_exceeds_structural_bound(prepared, &provider.replays, evidence)
+            .map_err(CompactionFailure::failed_source)?
+        {
+            return Ok(Some("rebuilt tail exceeds structural bound"));
         }
         let rebuilt = prepared.rebuilt_provider_input_with_evidence(&provider.replays, evidence);
         let cut = Some(prepared.selection.from);
-        let Ok(estimate) = self
+        let estimate = self
             .admission_diagnosis
             .rebuilt_estimate_at(&rebuilt, cut, budget)
-        else {
-            return Some(UNCOUNTED);
-        };
+            .map_err(|failure| {
+                CompactionFailure::failed_source(AccountingError::Rebuilt(failure))
+            })?;
         if estimate.is_some_and(|(count, reserve)| !self.rebuilt_fits(count, reserve, budget)) {
-            return Some("rebuilt request does not fit");
+            return Ok(Some("rebuilt request does not fit"));
         }
-        match self.refused_body(&rebuilt, cut) {
-            Ok(Some(_)) => return Some("too large"),
-            Ok(None) => {}
-            Err(_) => return Some(UNCOUNTED),
+        if self.refused_body(&rebuilt, cut)?.is_some() {
+            return Ok(Some("too large"));
         }
         // Its opaque items can encode larger than the history they replace.
-        match self.unshrinking(trigger, prepared, &rebuilt, budget) {
-            Ok(Some(_)) => Some("rebuilt request would not shrink"),
-            Err(_) => Some(UNCOUNTED),
-            Ok(None) => None,
-        }
+        Ok(self
+            .unshrinking(trigger, prepared, &rebuilt, budget)?
+            .map(|_| "rebuilt request would not shrink"))
     }
 
     /// Whether a rebuilt request of `estimate` fits the window with its
@@ -624,26 +649,6 @@ impl ProductCompactor {
         let reserve = super::admission::output_reserve(&envelope, budget);
         Ok(Some((after, before, reserve)))
     }
-
-    fn record_failure_cause(&mut self, report: &AttemptReport) {
-        match &report.provider_failure {
-            // A 400 may reject the provider-compaction request shape; its text
-            // fallback can still work. Every other detail names the cause.
-            Some(failure)
-                if failure.class != grapt_provider::ProviderFailureClass::InvalidRequest
-                    || failure.classification.is_some() =>
-            {
-                self.failure_cause = Some(Cause::of(Some(failure)));
-            }
-            Some(_) => {}
-            // A watchdog stall carries no detail, only its terminal reason.
-            None => {
-                if let StepOutcome::Failed { failure } = &report.outcome {
-                    self.failure_cause = Some(Cause::of_reason(failure.reason()));
-                }
-            }
-        }
-    }
 }
 
 /// The provider's compaction items, validated against the bounds a commit
@@ -673,15 +678,7 @@ fn validated_compaction(
                 grapt_engine::continuation::compaction_recovery::fallback_reason(failure.reason()),
             )
         }
-        // The summary owner refuses a tool effect (nothing runs: the call's
-        // runner is NoSummaryTools), more items than one compaction may
-        // commit, and text past its bound.
-        StepOutcome::OwnerRejected { .. } => {
-            return Err(match owner.rejection() {
-                Some(_) => single(owner.rejection_reason()),
-                None => "rejected",
-            })
-        }
+        StepOutcome::OwnerRejected { .. } => return Err("rejected"),
     }
     if owner.compaction_states().is_empty() {
         return Err(single("no item"));
@@ -843,6 +840,10 @@ enum ProviderCutError {
 
 #[derive(Debug, thiserror::Error)]
 enum ServerAttemptError {
+    #[error("provider compaction held open past its deadline")]
+    Held,
+    #[error("{0}")]
+    Terminal(#[from] CompactionFailure),
     #[error("{0}")]
     ProviderRefused(&'static str),
     #[error("{0}")]

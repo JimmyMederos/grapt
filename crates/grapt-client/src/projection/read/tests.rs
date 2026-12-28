@@ -172,4 +172,9 @@ fn multimodal_read_image_renders_description_instead_of_format_unavailable() {
         wire_shown.starts_with("Read src/main.rs · lines 1"),
         "{wire_shown}"
     );
+    if let DurableToolState::Completed { input, .. } = &mut wire_read.state {
+        wire_read.name = "read_file".into();
+        *input = r#"{"Path":"src/main.rs","EndLine":1}"#.into();
+    }
+    assert!(present(&wire_read).is_some_and(|(shown, _)| shown == wire_shown));
 }

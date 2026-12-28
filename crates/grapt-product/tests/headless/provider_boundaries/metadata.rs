@@ -281,10 +281,11 @@ fn an_overflow_summary_held_after_a_tool_call_is_not_called_again() {
     let refused = Script::Refused { status: 400, body };
     let call = "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"toolu_1\",\"name\":\"read\",\"input\":{}}}\n\n";
     let held = Script::Forever(call, "data: {\"type\":\"ping\"}\n\n");
-    let scripts = vec![answer(), answer(), refused, held, answer(), answer()];
+    let scripts = vec![answer(), answer(), refused, held, answer()];
     let outcome = compacts(Route::Anthropic, false, scripts, HELD);
     let ended = (outcome.code, outcome.calls);
-    assert_eq!(ended, (Some(12), 4), "{}", outcome.printed);
+    // The fifth request resumes coding after the checkpoint.
+    assert_eq!(ended, (Some(0), 5), "{}", outcome.printed);
 }
 
 fn never_answers(route: Route, script: Script, bounds: [(&str, &str); 2], reason: &str) {

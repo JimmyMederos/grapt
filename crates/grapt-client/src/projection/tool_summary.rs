@@ -28,18 +28,12 @@ pub struct ToolSummary {
 }
 
 pub(super) fn summarize(tool: &DurableTool) -> ToolSummary {
-    let (input, output, error) = match &tool.state {
-        DurableToolState::Streaming { input } | DurableToolState::Running { input } => {
-            (input, None, None)
-        }
-        DurableToolState::Completed { input, output } => (input, Some(output.as_str()), None),
-        DurableToolState::Error {
-            input,
-            output,
-            error,
-        } => (input, output.as_deref(), Some(error)),
+    let (output, error) = match &tool.state {
+        DurableToolState::Streaming { .. } | DurableToolState::Running { .. } => (None, None),
+        DurableToolState::Completed { output, .. } => (Some(output.as_str()), None),
+        DurableToolState::Error { output, error, .. } => (output.as_deref(), Some(error)),
     };
-    let input: Option<Value> = serde_json::from_str(input).ok();
+    let input = tool.label_input();
     let argument = input
         .as_ref()
         .and_then(|input| {
@@ -67,7 +61,7 @@ pub(super) fn summarize(tool: &DurableTool) -> ToolSummary {
         output.map(result_summary).unwrap_or_default()
     };
     if matches!(
-        tool.name.as_str(),
+        tool.canonical_name(),
         "shell" | "exec_command" | "write_stdin" | "request_sandbox_access"
     ) {
         if let Some(label) =
@@ -260,6 +254,11 @@ mod tests {
             matches!(&tool.state, DurableToolState::Completed { output: retained, .. } if retained == &output)
         );
         for (name, input, title) in [
+            ("read_file", r#"{"Path":"a.rs","StartLine":9,"EndLine":2}"#, "Read a.rs"),
+            ("edit_file", r#"{"path":"a.rs","Path":"b.rs","Target":"other.rs"}"#, "Edited a.rs"),
+            ("run_command", r#"{"CommandLine":"cargo test"}"#, "Ran cargo"),
+            ("shell", r#"{"CommandLine":"cargo test","toolSummary":"Run tests"}"#, "Run tests"),
+            ("edit", r#"{"Path":"a.rs","Target":"other.rs"}"#, "Edited a.rs"),
             ("exec_command", r#"{"cmd":"ssh build-host status"}"#, "Ran ssh"),
             ("read_lines", r#"{"path":"src/main.rs"}"#, "Read src/main.rs"),
             ("grep", r#"{"pattern":"footer","path":"src"}"#, "Searched footer in src"),
@@ -285,7 +284,7 @@ mod tests {
     #[test]
     fn edit_previews_reuse_the_existing_diff_instead_of_showing_receipt_json(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let tool = DurableTool {
+        let mut tool = DurableTool {
             id: crate::wire::tool_call_id("call_edit_preview")?,
             name: "edit".into(),
             duration_ms: Some(100),
@@ -302,6 +301,29 @@ mod tests {
         assert!(summary.preview.iter().any(|line| line.contains("-old")));
         assert!(summary.preview.iter().any(|line| line.contains("+new")));
         assert!(summary.preview.len() <= 3);
+        for (name, args) in [
+            (
+                "edit_file",
+                serde_json::json!({"Path":"a","Target":"old","Replacement":"new"}),
+            ),
+            (
+                "write_file",
+                serde_json::json!({"Path":"a","Content":"new"}),
+            ),
+        ] {
+            tool.name = name.into();
+            tool.state = DurableToolState::Completed {
+                input: args.to_string(),
+                output: "{}".into(),
+            };
+            assert!(
+                summarize(&tool)
+                    .preview
+                    .iter()
+                    .any(|line| line.contains("+new")),
+                "{name}"
+            );
+        }
         Ok(())
     }
 }

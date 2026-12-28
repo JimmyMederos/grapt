@@ -123,8 +123,17 @@ async fn provider_reported_context_compacts_at_ninety_percent_before_the_next_ca
                 assert_eq!(slot.retain_fitting_request(1_000_000), Ok(()));
                 assert_eq!(slot.coding_request(), Some(first.request));
                 if compact {
+                    assert_eq!(slot.policy_request_fits(), Some(true));
+                    slot.defer_policy(StepNumber::new(3).ok_or("step")?);
+                    let deferred = plan_step(&mut plan, 3, 2)?;
+                    assert_eq!(plan.context_admission(&deferred), Ok(None));
+                    let later = plan_step(&mut plan, 4, 3)?;
+                    assert_eq!(
+                        plan.context_admission(&later),
+                        Ok(Some(grapt_types::CompactionTrigger::PolicyThreshold))
+                    );
                     stage_cut_at_head(&fixture, "reported-context-replaced")?;
-                    let rebuilt = plan_step(&mut plan, 3, 2)?;
+                    let rebuilt = plan_step(&mut plan, 4, 4)?;
                     assert_eq!(
                         plan.context_admission(&rebuilt),
                         Ok(None),

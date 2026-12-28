@@ -11,6 +11,7 @@ use std::ffi::OsStr;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct RequestPolicy {
     pub tool_lens: LensSelection,
+    /// Defaults to the compiler unless a file or environment override selects off or baseline.
     pub context_compiler: ContextCompilerMode,
 }
 

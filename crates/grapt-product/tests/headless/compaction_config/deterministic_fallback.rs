@@ -1,4 +1,4 @@
-//! Loopback stress witnesses for Context Compiler Wave 2 PR 8:
+//! Loopback recovery witnesses for the Context Compiler:
 //! deterministic fallback + decayed `call_id`/`artifact_id` receipts +
 //! `history({"artifact":...})` recovery + restart + `ContextUnfittable` +
 //! `--context-compiler` durable mode provenance.
@@ -72,6 +72,7 @@ fn compiler_fallback_emits_decayed_receipts_recovers_artifact_and_survives_resta
     let root = root("cc-pr8-deterministic-fallback");
     let _cleanup = terminal_coordination::RootCleanup(root.clone());
     prepare(&root, 120_000);
+    prepare_model_inventory(&root, 70_000);
     set_compaction(
         &root,
         serde_json::json!({"model_auto_compact_token_limit": LIMIT}),
@@ -161,10 +162,275 @@ fn prepare_read_files(root: &Path, with_limit: bool) -> Result<(), Box<dyn std::
     Ok(())
 }
 
+fn transient(status: u16) -> Script {
+    Script::Refused {
+        status,
+        body: r#"{"error":{"message":"temporarily unavailable"}}"#,
+    }
+}
+
+fn frame(event: serde_json::Value) -> String {
+    format!("data: {event}\n\n")
+}
+
+fn rejected_stream() -> Script {
+    use serde_json::json;
+    let delta = |value: &str| frame(json!({"type":"response.output_text.delta","delta":value}));
+    let mut stream = delta(&"x".repeat(65_537));
+    stream.push_str(&delta("more").repeat(100));
+    stream.push_str("data: {\"type\":\"response.output_text.done\"}\n\ndata: {\"type\":\"response.completed\"}\n\n");
+    Script::Raw(stream)
+}
+
+fn tool_drain_cutoff() -> Script {
+    use serde_json::json;
+    let delta = |text: &str| {
+        frame(json!({"type":"response.function_call_arguments.delta","item_id":"it","delta":text}))
+    };
+    Script::Raw([
+        frame(json!({"type":"response.output_text.delta","delta":"Partial summary"})),
+        frame(json!({"type":"response.output_text.done"})),
+        frame(json!({"type":"response.output_item.added","item":{"type":"function_call","id":"it","call_id":"call_cut","name":"read"}})),
+        delta(" ").repeat(64),
+        delta(r#"{"path":"a.txt"}"#),
+        frame(json!({"type":"response.function_call_arguments.done","item_id":"it"})),
+        frame(json!({"type":"response.completed","response":{}})),
+    ].concat())
+}
+
+#[test]
+fn automatic_summary_retries_then_recovers_according_to_the_actual_window() {
+    for (case, window, summaries, plan) in [
+        (
+            "retry",
+            128_000,
+            vec![
+                transient(503),
+                transient(429),
+                Script::SuccessText("## Objective\nContinue reading."),
+            ],
+            Some("warm"),
+        ),
+        (
+            "soft",
+            128_000,
+            vec![transient(429), transient(503), transient(503)],
+            None,
+        ),
+        (
+            "hard",
+            70_000,
+            vec![transient(503), transient(429), transient(503)],
+            Some("deterministic-fallback"),
+        ),
+        ("oversize", 128_000, vec![Script::Output(56_000)], None),
+        ("empty", 128_000, vec![Script::SuccessText("")], None),
+        ("stream-cutoff", 128_000, vec![rejected_stream()], None),
+        ("tool-cutoff", 128_000, vec![tool_drain_cutoff()], None),
+        (
+            "hard-stream-cutoff",
+            70_000,
+            vec![rejected_stream()],
+            Some("deterministic-fallback"),
+        ),
+        (
+            "no-shrink",
+            128_000,
+            vec![Script::Output(64_000), Script::Output(64_000)],
+            None,
+        ),
+        (
+            "hard-no-shrink",
+            70_000,
+            vec![Script::Output(64_000)],
+            Some("deterministic-fallback"),
+        ),
+    ] {
+        let expected = summaries.len();
+        let mut scripts = vec![seed_read()];
+        scripts.extend(summaries);
+        scripts.push(Script::SuccessText("continued after summary"));
+        let (bodies, triggers, calls, history, summary_calls, stderr) = journey_sized(
+            &format!("compiler-pressure-{case}"),
+            limited(serde_json::json!({})),
+            scripts,
+            false,
+            READ_BYTES,
+            None,
+            Some(window),
+        );
+        assert_eq!(calls, expected + 2, "{case}: {stderr}");
+        assert_eq!(summary_calls, expected, "{case}: {stderr}");
+        assert!(bodies[1..=expected]
+            .iter()
+            .all(|body| body.contains(SUMMARY_REQUEST)));
+        if case == "tool-cutoff" {
+            assert!(stderr.contains("64-fragment drain bound"), "{stderr}");
+        }
+        let coding = &bodies[expected + 1];
+        assert!(
+            !coding.contains(SUMMARY_REQUEST)
+                && history.to_string().contains("continued after summary"),
+            "{case}: {history}"
+        );
+        let plans = PLANS.with(|last| last.borrow().clone());
+        assert_eq!(plans, plan.as_slice(), "{case}");
+        if plan.is_some() {
+            assert_eq!(triggers, ["policyThreshold"]);
+        } else {
+            assert!(triggers.is_empty(), "{case}");
+            assert!(
+                coding.contains("call_config_a")
+                    && coding.len() > 60_000
+                    && !coding.contains("Deterministic Compaction Checkpoint"),
+                "{case}"
+            );
+        }
+        if plan == Some("deterministic-fallback") {
+            assert!(extract_checkpoint_message(coding).is_some());
+            assert!(history["data"]
+                .as_array()
+                .is_some_and(|rows| rows.iter().any(|row| {
+                    row["metadata"]["deterministicFallback"] == true
+                        && row["summary"].as_str().is_some_and(|text| {
+                            text.contains("continued with a limited checkpoint")
+                        })
+                })));
+        }
+    }
+}
+
+fn overflow() -> Script {
+    Script::Refused {
+        status: 400,
+        body: r#"{"error":{"type":"invalid_request_error","code":"context_length_exceeded","message":"context length exceeded"}}"#,
+    }
+}
+
+fn assert_overflow_checkpoint(history: &serde_json::Value) {
+    assert_eq!(
+        PLANS.with(|last| last.borrow().clone()),
+        ["deterministic-fallback"]
+    );
+    assert!(history
+        .to_string()
+        .contains("continued with a limited checkpoint"));
+    assert!(history.to_string().contains("continued after overflow"));
+}
+
+/// The native attempt and three transient text failures spend the entire
+/// Step budget. An immediate refusal leaves two calls for the later overflow.
+#[test]
+fn deferred_policy_preserves_the_overflow_rebuild_without_extra_summary_calls() {
+    for exhausted in [true, false] {
+        let mut scripts = vec![seed_read(), summary_refused()];
+        if exhausted {
+            scripts.extend([transient(503), transient(429), transient(503)]);
+        } else {
+            scripts.push(summary_refused());
+        }
+        let coding_index = scripts.len();
+        scripts.push(overflow());
+        if !exhausted {
+            // The native request exceeds the refused body size. The two
+            // remaining slots permit a single retry of the cold summary.
+            scripts.extend([transient(503), transient(429)]);
+        }
+        scripts.push(Script::SuccessText("continued after overflow"));
+        let (bodies, triggers, calls, history, summaries, stderr) = journey_sized(
+            &format!("compiler-defer-overflow-{exhausted}"),
+            limited(serde_json::json!({"server_side":true})),
+            scripts,
+            false,
+            READ_BYTES,
+            None,
+            Some(128_000),
+        );
+        assert_eq!((calls, summaries), (7, 4), "{stderr}");
+        let coding = &bodies[coding_index];
+        assert!(coding.len() > 60_000 && !coding.contains(SUMMARY_REQUEST));
+        assert!(bodies[coding_index + 1..6]
+            .iter()
+            .all(|body| body.contains(SUMMARY_REQUEST)));
+        assert_eq!(triggers, ["contextOverflow"]);
+        assert_overflow_checkpoint(&history);
+    }
+}
+
+#[test]
+fn progressively_smaller_summary_requests_recover_according_to_pressure() {
+    for (window, hard) in [(128_000, false), (70_000, true)] {
+        let mut scripts = vec![seed_read()];
+        scripts.extend((0..5).map(|_| {
+            Script::ForRequest(|body| {
+                if body.contains(SUMMARY_REQUEST) {
+                    overflow()
+                } else {
+                    Script::SuccessText("continued after size refusal")
+                }
+            })
+        }));
+        let (bodies, triggers, calls, history, summaries, stderr) = journey_sized(
+            &format!("compiler-shrink-{window}"),
+            limited(serde_json::json!({"server_side":false})),
+            scripts,
+            false,
+            READ_BYTES,
+            None,
+            Some(window),
+        );
+        assert!((1..=4).contains(&summaries), "{stderr}");
+        assert_eq!(calls, summaries + 2, "{stderr}");
+        assert!(
+            history.to_string().contains("continued after size refusal"),
+            "{stderr}"
+        );
+        assert_eq!(triggers.len(), usize::from(hard));
+        assert_eq!(
+            history
+                .to_string()
+                .contains("continued with a limited checkpoint"),
+            hard
+        );
+        if !hard {
+            assert!(bodies[summaries + 1].len() > 60_000);
+        }
+    }
+}
+
+/// The text is shorter than the cut, but encoding the quotes doubles its
+/// wire size. The provider's refusal makes this hard even in a large window.
+#[test]
+fn overflow_replaces_a_summary_that_grows_on_the_wire() {
+    let quotes = Box::leak("\"".repeat(40_000).into_boxed_str());
+    let (bodies, triggers, calls, history, summaries, stderr) = journey_sized(
+        "compiler-wire-growth",
+        Some(serde_json::json!({"auto":false, "server_side":false})),
+        vec![
+            seed_read(),
+            overflow(),
+            Script::SuccessText(quotes),
+            Script::SuccessText("continued after overflow"),
+        ],
+        false,
+        READ_BYTES,
+        None,
+        Some(128_000),
+    );
+    assert_eq!((calls, summaries), (4, 1), "{stderr}");
+    assert_eq!(triggers, ["contextOverflow"]);
+    assert!(bodies[2].contains(SUMMARY_REQUEST));
+    // The refused-body safeguard may also trim the immediate retry. The
+    // checkpoint and its public notice must survive in the durable session.
+    assert!(stderr.contains("the summary would not shrink the request"));
+    assert_overflow_checkpoint(&history);
+}
+
 fn assert_did_not_fit_fallback() -> Result<(), Box<dyn std::error::Error>> {
     let root = root("cc-pr8-did-not-fit-fb");
     let _cleanup = terminal_coordination::RootCleanup(root.clone());
     prepare_read_files(&root, true)?;
+    prepare_model_inventory(&root, 70_000);
     let provider = ProviderFixture::start(vec![
         seed_read(),
         Script::Output(56_000),
@@ -193,11 +459,15 @@ fn assert_non_activating_gate(mode: &str, manual: bool) -> Result<(), Box<dyn st
     let root = root(&format!("cc-pr8-no-fb-{mode}-{manual}"));
     let _cleanup = terminal_coordination::RootCleanup(root.clone());
     prepare_read_files(&root, !manual)?;
+    if !manual {
+        prepare_model_inventory(&root, 70_000);
+    }
     let scripts = if manual {
         vec![
             seed_read(),
             Script::SuccessText("read done"),
-            summary_refused(),
+            transient(503),
+            Script::SuccessText("continued after manual failure"),
         ]
     } else {
         vec![
@@ -222,10 +492,46 @@ fn assert_non_activating_gate(mode: &str, manual: bool) -> Result<(), Box<dyn st
             &format!("/api/session/{session}/compact"),
             "{}",
         );
+        send_prompt(address, &session, "msg_nf_manual", "Continue");
+        manual_compaction::assert_carried(&root, "msg_nf_manual", "session.execution.succeeded.1");
         permission_residuals::wait_session_idle(address, &session);
     }
     child.stop_after_witness(&root);
     assert!(triggers(&root).is_empty(), "mode={mode} manual={manual}");
+    let bodies = locked(&provider.bodies);
+    assert_eq!(
+        bodies
+            .iter()
+            .filter(|body| body.contains(SUMMARY_REQUEST))
+            .count(),
+        1
+    );
+    assert_eq!(bodies.len(), if manual { 4 } else { 2 });
+    Ok(())
+}
+
+#[test]
+fn hard_pressure_cannot_bypass_account_failures() -> Result<(), Box<dyn std::error::Error>> {
+    let _journey = process_journey_custody();
+    for (status, body) in [
+        (401, r#"{"error":{"code":"invalid_api_key"}}"#),
+        (429, r#"{"error":{"code":"insufficient_quota"}}"#),
+        (429, r#"{"error":{"type":"usage_limit_reached"}}"#),
+    ] {
+        let root = root("compiler-account-failure");
+        let _cleanup = terminal_coordination::RootCleanup(root.clone());
+        prepare_read_files(&root, true)?;
+        prepare_model_inventory(&root, 70_000);
+        let provider = ProviderFixture::start(vec![seed_read(), Script::Refused { status, body }]);
+        let (address, mut child) = spawn_compiler(&root, provider.address);
+        let session = create(address);
+        send_prompt(address, &session, "msg_account", "Read a.txt and b.txt.");
+        compaction_continuity::approve_batch(address, &session, &READS.map(|(call, _)| call));
+        manual_compaction::assert_carried(&root, "msg_account", "session.execution.failed.1");
+        child.stop_after_witness(&root);
+        assert_eq!(provider.calls.load(Ordering::SeqCst), 2, "{body}");
+        assert!(triggers(&root).is_empty());
+    }
     Ok(())
 }
 
@@ -269,6 +575,7 @@ fn compiler_did_not_fit_fallback_baseline_manual_and_interrupt_gates(
     let _journey = process_journey_custody();
     assert_did_not_fit_fallback()?;
     assert_non_activating_gate("baseline", false)?;
+    assert_non_activating_gate("off", false)?;
     assert_non_activating_gate("compiler", true)?;
     assert_interrupt_aborts_without_fallback()
 }
@@ -373,10 +680,7 @@ fn user_compiler_setting_reaches_durable_accounting_without_an_environment_overr
     let root = root("compiler-profile");
     let _cleanup = terminal_coordination::RootCleanup(root.clone());
     prepare(&root, 120_000);
-    let profile = root.join("grapt.jsonc");
-    let mut config: serde_json::Value = serde_json::from_slice(&fs::read(&profile)?)?;
-    config["context_compiler"] = "on".into();
-    fs::write(profile, config.to_string())?;
+    set_compiler(&root, "on")?;
     let provider = ProviderFixture::start(vec![Script::SuccessText("ok")]);
     let mut child = process_fixture::spawn_with(&root, provider.address, &[]);
     let address = await_ready(&root, &mut child);

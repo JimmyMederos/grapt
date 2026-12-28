@@ -69,6 +69,11 @@ impl Cause {
             // cold summary is a different shape and the next input may fit.
             // `Transient` names it as retryable on the next input.
             ProviderFailureClass::InvalidRequest => Self::Transient,
+            ProviderFailureClass::Transport
+                if failure.classification == Some(FailureClassification::LocalPreparation) =>
+            {
+                Self::Other
+            }
             class if class.is_retryable() => Self::Transient,
             _ => Self::Other,
         }

@@ -247,7 +247,7 @@ Other run options:
                            off selects canonical. The default is auto.
       --context-compiler <on|compiler|off|baseline>
                            Override GRAPT_CONTEXT_COMPILER for an embedded or ephemeral run.
-                           on selects compiler. off selects baseline (the default).
+                           on or compiler is the default. Use off or baseline to opt out.
                            Service environment overrides tool_lens and context_compiler
                            in your own grapt.jsonc. Project files cannot set them.
       --output-schema <path-or-json>

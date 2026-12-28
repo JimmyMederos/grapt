@@ -134,12 +134,15 @@ fn text(value: String) -> InstructionValue {
 }
 
 /// Whether `base` tells the model to use the shell `pin`'s lens offers on
-/// other hosts. The words read here are also those of every earlier Grapt's
-/// base, which no longer renders to compare whole.
+/// other hosts. Every Grapt that rendered a base for these lenses worded it
+/// this way, so one that no longer renders is still recognised.
 fn names_another_shell(base: &str, pin: LensPin) -> bool {
     let [posix, windows] = match pin.id {
-        LensId::Anthropic => ["over Bash for", "over shell for"],
-        LensId::Google => ["over run_shell_command for", "over shell for"],
+        LensId::Anthropic => ["Use Bash for builds", "Use shell for builds"],
+        LensId::Google if pin.version >= LensVersion::V2 => {
+            ["Use run_command for builds", "Use shell for builds"]
+        }
+        LensId::Google => ["Use run_shell_command for builds", "Use shell for builds"],
         LensId::OpenAiShell => ["- Use exec_command and write_stdin", "- Prefer the offered"],
         // These say the same on every host.
         LensId::Canonical | LensId::Muse | LensId::OpenAi => return false,
@@ -210,6 +213,11 @@ impl ToolSlots {
                 .guidance(),
                 discovery: "Glob, Grep, and Read",
                 spawn: "Agent",
+            },
+            LensId::Google if pin.version >= LensVersion::V2 => Self {
+                tools: antigravity_tools(shell("run_command")),
+                discovery: "glob, grep, and read_file",
+                spawn: SPAWN_AGENT,
             },
             LensId::Google => Self {
                 tools: NativeNames {
@@ -287,6 +295,15 @@ const OPENAI_SHELL_TOOLS: &str = "\
 - Read the relevant section of a file before modifying it. Create, change, or remove files with apply_patch on freeform routes, or with the offered file-editing tool.
 - When offered, use view_image for local images, skill for specialized instructions, lsp for exact symbol lookups, web_fetch for external docs, memory for durable project facts, and read_history for earlier turns.";
 
+/// `google@2` reads by line range, and replaces every match or an existing
+/// file only when the call asks for it.
+fn antigravity_tools(shell: &str) -> String {
+    format!("\
+- Prefer dedicated tools over {shell} for exploring and editing: glob finds files by name, grep searches contents (regex=true for patterns), list shows one directory, and read_file (Path, optional StartLine and EndLine) reads text and local images. Use {shell} for builds, tests, git, and project commands.
+- Read the relevant section of a file before modifying it. Use edit_file (Path, Target, Replacement) for exact replacements; Target must match once unless ReplaceAll=true. Use write_file (Path, Content) to create a new file, ensuring its parent directory exists first; set Overwrite=true to replace an existing file.
+- When offered, use skill for specialized instructions, lsp for exact symbol lookups, web_fetch for external docs, memory for durable project facts, and read_history for earlier turns.")
+}
+
 /// The wire names of a lens whose reader also opens images and whose edit and
 /// write tools replace the patch tool.
 struct NativeNames {
@@ -353,6 +370,24 @@ mod tests {
                     ],
                     &["List", "view_image", "web_fetch", "spawn_agent", "patch"],
                 ),
+                LensId::Google if pin.version == LensVersion::V2 => (
+                    &[
+                        "glob, grep, and read_file for",
+                        "list shows one directory",
+                        "read_file (Path, optional StartLine and EndLine)",
+                        "edit_file (Path, Target, Replacement)",
+                        "ReplaceAll=true",
+                        "write_file (Path, Content)",
+                        "Overwrite=true",
+                    ],
+                    &[
+                        "list_directory",
+                        "grep_search",
+                        "run_shell_command",
+                        "view_image",
+                        "patch",
+                    ],
+                ),
                 LensId::Google => (
                     &[
                         "glob, grep_search, and read_file for",
@@ -388,6 +423,7 @@ mod tests {
             // Only a POSIX host is told of a shell tool named after one.
             let shell_name = match pin.id {
                 LensId::Anthropic => Some("Bash"),
+                LensId::Google if pin.version == LensVersion::V2 => Some("run_command"),
                 LensId::Google => Some("run_shell_command"),
                 _ => None,
             };
@@ -397,28 +433,43 @@ mod tests {
             }
             seen += 1;
         }
-        assert_eq!(seen, 7 * 3, "canonical@1, canonical@2 and five @1 lenses");
+        assert_eq!(
+            seen,
+            8 * 3,
+            "two canonical, two google and four other lenses"
+        );
     }
 
-    /// How the bases before the unified one began their tool guidance, on a
-    /// POSIX host and on Windows. None of them renders any more.
-    const EARLIER: [(LensId, [&str; 2]); 3] = [
+    /// The tool guidance of bases earlier Grapts recorded, on a POSIX host and
+    /// on Windows. None of them renders any more.
+    const EARLIER: [(LensId, LensVersion, [&str; 2]); 4] = [
         (
             LensId::Anthropic,
+            LensVersion::V1,
             [
-                "- Prefer dedicated tools over Bash for exploring and editing code: Glob finds files by name,",
-                "- Prefer dedicated tools over shell for exploring and editing code: Glob finds files by name,",
+                "and Read reads UTF-8 text and local images. Use Bash for builds, tests, git, and project commands (timeout is 1..600000 ms).",
+                "and Read reads UTF-8 text and local images. Use shell for builds, tests, git, and project commands (timeout_ms is 1..600000 ms).",
             ],
         ),
         (
             LensId::Google,
+            LensVersion::V1,
             [
-                "- Prefer dedicated tools over run_shell_command for exploring and editing code: glob finds files by name,",
-                "- Prefer dedicated tools over shell for exploring and editing code: glob finds files by name,",
+                "and read_file reads UTF-8 text and local images. Use run_shell_command for builds, tests, git, and project commands (timeout_ms is 1..600000 ms).",
+                "and read_file reads UTF-8 text and local images. Use shell for builds, tests, git, and project commands (timeout_ms is 1..600000 ms).",
+            ],
+        ),
+        (
+            LensId::Google,
+            LensVersion::V2,
+            [
+                "- Explore with glob, grep and list. Use read_file (Path, optional 1-based inclusive StartLine and EndLine) for text. Use run_command for builds, tests and git.",
+                "- Explore with glob, grep and list. Use read_file (Path, optional 1-based inclusive StartLine and EndLine) for text. Use shell for builds, tests and git.",
             ],
         ),
         (
             LensId::OpenAiShell,
+            LensVersion::V1,
             [
                 "- Use exec_command and write_stdin (or shell when offered) for inspecting files, searching the repository, builds, tests, and git.",
                 "- Prefer the offered read/search tools (read, glob, grep, list) when available; use exec_command and write_stdin (or shell when offered) for builds,",
@@ -433,10 +484,10 @@ mod tests {
             BuiltinEpoch::holds_base(&[present(CURRENT), present(base)], pin)
         };
         let hosts = [HostShell::PosixSh, HostShell::WindowsCmd];
-        for (id, texts) in EARLIER {
+        for (id, version, texts) in EARLIER {
             for (written_on, text) in hosts.into_iter().zip(texts) {
                 for host in hosts {
-                    let pin = LensPin::new(id, LensVersion::V1, host);
+                    let pin = LensPin::new(id, version, host);
                     assert_eq!(holds(text, pin), written_on == host, "{pin}: {text}");
                 }
             }
@@ -446,7 +497,9 @@ mod tests {
         for pin in executable_pins() {
             let base = base_for_lens(pin);
             assert!(holds(&base, pin), "{pin}");
-            for other in executable_pins().filter(|other| other.id == pin.id) {
+            for other in
+                executable_pins().filter(|other| (other.id, other.version) == (pin.id, pin.version))
+            {
                 let same = base == base_for_lens(other);
                 assert_eq!(holds(&base, other), same, "{pin} on {other}");
             }

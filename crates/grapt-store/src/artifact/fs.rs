@@ -125,13 +125,21 @@ impl FilesystemArtifactStore {
     ) -> Result<Self, std::io::Error> {
         let root = root.into();
         initialization::open(&root)?;
-        Ok(Self {
+        Ok(Self::filesystem(root, key.into(), clock))
+    }
+
+    fn filesystem(
+        root: PathBuf,
+        key: Vec<u8>,
+        clock: Box<dyn ClockAuthority + Send + Sync>,
+    ) -> Self {
+        Self {
             backend: Backend::Filesystem(Filesystem { root }),
-            key: key.into(),
+            key,
             timing: None,
             clock: Arc::from(clock),
             lease: None,
-        })
+        }
     }
 
     /// Create an isolated volatile store without performing filesystem I/O.

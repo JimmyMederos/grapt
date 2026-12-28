@@ -15,6 +15,16 @@ use crate::transport::stream::{ProviderStream, RouteDecoder};
 use super::chronology::OrdinaryForm;
 use super::{ProviderOpen, StagedAttempt, StagedTurn, TURN_STATE_HEADER};
 
+/// Preserve the failure class for ordinary retry and billing policy, but
+/// distinguish local preparation from a failure after dispatch.
+fn unsent(class: ProviderFailureClass, message: String) -> AttemptFragment {
+    let mut fragment = failure(class, message);
+    if let AttemptFragment::ProviderFailure { classification, .. } = &mut fragment {
+        *classification = Some(crate::FailureClassification::LocalPreparation);
+    }
+    fragment
+}
+
 impl StagedAttempt {
     pub(crate) fn wire_bytes(&self) -> u64 {
         self.wire_bytes
@@ -78,7 +88,7 @@ impl StagedAttempt {
                 Err(error) => {
                     clients.invalidate_generation(client_generation);
                     *credential_refusal = true;
-                    return ProviderOpen::Failed(Box::new(failure(
+                    return ProviderOpen::Failed(Box::new(unsent(
                         error.failure_class(),
                         error.to_string(),
                     )));
@@ -93,7 +103,7 @@ impl StagedAttempt {
         // Reservations may predate a different request's 429. Recheck at the
         // dispatch boundary, including callers that stage without reserving.
         if let Err(error) = slot.wait_for_cooldown(activity).await {
-            return ProviderOpen::Failed(Box::new(failure(
+            return ProviderOpen::Failed(Box::new(unsent(
                 ProviderFailureClass::Transport,
                 error.to_string(),
             )));
@@ -113,7 +123,7 @@ impl StagedAttempt {
         {
             // An enabled hold that cannot establish its ordering refuses the
             // attempt instead of sending untested.
-            return ProviderOpen::Failed(Box::new(failure(
+            return ProviderOpen::Failed(Box::new(unsent(
                 ProviderFailureClass::Transport,
                 reason.to_string(),
             )));
@@ -539,5 +549,29 @@ fn overflow_route(decoder: &RouteDecoder) -> crate::classify::OverflowRoute {
         RouteDecoder::Gemini(_) => OverflowRoute::Gemini,
         RouteDecoder::Bedrock(_) => OverflowRoute::Bedrock,
         RouteDecoder::Cohere(_) => OverflowRoute::Other,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unsent_transport_keeps_local_provenance() {
+        assert!(matches!(
+            unsent(ProviderFailureClass::Transport, "cooldown registry".into()),
+            AttemptFragment::ProviderFailure {
+                class: ProviderFailureClass::Transport,
+                classification: Some(crate::FailureClassification::LocalPreparation),
+                ..
+            }
+        ));
+        assert!(matches!(
+            failure(ProviderFailureClass::Transport, "connection closed"),
+            AttemptFragment::ProviderFailure {
+                classification: None,
+                ..
+            }
+        ));
     }
 }

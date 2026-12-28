@@ -15,7 +15,7 @@ use grapt_session::inbox::{ExposedStore, Inbox, InboxError, PromotedInputKind};
 use grapt_store::artifact::FilesystemArtifactStore;
 use grapt_types::{EventSeq, MessageId, SessionId};
 
-use crate::continuation::retained::{RetainedContext, RetainedSummary};
+use crate::continuation::retained::{RetainedContext, RetainedError, RetainedSummary};
 use crate::continuation::retained_facts::{
     collect_tool_receipts, RetainedFactsError, SettledToolReceipt,
 };
@@ -44,6 +44,8 @@ pub enum DeterministicFallbackError {
     Facts(#[from] RetainedFactsError),
     #[error("{0}")]
     UserInput(#[from] user_input::UserInputError),
+    #[error("cannot replace unreadable retained context: {0}")]
+    PriorSummary(#[from] RetainedError),
     #[error("earlier user inputs are unreadable: {0}")]
     EarlierInputs(#[source] InboxError),
 }
@@ -91,6 +93,38 @@ const GENERATED_SECTION_DELIMITERS: [&str; 3] = [
     "\n### Decayed Tool-Call Receipts (",
 ];
 
+/// Recovery capabilities of the final coding request, after tool filtering.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct HistoryTools {
+    pub history: bool,
+    pub read_history: bool,
+}
+
+impl HistoryTools {
+    fn output_hint(self) -> &'static str {
+        if self.history {
+            "; recover exact outputs with history({})"
+        } else {
+            ""
+        }
+    }
+
+    fn input_hint(self) -> &'static str {
+        if self.read_history {
+            "; recover earlier messages with read_history({})"
+        } else {
+            ""
+        }
+    }
+}
+
+/// Output limits and recovery guidance for one checkpoint.
+#[derive(Debug, Clone, Copy)]
+pub struct CheckpointOptions {
+    pub max_bytes: usize,
+    pub tools: HistoryTools,
+}
+
 /// Build a bounded deterministic compaction checkpoint from durable history
 /// before `until`, guaranteed `<= max_bytes` on a UTF-8 character boundary.
 pub fn build_checkpoint<S: ExposedStore>(
@@ -100,11 +134,12 @@ pub fn build_checkpoint<S: ExposedStore>(
     session: &SessionId,
     current: &MessageId,
     until: EventSeq,
-    max_bytes: usize,
+    options: CheckpointOptions,
 ) -> Result<String, DeterministicFallbackError> {
+    let CheckpointOptions { max_bytes, tools } = options;
     let (objective, latest_earlier) =
-        objective_previews(inbox, artifacts, session, current, until)?;
-    let prior_summary = load_prior_summary(inbox, artifacts, session, current);
+        objective_previews(inbox, artifacts, session, current, until, tools)?;
+    let prior_summary = load_prior_summary(inbox, artifacts, session, current)?;
     let (receipts, omitted_calls) =
         collect_tool_receipts(inbox.store(), artifacts, host, session, until)?;
     let active_files = extract_active_files(&receipts);
@@ -122,7 +157,7 @@ pub fn build_checkpoint<S: ExposedStore>(
                 omitted_calls,
             },
             prior_summary.as_ref(),
-            max_bytes,
+            options,
         ));
     }
 
@@ -155,10 +190,10 @@ pub fn build_checkpoint<S: ExposedStore>(
     }
     if !failures.is_empty() {
         let failures_budget = MAX_FAILURES_BYTES.min(max_bytes / 4);
-        append_failed_calls(&mut out, &failures, failures_budget, max_bytes);
+        append_failed_calls(&mut out, &failures, failures_budget, options);
     }
     if !receipts.is_empty() {
-        append_receipts(&mut out, &receipts, omitted_calls, max_bytes);
+        append_receipts(&mut out, &receipts, omitted_calls, options);
     }
     Ok(truncate_utf8(&out, max_bytes))
 }
@@ -207,7 +242,7 @@ fn append_prior_summary(out: &mut String, prior: &str, section_budget: usize, ma
         return;
     }
     let reserve_note = format!(
-        "\n[prior summary truncated: first {0} of {0} bytes; recover earlier history with history({{}})]\n",
+        "\n[prior summary truncated: first {0} of {0} bytes]\n",
         trimmed.len()
     );
     let kept_cap = body_cap.saturating_sub(reserve_note.len());
@@ -215,7 +250,7 @@ fn append_prior_summary(out: &mut String, prior: &str, section_budget: usize, ma
     out.push_str(&kept);
     let _ = writeln!(
         out,
-        "\n[prior summary truncated: first {} of {} bytes; recover earlier history with history({{}})]",
+        "\n[prior summary truncated: first {} of {} bytes]",
         kept.len(),
         trimmed.len()
     );
@@ -258,8 +293,9 @@ fn append_failed_calls(
     out: &mut String,
     failures: &[&SettledToolReceipt],
     section_budget: usize,
-    max_bytes: usize,
+    options: CheckpointOptions,
 ) {
+    let CheckpointOptions { max_bytes, tools } = options;
     let header = "\n### Failed Calls\n";
     let cap = section_budget.min(max_bytes.saturating_sub(out.len()));
     if cap <= header.len() + 64 {
@@ -271,7 +307,7 @@ fn append_failed_calls(
     let mut kept_lines = Vec::new();
     let mut used = out.len();
     for failure in failures.iter().rev().take(MAX_FAILURE_LINES) {
-        let line = format!("{}\n", failure.format_line());
+        let line = format!("{}\n", failure.format_line(tools.history));
         if used + line.len() + omission_reserve > limit {
             break;
         }
@@ -280,8 +316,10 @@ fn append_failed_calls(
     }
     let omitted = failures.len().saturating_sub(kept_lines.len());
     if omitted > 0 {
-        let note =
-            format!("- ({omitted} earlier failed calls omitted; use history({{}}) to inspect)\n");
+        let note = format!(
+            "- ({omitted} earlier failed calls omitted{})\n",
+            tools.output_hint()
+        );
         if out.len() + note.len() <= limit {
             out.push_str(&note);
         }
@@ -297,8 +335,9 @@ fn append_receipts(
     out: &mut String,
     receipts: &[SettledToolReceipt],
     omitted_calls: bool,
-    max_bytes: usize,
+    options: CheckpointOptions,
 ) {
+    let CheckpointOptions { max_bytes, tools } = options;
     let header = if omitted_calls {
         format!(
             "\n### Decayed Tool-Call Receipts (earlier calls omitted; newest {})\n",
@@ -316,7 +355,7 @@ fn append_receipts(
     let mut used = out.len();
     let reserve = 76usize;
     for receipt in receipts.iter().rev() {
-        let line = format!("{}\n", receipt.format_line());
+        let line = format!("{}\n", receipt.format_line(tools.history));
         if used + line.len() + reserve > max_bytes {
             break;
         }
@@ -326,7 +365,8 @@ fn append_receipts(
     let omitted = receipts.len().saturating_sub(kept_lines.len());
     if omitted > 0 {
         let note = format!(
-            "- ({omitted} earlier receipts omitted; use history({{}}) to list all calls)\n"
+            "- ({omitted} earlier receipts omitted{})\n",
+            tools.output_hint()
         );
         if out.len() + note.len() <= max_bytes {
             out.push_str(&note);
@@ -345,23 +385,26 @@ fn build_minimal_checkpoint(
     objective: Option<&str>,
     counts: MinimalCounts,
     prior: Option<&PriorSummary>,
-    max_bytes: usize,
+    options: CheckpointOptions,
 ) -> String {
+    let CheckpointOptions { max_bytes, tools } = options;
     let mut out = if counts.omitted_calls {
         format!(
-            "{FALLBACK_HEADING}\nCompacted deterministically before seq {}. Newest {} settled calls (earlier omitted; artifacts: {}, failures: {}); recover exact outputs with history({{}}).\n",
+            "{FALLBACK_HEADING}\nCompacted deterministically before seq {}. Newest {} settled calls (earlier omitted; artifacts: {}, failures: {}){}.\n",
             until.value(),
             counts.settled,
             counts.artifacts,
             counts.failures,
+            tools.output_hint(),
         )
     } else {
         format!(
-            "{FALLBACK_HEADING}\nCompacted deterministically before seq {}. Settled calls: {} (artifacts: {}, failures: {}); recover exact outputs with history({{}}).\n",
+            "{FALLBACK_HEADING}\nCompacted deterministically before seq {}. Settled calls: {} (artifacts: {}, failures: {}){}.\n",
             until.value(),
             counts.settled,
             counts.artifacts,
             counts.failures,
+            tools.output_hint(),
         )
     };
     let note = match prior {
@@ -391,16 +434,17 @@ fn load_prior_summary<S: ExposedStore>(
     artifacts: &FilesystemArtifactStore,
     session: &SessionId,
     current: &MessageId,
-) -> Option<PriorSummary> {
-    let retained = RetainedContext::load(inbox, artifacts, session, current)
-        .ok()
-        .flatten()?;
-    match retained.summary {
+) -> Result<Option<PriorSummary>, RetainedError> {
+    let Some(retained) = RetainedContext::load_for_checkpoint(inbox, artifacts, session, current)?
+    else {
+        return Ok(None);
+    };
+    Ok(match retained.summary {
         RetainedSummary::Text(text) => {
             unwrap_prior_summary(&text, retained.omit_tool_ledger).map(PriorSummary::Text)
         }
         RetainedSummary::Provider(_) => Some(PriorSummary::ProviderOpaque),
-    }
+    })
 }
 
 /// Unwrap nested `### Prior Summary` when the prior summary has durable
@@ -433,15 +477,16 @@ fn objective_previews<S: ExposedStore>(
     session: &SessionId,
     current: &MessageId,
     until: EventSeq,
+    tools: HistoryTools,
 ) -> Result<(Option<String>, Option<String>), DeterministicFallbackError> {
     let users = match inbox.promoted_messages_window(session, until, MAX_CONTINUATION_ROWS) {
         Ok(users) => users,
         Err(InboxError::PromotedPageTooLong { .. }) => {
             return Ok((
-                Some(
-                    "Earlier user inputs exceed retained bound; recover with read_history({})."
-                        .to_owned(),
-                ),
+                Some(format!(
+                    "Earlier user inputs exceed retained bound{}.",
+                    tools.input_hint()
+                )),
                 None,
             ));
         }
@@ -452,7 +497,15 @@ fn objective_previews<S: ExposedStore>(
         .filter(|user| user.kind == PromotedInputKind::User && &user.input != current)
         .collect();
     for user in &mut users {
-        user_input::omit_failed_input(inbox, artifacts, session, current, user)?;
+        if matches!(
+            user_input::omit_failed_input(inbox, artifacts, session, current, user)?,
+            user_input::FailedInputDisposition::Omitted
+        ) && !tools.read_history
+        {
+            if let Some(notice) = user_input::withdraw_omission(&user.text) {
+                user.text = notice;
+            }
+        }
     }
     let first = users
         .first()
@@ -502,11 +555,11 @@ fn extract_active_files(receipts: &[SettledToolReceipt]) -> Vec<(String, FileRol
     let mut roles: BTreeMap<String, FileRole> = BTreeMap::new();
     let mut ordered = Vec::new();
     for receipt in receipts {
+        let tool = grapt_types::tool_lens::arguments::recorded_tool(&receipt.tool);
         let is_mutation = matches!(
-            receipt.tool.to_ascii_lowercase().as_str(),
+            tool.to_ascii_lowercase().as_str(),
             "edit"
                 | "write"
-                | "write_file"
                 | "str_replace"
                 | "multiedit"
                 | "patch"
@@ -515,7 +568,7 @@ fn extract_active_files(receipts: &[SettledToolReceipt]) -> Vec<(String, FileRol
         );
         let multi_op_failed =
             receipt.is_failure && is_multi_op_patch(&receipt.tool, &receipt.arguments);
-        for path in paths_from_arguments(&receipt.arguments) {
+        for path in paths_from_arguments(tool, &receipt.arguments) {
             let current = roles.get(&path).copied();
             let Some(next) = (if is_mutation {
                 if receipt.effect_unknown || multi_op_failed {
@@ -557,15 +610,24 @@ fn push_valid_path(paths: &mut Vec<String>, raw: &str) {
     }
 }
 
-fn paths_from_arguments(arguments: &str) -> Vec<String> {
+fn paths_from_arguments(tool: &str, arguments: &str) -> Vec<String> {
     let mut paths = Vec::new();
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(arguments) else {
+    let Ok(fields) = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(arguments)
+    else {
         return paths;
     };
-    let Some(object) = value.as_object() else {
+    let Some(object) = grapt_types::tool_lens::arguments::recorded_arguments(
+        None,
+        tool,
+        fields,
+        serde_json::Value::as_u64,
+    ) else {
         return paths;
     };
     for key in ["path", "file_path", "filePath", "target", "file"] {
+        if key == "target" && matches!(tool, "edit" | "send_message") {
+            continue;
+        }
         if let Some(raw) = object.get(key).and_then(serde_json::Value::as_str) {
             push_valid_path(&mut paths, raw);
         }
@@ -665,6 +727,7 @@ mod tests {
             })
         };
         let receipts = vec![
+            mk("c0", "edit_file", r#"{"Path":"actual.rs","Target":"other.rs","Replacement":"x"}"#, false, false)?,
             mk("c1", "read", r#"{"path":"src/main.rs"}"#, false, false)?,
             mk("c1b", "read", r#"{"path":"src/missing.rs"}"#, true, false)?,
             mk("c2", "edit", r#"{"file_path":"src/main.rs"}"#, false, false)?,
@@ -709,6 +772,7 @@ mod tests {
         assert_eq!(
             extract_active_files(&receipts),
             vec![
+                ("actual.rs".to_owned(), FileRole::Edited),
                 ("src/main.rs".to_owned(), FileRole::Edited),
                 ("src/denied.rs".to_owned(), FileRole::EditAttemptFailed),
                 ("src/uncertain.rs".to_owned(), FileRole::EditEffectUnknown),
@@ -725,6 +789,18 @@ mod tests {
         Ok(())
     }
 
+    const FULL: CheckpointOptions = CheckpointOptions {
+        max_bytes: MAX_CHECKPOINT_BYTES,
+        tools: HistoryTools {
+            history: true,
+            read_history: true,
+        },
+    };
+    const MINIMAL: CheckpointOptions = CheckpointOptions {
+        max_bytes: MAX_MINIMAL_CHECKPOINT_BYTES,
+        ..FULL
+    };
+
     #[test]
     fn minimal_checkpoint_respects_utf8_byte_bound_and_prior_summary_note() {
         let objective = "é".repeat(400);
@@ -738,7 +814,7 @@ mod tests {
                 omitted_calls: false,
             },
             Some(&PriorSummary::Text(String::new())),
-            MAX_MINIMAL_CHECKPOINT_BYTES,
+            MINIMAL,
         );
         assert!(text.starts_with(FALLBACK_HEADING));
         assert!(text.contains("seq 42"));
@@ -757,7 +833,10 @@ mod tests {
                 omitted_calls: true,
             },
             None,
-            MAX_MINIMAL_CHECKPOINT_BYTES,
+            CheckpointOptions {
+                tools: HistoryTools::default(),
+                ..MINIMAL
+            },
         );
         assert!(
             bounded
@@ -765,6 +844,7 @@ mod tests {
             "{bounded}"
         );
         assert!(bounded.len() <= MAX_MINIMAL_CHECKPOINT_BYTES);
+        assert!(!bounded.contains("history("));
     }
 
     #[test]
@@ -808,14 +888,19 @@ mod tests {
             is_failure: true,
         };
         let failures = vec![&fail_receipt];
-        append_failed_calls(
-            &mut out,
-            &failures,
-            MAX_FAILURES_BYTES,
-            MAX_CHECKPOINT_BYTES,
-        );
+        append_failed_calls(&mut out, &failures, MAX_FAILURES_BYTES, FULL);
         let receipts = vec![fail_receipt.clone()];
-        append_receipts(&mut out, &receipts, false, MAX_CHECKPOINT_BYTES);
+        append_receipts(&mut out, &receipts, false, FULL);
+        let restricted = CheckpointOptions {
+            tools: HistoryTools::default(),
+            ..FULL
+        };
+        let mut hidden = String::new();
+        append_failed_calls(&mut hidden, &failures, MAX_FAILURES_BYTES, restricted);
+        append_receipts(&mut hidden, &receipts, false, restricted);
+        assert!(hidden.contains("artifact=art_sh_fail") && !hidden.contains("history("));
+        assert!(restricted.tools.input_hint().is_empty());
+        assert!(!FULL.tools.input_hint().is_empty());
         assert!(out.len() <= MAX_CHECKPOINT_BYTES);
         assert!(out.contains("### Prior Summary"));
         assert!(out.contains("[prior summary truncated:"));
@@ -861,7 +946,7 @@ mod tests {
         msg1: &MessageId,
         seq_p1: u64,
         prior_text: &str,
-    ) -> Result<(), Box<dyn std::error::Error>> {
+    ) -> Result<ArtifactId, Box<dyn std::error::Error>> {
         use grapt_store::artifact::{ArtifactKind, ArtifactStore, CaptureBound, Sensitivity};
         use grapt_store::write::AppendInput;
         use grapt_store::AggregateId;
@@ -899,6 +984,7 @@ mod tests {
             .to_string(),
         )?;
         let sum_ref = capture(prior_text)?;
+        let id = sum_ref.id().clone();
         let descriptor = CompactionDescriptor::new(CompactionDescriptorParts {
             id: cmp1_id,
             source_session: session.clone(),
@@ -935,7 +1021,7 @@ mod tests {
             &mut [],
         )?;
         pending.discard();
-        Ok(())
+        Ok(id)
     }
 
     #[test]
@@ -955,7 +1041,8 @@ mod tests {
         let msg2: MessageId = "msg_chain_2".parse()?;
         let seq_p1 = promote_test_msg(&mut inbox, &session, &msg1, "Refactor parser cleanly")?;
         let prior_text = "Decision: keep wire format v2; Next: update parser.rs tests.";
-        seed_prior_compaction(&mut inbox, &artifacts, &session, &msg1, seq_p1, prior_text)?;
+        let prior_id =
+            seed_prior_compaction(&mut inbox, &artifacts, &session, &msg1, seq_p1, prior_text)?;
         let seq_p2 = promote_test_msg(&mut inbox, &session, &msg2, "continue")?;
 
         let full = build_checkpoint(
@@ -965,7 +1052,7 @@ mod tests {
             &session,
             &msg2,
             EventSeq::new(seq_p2),
-            MAX_CHECKPOINT_BYTES,
+            FULL,
         )?;
         assert!(full.contains("### Prior Summary"), "{full}");
         assert!(full.contains(prior_text), "{full}");
@@ -979,9 +1066,32 @@ mod tests {
             &session,
             &msg2,
             EventSeq::new(seq_p2),
-            MAX_MINIMAL_CHECKPOINT_BYTES,
+            MINIMAL,
         )?;
         assert!(minimal.len() <= MAX_MINIMAL_CHECKPOINT_BYTES);
+        // Damage only the summary, leaving the selection and lineage intact.
+        let id = prior_id.as_str();
+        let object = dir
+            .path()
+            .join("objects")
+            .join(id.get(..2).ok_or("shard")?)
+            .join(id);
+        assert_eq!(std::fs::read_to_string(&object)?, prior_text);
+        std::fs::write(object, b"corrupt")?;
+        assert!(matches!(
+            build_checkpoint(
+                &inbox,
+                &artifacts,
+                &StubHost,
+                &session,
+                &msg2,
+                EventSeq::new(seq_p2),
+                FULL
+            ),
+            Err(DeterministicFallbackError::PriorSummary(
+                RetainedError::ArtifactUnreadable(_)
+            ))
+        ));
         assert!(
             minimal.contains("Prior summary omitted (minimal budget)."),
             "{minimal}"
@@ -1179,7 +1289,7 @@ mod tests {
                 &session,
                 &msg,
                 EventSeq::new(seq),
-                MAX_CHECKPOINT_BYTES,
+                FULL,
             )?;
             assert!(ckpt.contains(original_summary), "round {round}: {ckpt}");
             assert!(ckpt.contains("### State"), "round {round}: {ckpt}");
@@ -1235,7 +1345,7 @@ mod tests {
                 omitted_calls: false,
             },
             Some(&PriorSummary::ProviderOpaque),
-            MAX_MINIMAL_CHECKPOINT_BYTES,
+            MINIMAL,
         );
         assert!(opaque_min.contains("Prior provider-managed summary omitted (opaque)."));
         Ok(())

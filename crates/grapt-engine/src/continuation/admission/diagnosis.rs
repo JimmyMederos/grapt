@@ -82,6 +82,7 @@ impl std::fmt::Debug for DiagnosisSlot {
 #[derive(Clone, Default)]
 pub(super) struct DiagnosisState {
     pub(super) diagnosis: Option<AdmissionDiagnosis>,
+    deferred: Option<grapt_types::StepNumber>,
     pub(super) request: Option<CodingRequest>,
     /// The same-target calibration admission used, so the rebuilt request is
     /// judged by the rule that triggered its compaction.
@@ -156,6 +157,28 @@ impl std::fmt::Debug for RequestSnapshot {
 }
 
 impl DiagnosisSlot {
+    /// Use the original admission charge, including calibration and byte
+    /// accounting, before a server compaction can narrow the coding snapshot.
+    pub fn policy_request_fits(&self) -> Option<bool> {
+        let state = super::lock(&self.0);
+        let diagnosis = state.diagnosis?;
+        if diagnosis.trigger != grapt_types::CompactionTrigger::PolicyThreshold {
+            return None;
+        }
+        let coding = state.request.as_ref().or(state.sizing.as_ref())?;
+        let reserve = super::sizing::output_reserve(&coding.request, diagnosis.budget);
+        Some(fits(diagnosis.estimate, reserve, diagnosis.budget))
+    }
+
+    pub fn defer_policy(&self, step: grapt_types::StepNumber) {
+        super::lock(&self.0).deferred = Some(step);
+    }
+
+    /// A coding retry in this same step may also reuse the fitting context.
+    pub fn policy_deferred(&self, step: grapt_types::StepNumber) -> bool {
+        super::lock(&self.0).deferred == Some(step)
+    }
+
     pub fn request_snapshot(&self) -> RequestSnapshot {
         let state = super::lock(&self.0);
         RequestSnapshot {
@@ -192,6 +215,7 @@ impl DiagnosisSlot {
         };
         *state = DiagnosisState {
             previous,
+            deferred: state.deferred,
             calibration,
             normaliser,
             ..DiagnosisState::default()

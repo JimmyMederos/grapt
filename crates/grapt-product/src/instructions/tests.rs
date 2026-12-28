@@ -730,7 +730,7 @@ fn a_model_switch_moves_an_auto_lens_with_its_guidance_and_date() -> TestResult 
         (3, ModelToolFamily::Muse, "muse@1+sh", "1970-01-03"),
         (3, ModelToolFamily::GptCodex, "canonical@2+sh", "1970-01-04"),
         (4, ModelToolFamily::Muse, "muse@1+sh", "1970-01-05"),
-        (4, ModelToolFamily::Gemini, "google@1+sh", "1970-01-05"),
+        (4, ModelToolFamily::Gemini, "google@2+sh", "1970-01-05"),
     ] {
         fixture.effective.clock = Arc::new(Day(day));
         let host = HostShell::PosixSh;
@@ -749,7 +749,7 @@ fn a_model_switch_moves_an_auto_lens_with_its_guidance_and_date() -> TestResult 
         );
         let reader = match family {
             ModelToolFamily::Claude => "and Read reads",
-            ModelToolFamily::Gemini => "and read_file reads",
+            ModelToolFamily::Gemini => "and read_file (Path",
             ModelToolFamily::Muse => "and read reads UTF-8",
             ModelToolFamily::GptCodex | ModelToolFamily::Unknown => "and read reads files",
         };
@@ -1449,14 +1449,23 @@ fn each_lens_base_names_only_tools_that_lens_offers() -> TestResult {
     use grapt_provider::ProtocolFamily;
     let mut surfaces = Vec::new();
     for &id in LensId::ALL {
-        for host in [HostShell::PosixSh, HostShell::WindowsCmd] {
+        for (host, version) in [
+            (HostShell::PosixSh, LensVersion::V1),
+            (HostShell::WindowsCmd, LensVersion::V1),
+            (HostShell::PosixSh, LensVersion::V2),
+            (HostShell::WindowsCmd, LensVersion::V2),
+        ] {
+            let pin = LensPin::new(id, version, host);
+            // `canonical@1` offers `read_lines` from the Session's tool epoch.
+            if !pin.is_executable_pin() || pin == LensPin::canonical_legacy(host) {
+                continue;
+            }
             let route = match id {
                 LensId::Anthropic => ProtocolFamily::AnthropicMessages,
                 LensId::Google => ProtocolFamily::GoogleGemini,
                 LensId::Canonical | LensId::Muse => ProtocolFamily::OpenAiCompatible,
                 LensId::OpenAi | LensId::OpenAiShell => ProtocolFamily::OpenAiResponses,
             };
-            let pin = lens(id, host, ModelToolFamily::Unknown).pin;
             let compiled =
                 crate::tools::selection::compile_builtin_lens_for_pin(pin, route, false, None)?;
             let offered: std::collections::BTreeSet<_> = compiled

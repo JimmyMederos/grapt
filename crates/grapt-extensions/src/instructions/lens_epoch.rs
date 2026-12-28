@@ -241,10 +241,23 @@ mod tests {
             }
         }
 
+        let gemini = LensChoice {
+            pin: LensPin::new(LensId::Google, LensVersion::V2, SH),
+            ..auto(LensId::Google, ModelToolFamily::Gemini)
+        };
+        for raw in ["google@1+sh", "google@1+sh auto:gemini"] {
+            let resumed = LensEpoch::from_recorded(Some(&held(raw)), gemini);
+            assert_eq!(resumed.record().as_deref(), Some(raw));
+            assert_eq!(
+                resumed.effective_pin(&BuiltinEpoch::Current, SH).version,
+                LensVersion::V1
+            );
+        }
+
         // Records this binary cannot execute are kept, over a canonical surface.
         for raw in [
             "future@99+pwsh",
-            "google@2+sh",
+            "google@3+sh",
             "anthropic@2+sh auto:claude",
             "anthropic@1+sh auto:future",
         ] {

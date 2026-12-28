@@ -115,6 +115,7 @@ impl InstructionContext {
 pub(crate) struct ProductPlan {
     tool_lens: grapt_types::tool_lens::LensSelection,
     ephemeral: bool,
+    shell_continuation: bool,
     retry_feedback: Option<super::session_status::RetryFeedback>,
     route: PlanRoute,
     service_tier: Option<grapt_provider::ServiceTier>,
@@ -438,7 +439,8 @@ impl ProductPlan {
         )
     }
 
-    pub(crate) fn with_ephemeral(mut self, ephemeral: bool) -> Self {
+    pub(crate) fn with_execution_mode(mut self, ephemeral: bool, child: bool) -> Self {
+        self.shell_continuation = !ephemeral && !child;
         self.ephemeral = ephemeral;
         self
     }
@@ -484,6 +486,7 @@ impl ProductPlan {
     ) -> Self {
         Self {
             ephemeral: false,
+            shell_continuation: false,
             tool_lens: Default::default(),
             retry_feedback: None,
             route,
@@ -517,6 +520,7 @@ impl ProductPlan {
     ) -> Self {
         Self {
             ephemeral: false,
+            shell_continuation: false,
             tool_lens: Default::default(),
             retry_feedback: None,
             route,
@@ -815,7 +819,7 @@ impl grapt_runtime::AttemptPlan for ProductPlan {
         }
         self.prompt_context
             .report_stage(grapt_runtime::step::ContextPreparationStage::Request);
-        self.admission.begin_plan();
+        self.admission.begin_plan(step);
         // Manual compaction still precedes the first coding dispatch and
         // wins over structural/threshold refusals. Prepare the ordinary request
         // first so the existing warm summary can extend its cached prefix,
@@ -824,6 +828,9 @@ impl grapt_runtime::AttemptPlan for ProductPlan {
         let first = step == self.initial_step && ordinal == 1;
         let (requested, recovery) = match &self.context {
             PlanContext::Durable(continuation) => {
+                // A structural refusal before hooks must never inherit the
+                // previous attempt's tool grants.
+                continuation.select_history_tools(None);
                 let opening =
                     continuation.read_for_plan(move |reader| reader.plan_opening(first))?;
                 self.admission.diagnosis.record_coverage(opening.coverage);

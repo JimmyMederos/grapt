@@ -387,6 +387,8 @@ impl ProviderFailureClass {
 /// rebuild, which is a different decision from retry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FailureClassification {
+    /// The adapter failed locally before the outbound send.
+    LocalPreparation,
     ContextOverflow,
     UsageLimit {
         reset: Option<grapt_types::provider_limit::ProviderLimitReset>,

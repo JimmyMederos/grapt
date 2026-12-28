@@ -43,6 +43,15 @@ pub(crate) fn open_artifacts(
     open_checkpoint_artifacts(service_root).map_err(ExecutionRefusal::compose_source)
 }
 
+/// Accounting can run before the first artifact has been written.
+pub(crate) fn accounting_artifacts(service_root: &Path) -> Option<FilesystemArtifactStore> {
+    FilesystemArtifactStore::open_existing(
+        service_root.join("dogfood-artifacts"),
+        PRODUCTION_ARTIFACT_KEY.to_vec(),
+        Box::new(SystemClock),
+    )
+}
+
 /// The same durable artifact store, opened for checkpoint reads.
 pub(crate) fn open_checkpoint_artifacts(
     service_root: &Path,

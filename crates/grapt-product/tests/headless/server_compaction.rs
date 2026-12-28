@@ -728,6 +728,7 @@ fn an_empty_se_summary_after_provider_refusal_is_named_truthfully() {
         &fs::read(&path).unwrap_or_else(|error| panic!("config read failed: {error}")),
     )
     .unwrap_or_else(|error| panic!("config decode failed: {error}"));
+    config["context_compiler"] = "baseline".into();
     place_compaction(
         &mut config,
         serde_json::json!({"model_auto_compact_token_limit": LIMIT, "server_side": true}),

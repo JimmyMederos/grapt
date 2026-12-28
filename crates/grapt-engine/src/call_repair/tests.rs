@@ -203,6 +203,24 @@ fn extended_schemas() -> ToolSchemas {
     )
 }
 
+#[test]
+fn public_decode_refusals_are_exact_and_tool_scoped() {
+    use crate::tool_lens::refusal;
+    let schemas = extended_schemas();
+    for (tool, cause) in [
+        ("write", refusal::OVERWRITE),
+        ("write", refusal::WRITE_OBJECT),
+        ("read", refusal::START_LINE),
+        ("read", refusal::END_LINE),
+        ("shell", refusal::WAIT),
+        ("read", refusal::ENCODING),
+    ] {
+        assert!(schemas.is_public_refusal(tool, cause));
+        assert!(!schemas.is_public_refusal(tool, &format!("{cause} extra")));
+    }
+    assert!(!schemas.is_public_refusal("read", refusal::WAIT));
+}
+
 /// Names only: `close_tools` hints read `builtin_names`, so no definitions
 /// are needed to exercise them.
 fn hint_schemas() -> ToolSchemas {
@@ -609,6 +627,12 @@ fn cross_harness_unknown_tool_hints_only_name_present_builtins() -> TestResult {
         schemas.close_tools("run_shell_command"),
         ["exec_command", "shell"]
     );
+    assert_eq!(
+        schemas.close_tools("run_command"),
+        ["exec_command", "shell"]
+    );
+    assert_eq!(schemas.close_tools("update_steps"), ["update_plan"]);
+    assert_eq!(schemas.close_tools("invoke_subagent"), ["spawn_agent"]);
     assert_eq!(schemas.close_tools("TodoWrite"), ["update_plan"]);
     assert_eq!(schemas.close_tools("LS"), ["list"]);
     assert_eq!(schemas.close_tools("NotebookEdit"), ["edit_notebook"]);

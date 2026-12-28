@@ -61,7 +61,11 @@ impl ProductCompactor {
                 CompactionSummary::ClientReadable {
                     artifact: self.capture(text)?,
                 },
-                se_summary_notice(text),
+                se_summary_notice(
+                    text,
+                    prepared.selection.summary_plan
+                        == Some(retained::SummaryPlan::DeterministicFallback),
+                ),
                 retained_users::labelled_summary(text, true).len(),
             )),
             CommittedSummary::Provider(provider) => {
