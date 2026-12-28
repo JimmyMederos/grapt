@@ -1770,6 +1770,150 @@ mod tests {
     }
 
     #[test]
+    fn openai_terminal_pair_guard_requires_both_exec_command_and_write_stdin(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let full_defs: Vec<ToolDefinition> = [
+            "read",
+            "edit",
+            "write",
+            "patch",
+            "apply_patch",
+            "shell",
+            "exec_command",
+            "write_stdin",
+            "glob",
+            "grep",
+            "list",
+            "view_image",
+        ]
+        .into_iter()
+        .map(def)
+        .collect();
+        let responses = wire_capabilities(
+            ProtocolFamily::OpenAiResponses,
+            true,
+            true,
+            false,
+            false,
+            true,
+        );
+        let without = |omit: &str| -> Vec<ToolDefinition> {
+            full_defs
+                .iter()
+                .filter(|d| d.name != omit)
+                .cloned()
+                .collect()
+        };
+        for shell_only_posix in [false, true] {
+            let compile = |defs, policy| {
+                CompiledLens::compile_openai_with_policy(
+                    HostShell::PosixSh,
+                    &responses,
+                    defs,
+                    shell_only_posix,
+                    policy,
+                )
+            };
+            // Both present & allowed on persistent POSIX -> drops `shell`.
+            let both_ok = compile(full_defs.clone(), LensDropPolicy::allow_all())?;
+            assert!(
+                !lens_names(&both_ok).contains(&"shell")
+                    && lens_names(&both_ok).contains(&"exec_command")
+                    && lens_names(&both_ok).contains(&"write_stdin")
+            );
+            // Missing either half in definitions -> retains `shell`.
+            for omit in ["write_stdin", "exec_command"] {
+                let kept = compile(without(omit), LensDropPolicy::allow_all())?;
+                assert!(lens_names(&kept).contains(&"shell"), "omit {omit}");
+            }
+            // Disallowing either half in policy -> retains `shell`.
+            for policy in [
+                LensDropPolicy {
+                    allow_write_stdin: false,
+                    ..LensDropPolicy::allow_all()
+                },
+                LensDropPolicy {
+                    allow_exec_command: false,
+                    ..LensDropPolicy::allow_all()
+                },
+            ] {
+                let kept = compile(full_defs.clone(), policy)?;
+                assert!(lens_names(&kept).contains(&"shell"));
+            }
+            // Missing `apply_patch` in definitions -> retains `edit`/`write`/`patch`.
+            let no_patch = compile(without("apply_patch"), LensDropPolicy::allow_all())?;
+            assert!(["edit", "write", "patch"]
+                .iter()
+                .all(|n| lens_names(&no_patch).contains(n)));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn openai_shell_only_requires_usable_shell_definitions_before_dropping_read_tools(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let base: Vec<ToolDefinition> = [
+            "read",
+            "apply_patch",
+            "shell",
+            "exec_command",
+            "write_stdin",
+            "glob",
+            "grep",
+            "list",
+            "view_image",
+        ]
+        .into_iter()
+        .map(def)
+        .collect();
+        let without = |omit: &str| -> Vec<ToolDefinition> {
+            base.iter().filter(|d| d.name != omit).cloned().collect()
+        };
+        let persistent = wire_capabilities(
+            ProtocolFamily::OpenAiResponses,
+            true,
+            true,
+            false,
+            false,
+            true,
+        );
+        for omit in ["write_stdin", "exec_command"] {
+            let kept = CompiledLens::compile_openai_with_policy(
+                HostShell::PosixSh,
+                &persistent,
+                without(omit),
+                true,
+                LensDropPolicy::allow_all(),
+            )?;
+            assert!(
+                ["shell", "read", "glob", "grep", "list"]
+                    .iter()
+                    .all(|n| lens_names(&kept).contains(n)),
+                "omit {omit} blinded openai-shell@1"
+            );
+        }
+        let ephemeral = wire_capabilities(
+            ProtocolFamily::OpenAiResponses,
+            true,
+            true,
+            false,
+            true,
+            false,
+        );
+        let eph_no_shell = CompiledLens::compile_openai_with_policy(
+            HostShell::PosixSh,
+            &ephemeral,
+            without("shell"),
+            true,
+            LensDropPolicy::allow_all(),
+        )?;
+        assert!(["read", "glob", "grep", "list"]
+            .iter()
+            .all(|n| lens_names(&eph_no_shell).contains(n)));
+        Ok(())
+    }
+
+    #[test]
     fn google_lens_windows_auto_and_version_guard() -> Result<(), Box<dyn std::error::Error>> {
         let caps = wire_capabilities(
             ProtocolFamily::GoogleGemini,

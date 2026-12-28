@@ -31,8 +31,6 @@ impl PreparedRequest {
     }
 }
 
-use provider_request::judge_definitions;
-
 impl ProductPlan {
     pub(super) fn coding_request(
         &mut self,
@@ -72,10 +70,11 @@ impl ProductPlan {
     /// Compile the active ToolLens for this request, honoring the Session's
     /// durable `core/tool-lens` pin so resumed Sessions never flip lenses while
     /// their model stays in one family.
-    fn compile_active_lens(
+    pub(super) fn compile_active_lens(
         &self,
         lens: crate::instructions::LensChoice,
         instructions: Option<&crate::instructions::PreparedInstructions>,
+        excluded: crate::tools::selection::ExcludedReplacements,
     ) -> Result<grapt_engine::tool_lens::CompiledLens, PlanRefusal> {
         let held = instructions
             .filter(|_| !self.ephemeral)
@@ -86,10 +85,13 @@ impl ProductPlan {
         crate::tools::selection::compile_session_lens(
             pin,
             self.route.family,
-            self.ephemeral,
             self.offerings.policy.as_ref(),
-            held.is_some_and(|tools| tools.lens.keeps_background()),
-            self.shell_continuation,
+            crate::tools::selection::SessionLensOptions {
+                ephemeral: self.ephemeral,
+                keep_background: held.is_some_and(|tools| tools.lens.keeps_background()),
+                shell_continuation: self.shell_continuation,
+                excluded,
+            },
         )
         .map_err(|error| PlanRefusal::new(error.to_string(), None))
     }
@@ -112,7 +114,7 @@ impl ProductPlan {
         let mut excluded = self.offerings.withheld_by_catalog();
         let offered = self.offerings.eligible_offered(&mut excluded)?;
         let instructions = self.refresh_instructions(&offered, lens)?;
-        let (compiled_lens, mut tools) =
+        let (mut compiled_lens, mut tools, excluded_replacements) =
             self.request_tools(lens, instructions.as_ref(), &offered, &mut excluded)?;
         let muse_reasoning = self.sync_active_lens(&compiled_lens, target, &tools);
         let web_search = self.offered_web_search();
@@ -154,15 +156,11 @@ impl ProductPlan {
         boundary.overlay.extend(epoch_update.iter().cloned());
         self.append_continuation_cues(&mut input, &mut boundary.overlay);
         self.prepare_context_hook(target, &mut input, &mut tools, &mut boundary)?;
-        // Judge the definitions that will actually be sent, again: a callback
-        // can replace a description or a schema the request would have kept,
-        // and the authority and the notice must describe the same set the
-        // request sends.
-        tools = judge_definitions(tools, &mut excluded);
-        within_capacity(&mut tools, usize::from(web_search.is_some()), &mut excluded);
-        let final_vocab = compiled_lens.vocabulary().retain_offered(&tools);
-        let force_reasoning_content =
-            self.sync_lens_vocab(compiled_lens.pin(), &final_vocab, target, !tools.is_empty());
+        let (final_vocab, force_reasoning_content) = self.finalize_post_hook_tools(
+            (lens, instructions.as_ref(), target),
+            (excluded_replacements, usize::from(web_search.is_some())),
+            (&mut compiled_lens, &mut tools, &mut excluded),
+        )?;
         // What a compaction of this request rebuilds names `read_history`
         // only where the request as sent offers it, after any hook removed it,
         // and so does the history this request already rendered.
@@ -339,33 +337,6 @@ impl ProductPlan {
             ));
         }
         overlay.extend_from_slice(&input[cues..]);
-    }
-
-    /// The tools this request can send, judged before the context hook: it
-    /// validates every schema it is shown.
-    fn request_tools(
-        &self,
-        lens: crate::instructions::LensChoice,
-        instructions: Option<&crate::instructions::PreparedInstructions>,
-        offered: &[grapt_provider::ToolDefinition],
-        excluded: &mut Vec<(String, &'static str)>,
-    ) -> Result<
-        (
-            grapt_engine::tool_lens::CompiledLens,
-            Vec<grapt_provider::ToolDefinition>,
-        ),
-        PlanRefusal,
-    > {
-        let compiled = self.compile_active_lens(lens, instructions)?;
-        let mut tools = self.offerings.assemble_tools(
-            compiled.definitions(),
-            compiled.vocabulary(),
-            instructions,
-            offered,
-            excluded,
-        );
-        image_input::filter_tools(&mut tools, self.route.targets.image_input_supported());
-        Ok((compiled, judge_definitions(tools, excluded)))
     }
 
     /// Whether `tools` offers `read_history`, shared with the compactor.
@@ -694,7 +665,7 @@ fn structural_window(
 /// built-ins and loses the definitions furthest from them. Each loss is named
 /// like every other exclusion, so the recorded set is the set that was really
 /// left out rather than a count that cannot identify it.
-fn within_capacity(
+pub(super) fn within_capacity(
     tools: &mut Vec<grapt_provider::ToolDefinition>,
     native_reserved: usize,
     excluded: &mut Vec<(String, &'static str)>,
