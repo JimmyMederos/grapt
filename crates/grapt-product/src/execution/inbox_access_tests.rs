@@ -55,6 +55,9 @@ async fn reads_answer_and_timers_fire_while_every_reader_is_held() -> TestResult
         &dir.path().join("store.sqlite"),
         "saturated",
     )?)?;
+    fixture.on_writer(|inbox| {
+        grapt_session::instruction::InstructionService::ensure_tables(inbox.store_mut())
+    })??;
     let session = session_on(&fixture, dir.path(), &authorities)?;
     let pool = fixture
         .on_writer(|inbox| inbox.store().read_pool())??
