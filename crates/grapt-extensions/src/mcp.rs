@@ -94,7 +94,7 @@ pub fn tool_definitions(
     entries: &BTreeMap<String, ServerEntry>,
     builtins: &[&str],
 ) -> PublishedTools {
-    tool_definitions_for_session(entries, builtins, false)
+    tool_definitions_for_session(entries, builtins, false, None)
 }
 
 /// Project every connected server's catalog for a session, applying
@@ -103,12 +103,14 @@ pub fn tool_definitions_for_session(
     entries: &BTreeMap<String, ServerEntry>,
     builtins: &[&str],
     bound_resume: bool,
+    bundled_stateengine: Option<&Declaration>,
 ) -> PublishedTools {
     grapt_mcp::runtime::tool_definitions_for_session_with_reserved(
         entries,
         builtins,
         crate::tool_names::RESERVED_TOOL_NAMES,
         bound_resume,
+        bundled_stateengine,
     )
 }
 
@@ -131,6 +133,7 @@ pub(crate) fn tool_definitions_from_bound(
         builtins,
         crate::tool_names::RESERVED_TOOL_NAMES,
         bound_resume,
+        None,
     )
 }
 

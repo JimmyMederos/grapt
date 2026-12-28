@@ -211,7 +211,10 @@ fn command_name() -> &'static str {
 /// Assumes `current_exe` lives in an install directory not shared with
 /// untrusted writers, so the path checked here is the one executed.
 fn sibling(current_exe: &Path) -> Option<PathBuf> {
-    let candidate = current_exe.parent()?.join(command_name());
+    executable(current_exe.parent()?.join(command_name()))
+}
+
+fn executable(candidate: PathBuf) -> Option<PathBuf> {
     let metadata = std::fs::symlink_metadata(&candidate).ok()?;
     if !metadata.is_file() || metadata.file_type().is_symlink() {
         return None;
@@ -236,8 +239,9 @@ fn sibling(current_exe: &Path) -> Option<PathBuf> {
 
 /// A resolved command, holding the installation's shared guard (if any) so
 /// prune cannot retire a bundled payload while it runs.
-pub(crate) struct Resolved {
-    pub(crate) binary: ResolvedBinary,
+#[derive(Debug)]
+pub struct Resolved {
+    pub binary: ResolvedBinary,
     #[cfg(any(target_os = "linux", windows))]
     _guard: Option<grapt_service::installation::PrefixGuard>,
 }
@@ -250,7 +254,11 @@ pub(crate) fn resolve(current_exe: &Path) -> Result<Option<Resolved>, Unavailabl
         Ok(Some((path, guard))) => {
             return Ok(Some(Resolved {
                 binary: ResolvedBinary {
-                    path,
+                    path: executable(path).ok_or_else(|| {
+                        Unavailable::BundledUnresolved(
+                            "the entry must be a regular, singly linked executable".into(),
+                        )
+                    })?,
                     source: BinarySource::Bundled,
                 },
                 _guard: guard,
@@ -267,6 +275,26 @@ pub(crate) fn resolve(current_exe: &Path) -> Result<Option<Resolved>, Unavailabl
         #[cfg(any(target_os = "linux", windows))]
         _guard: None,
     }))
+}
+
+/// Resolve on the durable service's blocking configuration path. The host
+/// must retain the returned lease for the lifetime of its MCP registry.
+pub fn mcp_binary() -> Option<Resolved> {
+    let launch = Launch::current();
+    if launch.disabled.is_some() || grapt_service::launcher_environment::require_unbound().is_err()
+    {
+        return None;
+    }
+    resolve(&launch.current_exe?).ok()?
+}
+
+/// Shared services cannot inherit the launcher's seat. Suppress the unseated
+/// default in such a child, leaving verified Session bindings in control.
+pub(crate) fn prepare_service(command: &mut std::process::Command) {
+    grapt_service::launcher_environment::scrub(command);
+    if grapt_service::launcher_environment::require_unbound().is_err() {
+        command.env(DISABLE_VARIABLE, "1");
+    }
 }
 
 #[derive(Default)]

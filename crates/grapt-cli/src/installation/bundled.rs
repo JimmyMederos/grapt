@@ -62,7 +62,11 @@ pub fn installed_stateengine(
         return Ok(None);
     }
     match package::bundled_entry(&root) {
-        Ok(entry) => Ok(Some((entry, guard))),
+        Ok(entry) => {
+            // Check the physical entry and its ancestors as for direct dispatch.
+            io::regular(&entry)?;
+            Ok(Some((entry, guard)))
+        }
         Err(InstallationError::Package(PackageError::StateEngineNotIncluded)) => Ok(None),
         Err(error) => Err(error),
     }

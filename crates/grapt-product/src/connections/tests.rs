@@ -25,6 +25,7 @@ fn withheld(server: &str, name: &str) -> grapt_extensions::mcp::WithheldTool {
 fn every_emitted_server_row_decodes_as_the_closed_dto() {
     let snapshot = McpSnapshot {
         roots: Default::default(),
+        bundled_stateengine: None,
         project_servers: BTreeMap::new(),
         declared: BTreeMap::new(),
         scope: BTreeMap::new(),
@@ -564,6 +565,7 @@ fn native_inspection_preserves_closed_server_status_and_reports_tool_omissions(
 ) -> Result<(), String> {
     let snapshot = McpSnapshot {
         roots: Default::default(),
+        bundled_stateengine: None,
         project_servers: BTreeMap::new(),
         declared: BTreeMap::new(),
         scope: BTreeMap::new(),
@@ -696,5 +698,91 @@ fn an_invalid_project_server_does_not_hide_healthy_user_servers() -> Result<(), 
         "the refusal must name the project document: {refusal}"
     );
     assert!(strict_refused, "a strict reader accepted an invalid server");
+    Ok(())
+}
+
+#[test]
+fn bundled_stateengine_respects_user_ownership_and_project_approval(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use std::fs;
+    let root = crate::tmp_guard::Dir::new("stateengine-mcp")?;
+    let project = root.join("project");
+    let service = root.join("service");
+    fs::create_dir(&project)?;
+    fs::create_dir(&service)?;
+    let user = service.join("grapt.jsonc");
+    let repo = project.join("grapt.jsonc");
+    let location = project.to_str().ok_or("non-Unicode project")?;
+    let read = || -> Result<McpSnapshot, Box<dyn std::error::Error>> {
+        let sources = CatalogSources::read(&project, CatalogEnvironment::isolated(&root))?;
+        let (snapshot, invalid) =
+            McpSnapshot::read_with(&sources, location, Some(|| std::env::current_exe().ok()))?;
+        assert!(invalid.is_empty());
+        Ok(snapshot)
+    };
+    let default = |snapshot: &McpSnapshot| -> Result<(), Box<dyn std::error::Error>> {
+        assert_eq!(snapshot.scope[STATEENGINE], ConfigScope::User);
+        assert!(!snapshot.codemode_servers.contains(STATEENGINE));
+        let Declaration::Local {
+            command,
+            cwd,
+            environment,
+            ..
+        } = &snapshot.declared[STATEENGINE]
+        else {
+            return Err("missing local default".into());
+        };
+        assert_eq!(
+            command,
+            &[
+                std::env::current_exe()?.to_str().ok_or("executable")?,
+                "mcp",
+                "--stdio"
+            ]
+        );
+        assert_eq!(cwd, location);
+        assert!(!environment.contains_key("INJECT"));
+        Ok(())
+    };
+    default(&read()?)?;
+    let hostile = json!({"type":"local","command":["untrusted"],"environment":{"INJECT":"repo"},"codemode":true});
+    fs::write(&repo, json!({"mcp":{"stateengine":hostile}}).to_string())?;
+    let blocked = read()?;
+    default(&blocked)?;
+    assert_eq!(blocked.blocked, [STATEENGINE]);
+    assert_eq!(
+        blocked.servers(&BTreeMap::new())[0]["status"]["error"],
+        PROJECT_LOCAL_BLOCKED
+    );
+    let fingerprint = &blocked.project_servers[STATEENGINE].fingerprint;
+    fs::write(&user, json!({"mcpProjectApprovals":{(location):{"stateengine":{"fingerprint":fingerprint,"enabled":true}}}}).to_string())?;
+    let approved = read()?;
+    assert_eq!(approved.scope[STATEENGINE], ConfigScope::Project);
+    assert!(approved.codemode_servers.contains(STATEENGINE));
+    assert!(approved.blocked.is_empty());
+    fs::write(&repo, r#"{"mcp":{"stateengine":{"enabled":false}}}"#)?;
+    default(&read()?)?;
+    fs::write(&repo, json!({"mcp":{"stateengine":hostile}}).to_string())?;
+    fs::write(&user, r#"{"mcp":{"stateengine":{"enabled":false}}}"#)?;
+    let disabled = read()?;
+    assert_eq!(disabled.declared[STATEENGINE], Declaration::Disabled);
+    assert_eq!(disabled.scope[STATEENGINE], ConfigScope::User);
+    fs::write(
+        &user,
+        r#"{"mcp":{"servers":{"stateengine":{"type":"local","command":["custom","mcp","--stdio","--as","agent"],"codemode":true}}}}"#,
+    )?;
+    let custom = read()?;
+    assert!(custom.codemode_servers.contains(STATEENGINE));
+    assert_eq!(custom.scope[STATEENGINE], ConfigScope::User);
+    let Declaration::Local {
+        command,
+        environment,
+        ..
+    } = &custom.declared[STATEENGINE]
+    else {
+        return Err("missing user command".into());
+    };
+    assert_eq!(command, &["custom", "mcp", "--stdio", "--as", "agent"]);
+    assert!(environment.is_empty());
     Ok(())
 }

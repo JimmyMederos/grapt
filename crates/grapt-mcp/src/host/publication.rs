@@ -15,6 +15,8 @@ pub trait PublicationPolicy {
     fn max_tools(&self) -> usize;
     fn max_schema_bytes(&self) -> usize;
     fn max_description_bytes(&self) -> usize;
+    /// Use one identity for collision checks, model definitions and routes.
+    fn name(&self, server: &str, tool: &McpToolName) -> String;
     fn description(&self, server: &str, tool: &DiscoveredTool) -> Option<String>;
 }
 
@@ -160,7 +162,7 @@ pub fn tool_definitions_from<L: Clone>(
     for entry in connected {
         for tool in entry.catalog {
             *claims
-                .entry(qualified_tool_name(entry.server, tool.name().as_str()))
+                .entry(policy.name(entry.server, tool.name()))
                 .or_default() += 1;
         }
     }
@@ -170,7 +172,7 @@ pub fn tool_definitions_from<L: Clone>(
     let mut stopped = false;
     for entry in connected {
         for tool in entry.catalog {
-            let name = qualified_tool_name(entry.server, tool.name().as_str());
+            let name = policy.name(entry.server, tool.name());
             let withheld = WithheldTool {
                 server: entry.server.to_owned(),
                 name: name.clone(),

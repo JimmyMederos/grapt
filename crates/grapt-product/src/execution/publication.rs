@@ -173,6 +173,7 @@ impl LiveExecutor {
         let (
             connections::McpSnapshot {
                 declared,
+                bundled_stateengine,
                 roots,
                 codemode_servers,
                 blocked,
@@ -195,7 +196,12 @@ impl LiveExecutor {
             )]));
         }
         let project = |entries: &BTreeMap<String, mcp::ServerEntry>, pending: &[String]| {
-            project_catalog(entries, pending, required_continuity)
+            project_catalog(
+                entries,
+                pending,
+                required_continuity,
+                bundled_stateengine.as_ref(),
+            )
         };
         let (mut published, mut unavailable) = if required_continuity {
             self.mcp
@@ -277,9 +283,14 @@ pub(crate) fn project_catalog(
     entries: &BTreeMap<String, mcp::ServerEntry>,
     pending: &[String],
     required_continuity: bool,
+    bundled_stateengine: Option<&mcp::Declaration>,
 ) -> (mcp::PublishedTools, Vec<Unavailable>) {
-    let mut published =
-        mcp::tool_definitions_for_session(entries, tools::BUILTIN_TOOL_NAMES, required_continuity);
+    let mut published = mcp::tool_definitions_for_session(
+        entries,
+        tools::BUILTIN_TOOL_NAMES,
+        required_continuity,
+        bundled_stateengine,
+    );
     let mut unavailable = Vec::new();
     let mut settled = !published.routes.is_empty();
     for (name, entry) in entries {

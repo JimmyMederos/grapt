@@ -61,7 +61,10 @@ impl BidiRun {
                     .with_preset(self.preset)
                     .with_session_mode(self.session_mode)
                     .with_auto(self.auto);
-                run_bidi_foreground(runner, self.selector, sink).await
+                let autostart = crate::stateengine_runtime::Autostart::begin();
+                let exit = run_bidi_foreground(runner, self.selector, sink).await;
+                autostart.finish().await;
+                exit
             }
             Err(error) => diagnostic_exit(&mut sink, error.exit_class(), &error),
         }
@@ -332,13 +335,21 @@ impl PromptRun {
                     .with_session_mode(session_mode)
                     .with_auto(auto)
                     .with_resident(resident);
-                if background {
-                    return match runner.start_background(selector, prompt, &mut sink).await {
+                // Only a validated connection can authorize running an installed
+                // program. Volatile runs never start external integrations.
+                let autostart = (!ephemeral).then(crate::stateengine_runtime::Autostart::begin);
+                let exit = if background {
+                    match runner.start_background(selector, prompt, &mut sink).await {
                         Ok(_) => ExitClass::Success.code(),
                         Err(error) => diagnostic_exit(&mut sink, error.exit_class(), &error),
-                    };
+                    }
+                } else {
+                    run_foreground(runner, selector, prompt, sink, ephemeral_owner).await
+                };
+                if let Some(autostart) = autostart {
+                    autostart.finish().await;
                 }
-                run_foreground(runner, selector, prompt, sink, ephemeral_owner).await
+                exit
             }
             Err(error) => diagnostic_exit(&mut sink, error.exit_class(), &error),
         }

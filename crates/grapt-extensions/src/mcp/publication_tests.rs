@@ -409,3 +409,29 @@ fn bound_resume_guidance_replaces_unbound_advice_on_both_tool_surfaces() {
     route.description = original.description.clone();
     assert_eq!(route, original);
 }
+
+#[test]
+fn bundled_atlas_has_one_permission_name_and_refuses_collisions() {
+    let publish = |names: &[&str], bundled: bool| {
+        let catalog = catalog_of(names);
+        let entry = connected_catalog("stateengine", &catalog);
+        let default = bundled.then(|| entry.launch.declaration.clone());
+        grapt_mcp::runtime::tool_definitions_from_bound_with_reserved(
+            &[entry],
+            &[],
+            &[],
+            false,
+            default.as_deref(),
+        )
+    };
+    let atlas = "stateengine_atlas";
+    let automatic = publish(&[atlas], true);
+    assert_eq!(automatic.definitions[0].name, atlas);
+    assert_eq!(automatic.routes[atlas].tool.as_str(), atlas);
+    assert!(publish(&[atlas], false)
+        .routes
+        .contains_key("stateengine_stateengine_atlas"));
+    let collision = publish(&[atlas, "atlas"], true);
+    assert!(collision.definitions.is_empty() && collision.routes.is_empty());
+    assert_eq!(collision.ambiguous.len(), 2);
+}

@@ -354,6 +354,16 @@ fn interface_start_prefers_the_bundled_stateengine_then_a_sibling() -> Result {
         located(&grapt)?,
         Some((a.root.join("stateengine/se"), BinarySource::Bundled))
     );
+    // A damaged bundle must never fall through to the sibling.
+    let entry = a.root.join("stateengine/se");
+    let alias = scratch.0.join("alias");
+    std::fs::hard_link(&entry, &alias)?;
+    assert!(located(&grapt).is_err());
+    std::fs::remove_file(&entry)?;
+    std::os::unix::fs::symlink(&alias, &entry)?;
+    assert!(located(&grapt).is_err());
+    std::fs::remove_file(&entry)?;
+    std::fs::rename(&alias, &entry)?;
     // A build without StateEngine falls through to its sibling.
     let b = stage::install(&prefix, &Package::verify(&fixture(&scratch.0, B)?)?)?;
     transition::activate_verified(&prefix, &b)?;

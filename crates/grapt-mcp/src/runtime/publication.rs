@@ -1,5 +1,5 @@
 //! Application selection and publication metadata for hosted MCP tools.
-use super::{LaunchIdentity, ServerEntry};
+use super::{Declaration, LaunchIdentity, ServerEntry};
 use crate::DiscoveredTool;
 /// How many MCP tools one execution may publish, across ALL its servers, and
 /// how many bytes of schema they may carry between them.
@@ -35,7 +35,7 @@ pub(crate) fn tool_definitions(
     entries: &BTreeMap<String, ServerEntry>,
     builtins: &[&str],
 ) -> PublishedTools {
-    tool_definitions_for_session_with_reserved(entries, builtins, &[], false)
+    tool_definitions_for_session_with_reserved(entries, builtins, &[], false, None)
 }
 
 pub fn tool_definitions_for_session_with_reserved(
@@ -43,6 +43,7 @@ pub fn tool_definitions_for_session_with_reserved(
     builtins: &[&str],
     reserved: &[&str],
     bound_resume: bool,
+    bundled_stateengine: Option<&Declaration>,
 ) -> PublishedTools {
     let connected: Vec<ConnectedCatalog<'_>> = entries
         .iter()
@@ -62,8 +63,13 @@ pub fn tool_definitions_for_session_with_reserved(
             ServerEntry::Disabled | ServerEntry::Unusable(..) => None,
         })
         .collect();
-    let mut published =
-        tool_definitions_from_bound_with_reserved(&connected, builtins, reserved, bound_resume);
+    let mut published = tool_definitions_from_bound_with_reserved(
+        &connected,
+        builtins,
+        reserved,
+        bound_resume,
+        bundled_stateengine,
+    );
     for (server, entry) in entries {
         if let ServerEntry::Live(live) = entry {
             if live.observed_unusable().is_none() && !live.tools_pending() {
@@ -87,7 +93,7 @@ pub(crate) fn tool_definitions_from(
     connected: &[ConnectedCatalog<'_>],
     builtins: &[&str],
 ) -> PublishedTools {
-    tool_definitions_from_bound_with_reserved(connected, builtins, &[], false)
+    tool_definitions_from_bound_with_reserved(connected, builtins, &[], false, None)
 }
 
 pub fn tool_definitions_from_bound_with_reserved(
@@ -95,22 +101,40 @@ pub fn tool_definitions_from_bound_with_reserved(
     builtins: &[&str],
     reserved: &[&str],
     bound_resume: bool,
+    bundled_stateengine: Option<&Declaration>,
 ) -> PublishedTools {
     // Product-internal host effects keep their names from every server, even
     // when a caller names no built-ins: the dispatcher answers them first.
     let all_reserved = builtins.iter().chain(reserved).copied().collect::<Vec<_>>();
+    // Runtime registrations may have replaced the configured server. Only
+    // the actual connection to the implicit declaration gets its Atlas name.
+    let bundled_atlas = connected.iter().any(|entry| {
+        entry.server == "stateengine"
+            && Some(entry.launch.declaration.as_ref()) == bundled_stateengine
+    });
     crate::host::publication::tool_definitions_from(
         connected,
         &all_reserved,
-        &DescriptionPolicy { bound_resume },
+        &SessionPolicy {
+            bound_resume,
+            bundled_atlas,
+        },
     )
 }
 
-struct DescriptionPolicy {
+struct SessionPolicy {
+    bundled_atlas: bool,
     bound_resume: bool,
 }
 
-impl crate::host::publication::PublicationPolicy for DescriptionPolicy {
+impl crate::host::publication::PublicationPolicy for SessionPolicy {
+    fn name(&self, server: &str, tool: &crate::McpToolName) -> String {
+        if self.bundled_atlas && server == "stateengine" && tool.as_str() == "stateengine_atlas" {
+            return tool.as_str().to_owned();
+        }
+        crate::host::publication::qualified_tool_name(server, tool.as_str())
+    }
+
     fn max_tools(&self) -> usize {
         MAX_PUBLISHED_TOOLS
     }

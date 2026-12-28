@@ -1281,7 +1281,7 @@ async fn sibling_catalogs() -> Result<
     };
     let pending = ["starting".to_owned()];
     assert!(
-        crate::execution::project_catalog(&BTreeMap::new(), &pending, false)
+        crate::execution::project_catalog(&BTreeMap::new(), &pending, false, None)
             .0
             .refresh_failed
     );
@@ -1294,8 +1294,8 @@ async fn sibling_catalogs() -> Result<
             None,
             |entries, _| {
                 (
-                    crate::execution::project_catalog(entries, &[], false).0,
-                    crate::execution::project_catalog(entries, &pending, false),
+                    crate::execution::project_catalog(entries, &[], false, None).0,
+                    crate::execution::project_catalog(entries, &pending, false, None),
                 )
             },
         )

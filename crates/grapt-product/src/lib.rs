@@ -300,6 +300,7 @@ mod workspace_diff;
 mod workspace_worktree;
 mod writer_refusal;
 
+pub use connections::install_stateengine_resolver;
 pub use grapt_extensions::server_log::{install_log_file, log_error};
 pub use helper::dispatch_helper;
 pub use server::run;

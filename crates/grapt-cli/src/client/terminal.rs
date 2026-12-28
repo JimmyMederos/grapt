@@ -458,7 +458,7 @@ async fn spawn_product(
     let stderr = crate::server_log::open(profile)
         .map_err(|error| format!("server log cannot be opened: {error}"))?;
     let mut launch = Command::new(product);
-    grapt_service::launcher_environment::scrub(launch.as_std_mut());
+    crate::stateengine_runtime::prepare_service(launch.as_std_mut());
     launch.env(migration.name(), migration.as_str());
     if let Some(approval) = approval {
         launch
