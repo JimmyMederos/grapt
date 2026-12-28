@@ -106,15 +106,6 @@ fn lens_drop_policy(
 }
 
 #[cfg(test)]
-pub(crate) fn offered_definitions(
-    family: ProtocolFamily,
-    retire_legacy: bool,
-) -> Vec<grapt_provider::ToolDefinition> {
-    compile_builtin_lens(family, retire_legacy, false)
-        .map_or_else(|_| Vec::new(), |compiled| compiled.definitions().to_vec())
-}
-
-#[cfg(test)]
 mod tests {
     use super::*;
     use sha2::{Digest, Sha256};

@@ -25,6 +25,7 @@ use super::storage::{load_blob, write_state};
 pub(super) enum ObservationPin {
     Always,
     OncePerEpoch,
+    EpochStart,
     OncePerSession,
 }
 
@@ -137,6 +138,7 @@ pub(super) fn decode_observations(
             let pin = match observation {
                 SourceObservation::AvailableOnce { .. } => ObservationPin::OncePerSession,
                 SourceObservation::AvailableForEpoch { .. } => ObservationPin::OncePerEpoch,
+                SourceObservation::AvailableAtEpochStart { .. } => ObservationPin::EpochStart,
                 SourceObservation::Available { .. }
                 | SourceObservation::Unavailable { .. }
                 | SourceObservation::Removed { .. } => ObservationPin::Always,
@@ -144,7 +146,8 @@ pub(super) fn decode_observations(
             let value = match observation {
                 SourceObservation::Available { value, .. }
                 | SourceObservation::AvailableOnce { value, .. }
-                | SourceObservation::AvailableForEpoch { value, .. } => {
+                | SourceObservation::AvailableForEpoch { value, .. }
+                | SourceObservation::AvailableAtEpochStart { value, .. } => {
                     let value = value.stored();
                     Observed::Available {
                         hash: hash_value(&value),

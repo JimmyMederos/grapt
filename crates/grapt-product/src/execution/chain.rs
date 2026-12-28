@@ -411,6 +411,7 @@ impl LiveLocation {
             session: session.clone(),
             ids: self.access.ids() as Arc<dyn IdAuthority + Send + Sync>,
             clock: self.access.clock() as Arc<dyn ClockAuthority + Send + Sync>,
+            interactive: !self.ephemeral && !admitted.background_lifetime.headless,
         })
         .with_admission_diagnosis(diagnosis.clone())
         .with_parking(

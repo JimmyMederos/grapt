@@ -145,6 +145,15 @@ impl TtlJourney {
         Ok(())
     }
 
+    /// Whether the last request told the model of the interactive terminal.
+    fn shows_terminal(&self) -> Result<bool, Box<dyn std::error::Error>> {
+        let bodies = locked(&self.provider.bodies);
+        let body: serde_json::Value = serde_json::from_str(bodies.last().ok_or("no request")?)?;
+        let system = body["system"].to_string();
+        assert!(system.contains("You are Grapt"), "{system}");
+        Ok(system.contains("Interactive terminal:"))
+    }
+
     /// One prompt from an API client, into `session` or a new one.
     fn prompt(&self, address: SocketAddr, session: Option<&str>) -> String {
         let session = session.map_or_else(
@@ -195,9 +204,11 @@ fn conversation_cache_lifetime_follows_the_launch_and_only_the_users_configurati
     journey.configure(true, "5m")?;
     let interactive = journey.prompt(address, None);
     journey.expect("interactive", "1h")?;
+    assert!(journey.shows_terminal()?);
     journey.configure(true, "1h")?;
     let headless = journey.run(None)?;
     journey.expect("headless", "5m")?;
+    assert!(!journey.shows_terminal()?);
 
     // The user's choice reaches new Sessions of either kind, never one whose
     // conversation has started, whoever sends its next turn.
@@ -209,6 +220,8 @@ fn conversation_cache_lifetime_follows_the_launch_and_only_the_users_configurati
     let window = approval::Attachment::open(address, "*");
     journey.prompt(address, Some(&headless));
     journey.expect("started headless, window attached", "5m")?;
+    // A window opened mid-conversation does not move its cached prefix.
+    assert!(!journey.shows_terminal()?);
     drop(window);
     journey.configure(false, "5m")?;
     journey.prompt(address, None);

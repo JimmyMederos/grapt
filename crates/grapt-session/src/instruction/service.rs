@@ -58,6 +58,13 @@ pub enum SourceObservation {
         key: InstructionKey,
         value: InstructionValue,
     },
+    /// Write the value only as an instruction epoch begins: the Session's
+    /// first instructions, or the first after compaction, rewind, or move.
+    /// Within an epoch neither a missing nor a different value is written.
+    AvailableAtEpochStart {
+        key: InstructionKey,
+        value: InstructionValue,
+    },
     Available {
         key: InstructionKey,
         value: InstructionValue,
@@ -76,6 +83,7 @@ impl SourceObservation {
             Self::Available { key, .. }
             | Self::AvailableOnce { key, .. }
             | Self::AvailableForEpoch { key, .. }
+            | Self::AvailableAtEpochStart { key, .. }
             | Self::Unavailable { key }
             | Self::Removed { key } => key,
         }
@@ -384,15 +392,18 @@ impl InstructionService {
         for (key, observation) in observations {
             match observation {
                 Observed::Available { hash, value, pin } => {
-                    if pin == history::ObservationPin::OncePerEpoch && after_compaction {
-                        seal_epoch = true;
-                    }
+                    let per_epoch = matches!(
+                        pin,
+                        history::ObservationPin::OncePerEpoch | history::ObservationPin::EpochStart
+                    );
+                    seal_epoch |= per_epoch && after_compaction;
                     let pinned = match pin {
                         history::ObservationPin::Always => false,
                         history::ObservationPin::OncePerSession => next.contains_key(&key),
                         history::ObservationPin::OncePerEpoch => {
                             next.contains_key(&key) && !after_compaction
                         }
+                        history::ObservationPin::EpochStart => truth.is_some() && !after_compaction,
                     };
                     if next.get(&key) == Some(&hash) || pinned {
                         continue;

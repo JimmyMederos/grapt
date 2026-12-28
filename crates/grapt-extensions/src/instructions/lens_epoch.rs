@@ -139,6 +139,18 @@ impl LensEpoch {
         matches!((recorded, self.record()), (Some(RecordedValue::Present(held)), Some(now)) if *held != now)
     }
 
+    /// Whether the guidance an earlier request `recorded` still describes
+    /// `effective`: the lens has not moved, and its record names this pin
+    /// rather than one for another host or a newer Grapt.
+    pub fn keeps_guidance(&self, recorded: Option<&RecordedValue>, effective: LensPin) -> bool {
+        !self.moved_from(recorded)
+            && match self {
+                Self::Pinned(pin) | Self::Auto { pin, .. } => *pin == effective,
+                Self::Derived | Self::Unreadable => true,
+                Self::Newer(_) => false,
+            }
+    }
+
     /// Resolve the effective `LensPin` given the Session's `BuiltinEpoch` and
     /// live running `host`. Always binds the live `host` so cross-OS resumes
     /// keep honest host-shell surfaces and trigger shell-mismatch replay notes.

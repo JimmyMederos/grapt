@@ -47,6 +47,7 @@ impl Fixture {
             session,
             ids: Arc::new(Ids::default()),
             clock: Arc::new(FixedClock(1_000)),
+            interactive: false,
         };
         Ok(Self {
             root,
@@ -116,18 +117,7 @@ fn scc_instructions_refresh_preserves_order_epoch_and_restart(
     assert!(!first.contains("foreign rule"));
     assert!(first.contains("Session ID: ses_scc_instructions"));
     assert!(first.contains("You are Grapt"));
-    for guidance in [
-        "Before grouped tool calls, always write a brief 1–2 sentence user-facing preamble",
-        "as ordinary assistant text, then call the tools",
-        "On long tasks, share short progress updates",
-        "do not narrate every call",
-        "Use a tool's optional description field",
-    ] {
-        assert!(
-            first.contains(guidance),
-            "prepared instructions omit {guidance}"
-        );
-    }
+    assert!(first.contains("Batch independent tool calls in a single response"));
     let before = fixture.history()?;
     assert_eq!(first, text(&fixture.effective.refresh()?));
     assert_eq!(before, fixture.history()?);
@@ -707,7 +697,9 @@ fn a_session_keeps_its_epochs_base_bytes_and_tools_across_a_rewind(
     let legacy = Fixture::new()?;
     let observations = vec![SourceObservation::Available {
         key: key("core/base")?,
-        value: InstructionValue::Text(builtin_epoch::legacy_base()),
+        value: InstructionValue::Text(builtin_epoch::base_for_lens(LensPin::canonical_legacy(
+            HostShell::current_default(),
+        ))),
     }];
     {
         let input = RefreshInput {
@@ -776,19 +768,8 @@ fn an_epoch_a_newer_grapt_recorded_is_kept_across_a_rewind(
             .collect();
         assert!(!names.contains(&"read_lines") && !names.contains(&"subagent"));
         assert!(format!("{:?}", request.input).contains("newer base"));
-        let current = {
-            let session = fixture.effective.session.clone();
-            fixture
-                .on_writer(move |inbox| Ok(InstructionService::current(inbox.store(), &session)?))?
-                .values
-                .ok_or("no current values")?
-        };
-        let value = |name: &str| {
-            let found = current.iter().find(|value| value.key.as_str() == name);
-            found.map(|value| value.value.clone())
-        };
-        assert_eq!(value("core/base").as_deref(), Some("newer base"));
-        assert_eq!(value(builtin_epoch::KEY).as_deref(), Some("3"));
+        assert_eq!(held(&fixture, "core/base")?.as_deref(), Some("newer base"));
+        assert_eq!(held(&fixture, builtin_epoch::KEY)?.as_deref(), Some("3"));
     }
     Ok(())
 }
@@ -805,7 +786,7 @@ impl ClockAuthority for Day {
 #[test]
 fn a_model_switch_moves_an_auto_lens_with_its_guidance_and_date(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use grapt_types::tool_lens::{HostShell, LensSelection, ModelToolFamily};
+    use grapt_types::tool_lens::LensSelection;
     let mut fixture = Fixture::new()?;
     let mut previous = None;
     // The day, the model's family, then the lens and date the Session shows.
@@ -864,7 +845,7 @@ fn a_model_switch_moves_an_auto_lens_with_its_guidance_and_date(
 #[test]
 fn core_date_stays_frozen_across_utc_midnight_for_all_lenses_and_refreshes_on_compaction(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use grapt_types::tool_lens::{HostShell, LensSelection, ModelToolFamily};
+    use grapt_types::tool_lens::LensSelection;
     for family in [
         ModelToolFamily::Claude,
         ModelToolFamily::GptCodex,
@@ -890,27 +871,7 @@ fn core_date_stays_frozen_across_utc_midnight_for_all_lenses_and_refreshes_on_co
         assert!(text(&day2).contains("Current UTC date: 1970-01-02"));
 
         // Compaction opens a new epoch and refreshes `core/date` cleanly.
-        let session = fixture.effective.session.clone();
-        fixture.on_writer(move |inbox| {
-            let aggregate = AggregateId::Session(session.clone());
-            let writer = inbox.store().fencing_token(&aggregate)?;
-            let id: EventId = "evt_date_epoch_compacted".parse()?;
-            let data = serde_json::json!({"sessionID":session.as_str(), "reason":"auto", "text":"compacted", "recent":"recent"});
-            let (_, notices) = inbox.store_mut().append(
-                grapt_store::AppendInput {
-                    id: &id,
-                    aggregate,
-                    writer,
-                    kind_name: "session.compaction.ended",
-                    version: grapt_types::EventVersion::new(1).ok_or("version")?,
-                    created_ms: 2 * 86_400_000,
-                    data: &data,
-                },
-                &mut [&mut grapt_session::instruction::InstructionProjector],
-            )?;
-            notices.discard();
-            Ok(())
-        })?;
+        compact(&fixture, "evt_date_epoch_compacted", 2 * 86_400_000)?;
         let compacted = fixture.effective.refresh_with_catalog(None, None, choice)?;
         let through_compacted = fixture.history()?.through;
         assert!(text(&compacted).contains("Current UTC date: 1970-01-03"));
@@ -949,25 +910,141 @@ fn rewind(fixture: &Fixture) -> Result<(), Box<dyn std::error::Error>> {
     })
 }
 
-#[test]
-fn base_guidance_names_only_tools_the_catalog_offers() {
-    for family in [
-        grapt_provider::ProtocolFamily::OpenAiResponses,
-        grapt_provider::ProtocolFamily::ChatGptCodex,
-        grapt_provider::ProtocolFamily::AnthropicMessages,
-        grapt_provider::ProtocolFamily::OpenAiCompatible,
-    ] {
-        let offered =
-            crate::tools::offered_definitions(family, BuiltinEpoch::Current.retires_tools());
-        for name in ["glob", "grep", "list", "read", "shell", "edit", "write"] {
-            assert!(BASE.contains(name), "base guidance no longer names {name}");
-            assert!(
-                offered.iter().any(|tool| tool.name == name),
-                "base guidance names {name}, which the tool catalog does not offer"
-            );
-        }
+/// Compact the Session, which begins its next instruction epoch.
+fn compact(
+    fixture: &Fixture,
+    event: &'static str,
+    created_ms: i64,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let session = fixture.effective.session.clone();
+    fixture.on_writer(move |inbox| {
+        let aggregate = AggregateId::Session(session.clone());
+        let writer = inbox.store().fencing_token(&aggregate)?;
+        let data = serde_json::json!({"sessionID":session.as_str(), "reason":"auto", "text":"compacted", "recent":"recent"});
+        let input = grapt_store::AppendInput {
+            id: &event.parse()?,
+            aggregate,
+            writer,
+            kind_name: "session.compaction.ended",
+            version: grapt_types::EventVersion::new(1).ok_or("version")?,
+            created_ms,
+            data: &data,
+        };
+        let projector = &mut grapt_session::instruction::InstructionProjector;
+        inbox
+            .store_mut()
+            .append(input, &mut [projector])?
+            .1
+            .discard();
+        Ok(())
+    })
+}
+
+use grapt_types::tool_lens::{HostShell, LensId, LensPin, LensVersion, ModelToolFamily};
+
+fn lens(id: LensId, host: HostShell, family: ModelToolFamily) -> LensChoice {
+    let pin = match id {
+        LensId::Canonical => LensPin::canonical_current(host),
+        _ => LensPin::new(id, LensVersion::V1, host),
+    };
+    LensChoice {
+        pin,
+        family,
+        auto: true,
     }
-    assert!(BASE.contains("use the offered patch tool"));
+}
+
+/// The text the Session currently holds for `name`.
+fn held(fixture: &Fixture, name: &str) -> Result<Option<String>, Box<dyn std::error::Error>> {
+    let (session, name) = (fixture.effective.session.clone(), key(name)?);
+    fixture.on_writer(move |inbox| {
+        let current = InstructionService::current(inbox.store(), &session)?;
+        let mut values = current.values.unwrap_or_default().into_iter();
+        Ok(values.find(|row| row.key == name).map(|row| row.value))
+    })
+}
+
+const OLD_BASE: &str = "the base an earlier Grapt recorded";
+
+/// An open Session as an earlier Grapt left it: its own base, no surface.
+fn upgraded(choice: LensChoice) -> Result<Fixture, Box<dyn std::error::Error>> {
+    let mut fixture = Fixture::new()?;
+    fixture.effective.refresh_with_catalog(None, None, choice)?;
+    let input = RefreshInput {
+        event: "evt_earlier_grapt".parse()?,
+        session: fixture.effective.session.clone(),
+        created_ms: 1_000,
+        required: Vec::new(),
+        observations: vec![SourceObservation::Available {
+            key: key("core/base")?,
+            value: InstructionValue::Text(OLD_BASE.to_owned()),
+        }],
+    };
+    fixture.on_writer(move |inbox| {
+        InstructionService::refresh(inbox.store_mut(), input)?;
+        Ok(())
+    })?;
+    fixture.effective.interactive = true;
+    Ok(fixture)
+}
+
+#[test]
+fn an_open_session_keeps_its_base_across_an_upgrade_until_its_lens_or_epoch_changes(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use ModelToolFamily::{Claude, Gemini, GptCodex};
+    const SH: HostShell = HostShell::PosixSh;
+    let base = |choice: LensChoice| Some(builtin_epoch::base_for_lens(choice.pin));
+    for choice in [
+        lens(LensId::Canonical, SH, GptCodex),
+        lens(LensId::Anthropic, SH, Claude),
+    ] {
+        let fixture = upgraded(choice)?;
+        let through = fixture.history()?.through;
+        for _ in 0..2 {
+            fixture.effective.refresh_with_catalog(None, None, choice)?;
+            // Not one event: neither the base nor a surface moves the prefix.
+            assert_eq!(fixture.history()?.through, through);
+        }
+        assert_eq!(held(&fixture, "core/base")?.as_deref(), Some(OLD_BASE));
+        assert_eq!(held(&fixture, "core/surface")?, None);
+        // A new epoch takes both.
+        compact(&fixture, "evt_upgraded_compacted", 2_000)?;
+        fixture.effective.refresh_with_catalog(None, None, choice)?;
+        assert_eq!(held(&fixture, "core/base")?, base(choice));
+        assert_eq!(held(&fixture, "core/surface")?.as_deref(), Some(SURFACE));
+
+        // The model changes family, so the recorded base names absent tools.
+        let moved = lens(LensId::Google, SH, Gemini);
+        let fixture = upgraded(choice)?;
+        fixture.effective.refresh_with_catalog(None, None, moved)?;
+        assert_eq!(held(&fixture, "core/base")?, base(moved));
+        assert_eq!(held(&fixture, "core/surface")?.as_deref(), Some(SURFACE));
+    }
+    // The record keeps its host, but the base follows the shell offered now,
+    // there and back again.
+    let fixture = upgraded(lens(LensId::Anthropic, SH, Claude))?;
+    for host in [HostShell::WindowsCmd, SH] {
+        let choice = lens(LensId::Anthropic, host, Claude);
+        fixture.effective.refresh_with_catalog(None, None, choice)?;
+        assert_eq!(held(&fixture, "core/base")?, base(choice), "{host}");
+    }
+    Ok(())
+}
+
+#[test]
+fn only_an_interactive_session_is_told_of_the_terminal() -> Result<(), Box<dyn std::error::Error>> {
+    // `plan` is an agent under `/agents`; there is no `/plan` command.
+    assert!(SURFACE.contains("`/agents`") && !SURFACE.contains("/plan"));
+    for interactive in [true, false] {
+        let mut fixture = Fixture::new()?;
+        fixture.effective.interactive = interactive;
+        let first = fixture.effective.refresh()?;
+        assert_eq!(text(&first).contains(SURFACE), interactive);
+        // Who watches a later turn never moves the open epoch's prefix.
+        fixture.effective.interactive = !interactive;
+        assert_eq!(text(&first), text(&fixture.effective.refresh()?));
+    }
+    Ok(())
 }
 
 #[test]
@@ -1110,27 +1187,7 @@ fn mcp_tool_epoch_keeps_the_header_and_orders_changes_across_failure_and_reopen(
         "a confirmed empty catalog is a real chronological change"
     );
     assert!(text(&removed).contains("MCP catalog update"));
-    let session = fixture.effective.session.clone();
-    fixture.on_writer(move |inbox| {
-        let aggregate = AggregateId::Session(session.clone());
-        let writer = inbox.store().fencing_token(&aggregate)?;
-        let id: EventId = "evt_mcp_epoch_compacted".parse()?;
-        let data = serde_json::json!({"sessionID":session.as_str(), "reason":"auto", "text":"compacted", "recent":"recent"});
-        let (_, notices) = inbox.store_mut().append(
-            grapt_store::AppendInput {
-                id: &id,
-                aggregate,
-                writer,
-                kind_name: "session.compaction.ended",
-                version: grapt_types::EventVersion::new(1).ok_or("version")?,
-                created_ms: 1_000,
-                data: &data,
-            },
-            &mut [&mut grapt_session::instruction::InstructionProjector],
-        )?;
-        notices.discard();
-        Ok(())
-    })?;
+    compact(&fixture, "evt_mcp_epoch_compacted", 1_000)?;
     let compacted = fixture.effective.refresh_with_tools(Some((&[], false)))?;
     assert_eq!(compacted.tools.frozen, first.tools.frozen);
     assert!(compacted.updates.is_empty());
@@ -1364,6 +1421,7 @@ fn plan_published(
         session: fixture.effective.session.clone(),
         ids: fixture.effective.ids.clone(),
         clock: fixture.effective.clock.clone(),
+        interactive: fixture.effective.interactive,
     };
     let step = grapt_types::StepNumber::new(1).ok_or("step")?;
     let published = Arc::new(published);
@@ -1409,47 +1467,61 @@ fn mid_session_project_memory_error_emits_no_notice_once_recorded(
     Ok(())
 }
 
+/// Every tool name a lens's base spells out is one that lens offers, on every
+/// host. Names that are also English words (`read`, `patch`) are checked where
+/// the base is rendered.
 #[test]
-fn base_instructions_match_real_tool_registry_and_preserve_legacy_reading() {
-    assert!(BASE.starts_with("You are Grapt"));
-    // Do not advertise the non-existent `/plan` slash command (`plan` is an agent via `/agents`).
-    assert!(!BASE.contains("/plan"));
-    // Every built-in tool explicitly named in BASE must exist in the offered catalog.
-    let offered = crate::tools::offered_definitions(
-        grapt_provider::ProtocolFamily::OpenAiResponses,
-        BuiltinEpoch::Current.retires_tools(),
-    );
-    for tool_name in [
-        "glob",
-        "grep",
-        "list",
-        "read",
-        "shell",
-        "edit",
-        "write",
-        "update_plan",
-        "spawn_agent",
-        "view_image",
-        "request_user_input",
-        "read_history",
-        "memory",
-        "skill",
-        "web_fetch",
-        "lsp",
-    ] {
-        assert!(BASE.contains(tool_name), "BASE should name {tool_name}");
-        assert!(
-            offered.iter().any(|tool| tool.name == tool_name),
-            "BASE names `{tool_name}`, which is missing from offered_definitions"
-        );
+fn each_lens_base_names_only_tools_that_lens_offers() -> Result<(), Box<dyn std::error::Error>> {
+    use grapt_provider::ProtocolFamily;
+    let mut surfaces = Vec::new();
+    for &id in LensId::ALL {
+        for host in [HostShell::PosixSh, HostShell::WindowsCmd] {
+            let route = match id {
+                LensId::Anthropic => ProtocolFamily::AnthropicMessages,
+                LensId::Google => ProtocolFamily::GoogleGemini,
+                LensId::Canonical | LensId::Muse => ProtocolFamily::OpenAiCompatible,
+                LensId::OpenAi | LensId::OpenAiShell => ProtocolFamily::OpenAiResponses,
+            };
+            let pin = lens(id, host, ModelToolFamily::Unknown).pin;
+            let compiled =
+                crate::tools::selection::compile_builtin_lens_for_pin(pin, route, false, None)?;
+            let offered: std::collections::BTreeSet<_> = compiled
+                .definitions()
+                .iter()
+                .map(|tool| tool.name.clone())
+                .collect();
+            surfaces.push((pin, offered));
+        }
     }
-    let legacy = builtin_epoch::legacy_base();
-    assert!(
-        legacy.contains("read_lines reads source with line numbers."),
-        "legacy_base must rewrite the reading sentence"
-    );
-    assert!(
-        !legacy.contains("read reads files with line numbers."),
-        "legacy_base must replace the current reading sentence"
-    );
+    let known: std::collections::BTreeSet<_> = surfaces
+        .iter()
+        .flat_map(|(_, offered)| offered.iter().map(String::as_str))
+        .chain(
+            grapt_extensions::tool_names::BUILTIN_TOOL_NAMES
+                .iter()
+                .copied(),
+        )
+        .filter(|name| {
+            name.contains('_') || ["Agent", "Bash", "Glob", "Grep", "WebFetch"].contains(name)
+        })
+        .collect();
+    for (pin, offered) in &surfaces {
+        let base = builtin_epoch::base_for_lens(*pin);
+        let named: std::collections::BTreeSet<_> = base
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .filter(|word| known.contains(word))
+            .collect();
+        for shared in ["request_user_input", "update_plan", "read_history"] {
+            assert!(named.contains(shared), "{pin} omits {shared}");
+        }
+        for name in named {
+            // The OpenAI base says `view_image` may be offered instead of `read`.
+            let conditional = pin.id == LensId::OpenAi || pin.id == LensId::OpenAiShell;
+            assert!(
+                offered.contains(name) || (conditional && name == "view_image"),
+                "{pin} names {name}, which it does not offer"
+            );
+        }
+    }
+    Ok(())
 }

@@ -810,7 +810,7 @@ fn a_latest_instruction_to_reply_only_ack_stays_verbatim_after_the_summary() {
     // archive filler, as in C04.
     let ack = format!(
         "Archive review stage. Keep the initial requirements. Do not change files.\n{}Reply only ACK.",
-        "Archived review: no new requirements. ".repeat(1_550)
+        "Archived review: no new requirements. ".repeat(1_500)
     );
     // A limit of 90 000 estimated tokens: the small reads stay under it, and
     // the archive prompt that follows crosses it; once the reads are

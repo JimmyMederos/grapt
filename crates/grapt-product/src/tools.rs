@@ -91,8 +91,6 @@ pub(crate) use redaction::redact_report;
 pub(crate) use runner::{
     LEGACY_PERMISSION_REJECTED_DETAIL, PERMISSION_REJECTED_DETAIL, PERMISSION_REJECTED_REASON,
 };
-#[cfg(test)]
-pub(crate) use selection::offered_definitions;
 pub(crate) use skill::public_missing_detail as public_missing_skill_detail;
 pub(crate) use terminal::exec_description;
 

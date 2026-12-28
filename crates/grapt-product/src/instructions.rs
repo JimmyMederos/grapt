@@ -11,7 +11,7 @@ pub(crate) mod source {
 }
 #[cfg(test)]
 use grapt_extensions::instructions::testkit::{
-    builtin_epoch, read_instruction_file, BASE, MAX_FILES, MAX_FILE_BYTES,
+    builtin_epoch, read_instruction_file, MAX_FILES, MAX_FILE_BYTES,
 };
 #[cfg(not(test))]
 use grapt_extensions::instructions::tool_epoch;
@@ -22,7 +22,7 @@ mod tool_epoch {
 }
 use grapt_extensions::instructions::{
     ambient_observation, bounded_reason, epoch, key, render_skills, AmbientObservation,
-    MAX_INSTRUCTION_BYTES,
+    MAX_INSTRUCTION_BYTES, SURFACE,
 };
 pub(super) use grapt_extensions::instructions::{epoch_update, PreparedInstructions, RefreshError};
 pub(crate) use grapt_extensions::instructions::{
@@ -196,6 +196,8 @@ pub(super) struct EffectiveInstructions {
     pub(super) session: SessionId,
     pub(super) ids: Arc<dyn IdAuthority + Send + Sync>,
     pub(super) clock: Arc<dyn ClockAuthority + Send + Sync>,
+    /// Whether a user follows this Session in a window, not a headless run.
+    pub(super) interactive: bool,
 }
 
 impl EffectiveInstructions {
@@ -272,6 +274,7 @@ impl EffectiveInstructions {
             environment,
             agents: self.roots.agents.clone(),
             lens,
+            interactive: self.interactive,
         };
         // The gateway's blocking wait already hands a multi-thread worker's
         // other tasks to another thread before it parks.

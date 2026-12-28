@@ -46,6 +46,8 @@ pub(crate) enum TransientGenerationError {
     #[error("{0}")]
     CacheTtl(#[from] crate::prompt_cache_ttl::PromptCacheTtlError),
     #[error("{0}")]
+    Launch(#[from] crate::background_timeout::BackgroundTimeoutError),
+    #[error("{0}")]
     HttpsProxy(#[from] crate::https_proxy::HttpsProxyConfigError),
     #[error("{0}")]
     Location(String),
@@ -282,6 +284,7 @@ impl LiveExecutor {
                 session: session.clone(),
                 ids: Arc::clone(&self.ids) as Arc<dyn IdAuthority + Send + Sync>,
                 clock: Arc::clone(&self.clock) as Arc<dyn ClockAuthority + Send + Sync>,
+                interactive: self.location.interactive(record)?,
             }))
     }
 }

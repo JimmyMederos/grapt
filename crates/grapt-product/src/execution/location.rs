@@ -129,9 +129,29 @@ impl LiveLocation {
     > {
         let has_window = self.hub.windows().has_window(&record.session);
         crate::background_timeout::for_session(sources, record, has_window, |id| {
-            self.access.ancestor_blocking(id).map_err(|error| {
-                crate::background_timeout::BackgroundTimeoutError::Lineage(error.into())
-            })
+            self.background_ancestor(id)
+        })
+    }
+
+    /// Whether a user follows `record`'s turns, rather than a headless run.
+    pub(super) fn interactive(
+        &self,
+        record: &grapt_session::SessionRecord,
+    ) -> Result<bool, crate::background_timeout::BackgroundTimeoutError> {
+        let has_window = self.hub.windows().has_window(&record.session);
+        let headless = crate::background_timeout::runs_headless(record, has_window, |id| {
+            self.background_ancestor(id)
+        })?;
+        Ok(!self.ephemeral && !headless)
+    }
+
+    fn background_ancestor(
+        &self,
+        session: &SessionId,
+    ) -> Result<grapt_session::SessionRecord, crate::background_timeout::BackgroundTimeoutError>
+    {
+        self.access.ancestor_blocking(session).map_err(|error| {
+            crate::background_timeout::BackgroundTimeoutError::Lineage(error.into())
         })
     }
 
