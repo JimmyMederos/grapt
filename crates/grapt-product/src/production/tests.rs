@@ -2621,3 +2621,127 @@ fn mid_turn_effort_update_stays_after_truncation_cue_and_matches_replay_verbatim
     );
     Ok(())
 }
+
+#[test]
+fn openai_lens_coding_request_retains_shell_when_write_stdin_withheld_or_exec_ineligible(
+) -> Result<(), String> {
+    use grapt_permission::preset::{Preset, ShellContainment};
+    use grapt_types::{
+        tool_lens::{HostShell, LensId, LensSelection},
+        SessionMode,
+    };
+    let step = StepNumber::new(1).ok_or("step")?;
+    let pol = || {
+        crate::permission_preset::ResolvedPolicy::for_test(
+            Preset::Maintainer,
+            SessionMode::Implement,
+            ShellContainment::Contained,
+        )
+    };
+    let build_tools = |policy, shell_desc: Option<String>| -> Result<Vec<String>, String> {
+        let concrete = targets(ProtocolFamily::OpenAiResponses)?;
+        let first = concrete.issue().map_err(|e| e.to_string())?;
+        let mut plan = ProductPlan::transient(
+            PlanRoute {
+                family: ProtocolFamily::OpenAiResponses,
+                first_target: Some(first),
+                targets: concrete,
+            },
+            "run tests".into(),
+            cache_key("openai_guard")?,
+            Arc::new(grapt_extensions::mcp::PublishedTools::default()),
+            Vec::new(),
+            step,
+        )
+        .with_tool_lens(LensSelection::Pinned(LensId::OpenAi))
+        .with_policy(policy);
+        if let Some(desc) = shell_desc {
+            plan = plan.with_shell_description(desc);
+        }
+        let planned = plan
+            .plan(step, 1, HistoryGeneration::new(1))
+            .map_err(|e| e.detail)?;
+        Ok(planned
+            .request
+            .tools()
+            .iter()
+            .map(|t| t.name.clone())
+            .collect())
+    };
+    let no_stdin = build_tools(
+        pol().with_agent_tools(&["read", "apply_patch", "exec_command", "shell"]),
+        None,
+    )?;
+    assert!(
+        no_stdin.iter().any(|n| n == "shell")
+            && no_stdin.iter().any(|n| n == "exec_command")
+            && !no_stdin.iter().any(|n| n == "write_stdin"),
+        "{no_stdin:?}"
+    );
+    let both = build_tools(
+        pol().with_agent_tools(&[
+            "read",
+            "apply_patch",
+            "exec_command",
+            "write_stdin",
+            "shell",
+        ]),
+        None,
+    )?;
+    assert_eq!(
+        both.iter().any(|n| n == "shell"),
+        HostShell::current_default() != HostShell::PosixSh,
+        "{both:?}"
+    );
+    let recovered = build_tools(
+        pol(),
+        Some("x".repeat(grapt_provider::tool_eligibility::MAX_TOOL_DESCRIPTION_BYTES + 1)),
+    )?;
+    assert!(
+        recovered.iter().any(|n| n == "shell") && !recovered.iter().any(|n| n == "exec_command"),
+        "{recovered:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn openai_post_hook_drop_detection_recovers_judge_drops_and_half_terminals() -> Result<(), String> {
+    use coding_request::provider_request::{openai_post_filter_drops, openai_replacement_presence};
+    use grapt_types::tool_lens::{HostShell, LensId, LensPin, LensVersion};
+    let pin = LensPin::new(LensId::OpenAi, LensVersion::V1, HostShell::PosixSh);
+    let compiled = crate::tools::selection::compile_builtin_lens_for_pin(
+        pin,
+        ProtocolFamily::OpenAiResponses,
+        false,
+        None,
+    )
+    .map_err(|e| e.to_string())?;
+    let pre = openai_replacement_presence(&compiled, compiled.definitions());
+    let without = |omit: &[&str]| -> Vec<_> {
+        compiled
+            .definitions()
+            .iter()
+            .filter(|d| !omit.contains(&d.name.as_str()))
+            .cloned()
+            .collect()
+    };
+    let d_patch = openai_post_filter_drops(&compiled, pre, &without(&["apply_patch"]), true);
+    assert!(d_patch.apply_patch && !d_patch.exec_command && !d_patch.write_stdin);
+    let half_term = without(&["write_stdin"]);
+    let d_half = openai_post_filter_drops(
+        &compiled,
+        openai_replacement_presence(&compiled, &half_term),
+        &half_term,
+        true,
+    );
+    assert!(d_half.write_stdin && !d_half.apply_patch);
+    let no_term = without(&["exec_command", "write_stdin"]);
+    assert!(!openai_post_filter_drops(
+        &compiled,
+        openai_replacement_presence(&compiled, &no_term),
+        &no_term,
+        true,
+    )
+    .any());
+    Ok(())
+}

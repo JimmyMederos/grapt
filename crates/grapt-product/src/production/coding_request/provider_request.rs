@@ -41,11 +41,226 @@ pub(super) fn judge_definitions(
     kept
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+pub(in crate::production) struct OpenAiReplacementPresence {
+    apply_patch: bool,
+    exec_command: bool,
+    write_stdin: bool,
+}
+
+pub(in crate::production) fn openai_replacement_presence(
+    compiled: &grapt_engine::tool_lens::CompiledLens,
+    tools: &[grapt_provider::ToolDefinition],
+) -> OpenAiReplacementPresence {
+    use grapt_extensions::tool_names::{APPLY_PATCH_TOOL, EXEC_COMMAND_TOOL, WRITE_STDIN_TOOL};
+    use grapt_types::tool_lens::LensId;
+    if !matches!(compiled.pin().id, LensId::OpenAi | LensId::OpenAiShell) {
+        return OpenAiReplacementPresence::default();
+    }
+    let has = |name: &str| tools.iter().any(|tool| tool.name == name);
+    OpenAiReplacementPresence {
+        apply_patch: has(APPLY_PATCH_TOOL),
+        exec_command: has(EXEC_COMMAND_TOOL),
+        write_stdin: has(WRITE_STDIN_TOOL),
+    }
+}
+
+/// Detect OpenAI replacement tools excluded by `judge_definitions` (and, after
+/// context hooks, a half-terminal where `exec_command` survived without
+/// `write_stdin`) when `compiled` had omitted the canonical fallback.
+pub(in crate::production) fn openai_post_filter_drops(
+    compiled: &grapt_engine::tool_lens::CompiledLens,
+    before_judge: OpenAiReplacementPresence,
+    tools: &[grapt_provider::ToolDefinition],
+    guard_half_terminal: bool,
+) -> crate::tools::selection::ExcludedReplacements {
+    use grapt_extensions::tool_names::{APPLY_PATCH_TOOL, SHELL_TOOL};
+    use grapt_types::tool_lens::LensId;
+    if !matches!(compiled.pin().id, LensId::OpenAi | LensId::OpenAiShell) {
+        return crate::tools::selection::ExcludedReplacements::default();
+    }
+    let after = openai_replacement_presence(compiled, tools);
+    let vocab = compiled.vocabulary();
+    let shell_dropped = !vocab.offers_canonical(SHELL_TOOL);
+    let apply_patch =
+        before_judge.apply_patch && !after.apply_patch && vocab.offers_canonical(APPLY_PATCH_TOOL);
+    let exec_command = shell_dropped && before_judge.exec_command && !after.exec_command;
+    let write_stdin = shell_dropped
+        && ((before_judge.write_stdin && !after.write_stdin)
+            || (guard_half_terminal && after.exec_command && !after.write_stdin));
+    crate::tools::selection::ExcludedReplacements {
+        apply_patch,
+        exec_command,
+        write_stdin,
+    }
+}
+
+/// Merge newly restored canonical built-ins from `recompiled` into `tools`
+/// while preserving context-hook edits to surviving tools and keeping all
+/// built-ins ahead of external tools so `within_capacity` never evicts them.
+pub(super) fn merge_restored_builtins(
+    tools: &mut Vec<grapt_provider::ToolDefinition>,
+    previous: &grapt_engine::tool_lens::CompiledLens,
+    recompiled: &grapt_engine::tool_lens::CompiledLens,
+    restored: Vec<grapt_provider::ToolDefinition>,
+) {
+    if restored.is_empty() {
+        return;
+    }
+    let mut by_name: std::collections::BTreeMap<String, grapt_provider::ToolDefinition> = restored
+        .into_iter()
+        .map(|tool| (tool.name.clone(), tool))
+        .collect();
+    let mut external = Vec::new();
+    for tool in std::mem::take(tools) {
+        if recompiled.vocabulary().offers_wire(&tool.name) {
+            by_name.insert(tool.name.clone(), tool);
+        } else if !previous.vocabulary().offers_wire(&tool.name) {
+            external.push(tool);
+        }
+    }
+    for def in recompiled.definitions() {
+        if let Some(tool) = by_name.remove(&def.name) {
+            tools.push(tool);
+        }
+    }
+    tools.extend(external);
+}
+
 fn refusal(detail: impl ToString) -> PlanRefusal {
     PlanRefusal::new(detail.to_string(), None)
 }
 
+type AssembledTools = (
+    grapt_engine::tool_lens::CompiledLens,
+    Vec<grapt_provider::ToolDefinition>,
+    Vec<(String, &'static str)>,
+);
+
 impl ProductPlan {
+    fn assemble_filtered_tools(
+        &self,
+        lens: crate::instructions::LensChoice,
+        instructions: Option<&crate::instructions::PreparedInstructions>,
+        offered: &[grapt_provider::ToolDefinition],
+        excluded_replacements: crate::tools::selection::ExcludedReplacements,
+    ) -> Result<AssembledTools, PlanRefusal> {
+        let compiled = self.compile_active_lens(lens, instructions, excluded_replacements)?;
+        let mut pass_excluded = Vec::new();
+        let mut tools = self.offerings.assemble_tools(
+            compiled.definitions(),
+            compiled.vocabulary(),
+            instructions,
+            offered,
+            &mut pass_excluded,
+        );
+        image_input::filter_tools(&mut tools, self.route.targets.image_input_supported());
+        Ok((compiled, tools, pass_excluded))
+    }
+
+    /// The tools this request can send, judged before the context hook: it
+    /// validates every schema it is shown. If eligibility filtering drops an
+    /// OpenAI replacement (`apply_patch`, `exec_command`, or `write_stdin`),
+    /// recompile once without relying on it so canonical fallbacks stay offered.
+    pub(super) fn request_tools(
+        &self,
+        lens: crate::instructions::LensChoice,
+        instructions: Option<&crate::instructions::PreparedInstructions>,
+        offered: &[grapt_provider::ToolDefinition],
+        excluded: &mut Vec<(String, &'static str)>,
+    ) -> Result<
+        (
+            grapt_engine::tool_lens::CompiledLens,
+            Vec<grapt_provider::ToolDefinition>,
+            crate::tools::selection::ExcludedReplacements,
+        ),
+        PlanRefusal,
+    > {
+        let none = crate::tools::selection::ExcludedReplacements::default();
+        let (compiled, mut tools, mut pass_excluded) =
+            self.assemble_filtered_tools(lens, instructions, offered, none)?;
+        let before_judge = openai_replacement_presence(&compiled, &tools);
+        tools = judge_definitions(tools, &mut pass_excluded);
+        let dropped = openai_post_filter_drops(&compiled, before_judge, &tools, false);
+        if self.offerings.text_only || !dropped.any() {
+            excluded.extend(pass_excluded);
+            return Ok((compiled, tools, none));
+        }
+        let (recompiled, mut retry_tools, mut retry_excluded) =
+            self.assemble_filtered_tools(lens, instructions, offered, dropped)?;
+        retry_tools = judge_definitions(retry_tools, &mut retry_excluded);
+        for entry in pass_excluded {
+            if !retry_excluded.iter().any(|(name, _)| name == &entry.0)
+                && !retry_tools.iter().any(|tool| tool.name == entry.0)
+            {
+                retry_excluded.push(entry);
+            }
+        }
+        excluded.extend(retry_excluded);
+        Ok((recompiled, retry_tools, dropped))
+    }
+
+    /// Judge post-hook tool definitions, restore policy-permitted canonical
+    /// fallbacks when a context hook leaves an OpenAI lens with a half-terminal
+    /// (`exec_command` without `write_stdin`) or causes eligibility filtering to
+    /// drop a replacement, enforce tool capacity, and sync final vocabulary.
+    pub(super) fn finalize_post_hook_tools(
+        &self,
+        (lens, instructions, target): (
+            crate::instructions::LensChoice,
+            Option<&crate::instructions::PreparedInstructions>,
+            &ResolvedModelTarget,
+        ),
+        (prior_exclusions, native_reserved): (crate::tools::selection::ExcludedReplacements, usize),
+        (compiled_lens, tools, excluded): (
+            &mut grapt_engine::tool_lens::CompiledLens,
+            &mut Vec<grapt_provider::ToolDefinition>,
+            &mut Vec<(String, &'static str)>,
+        ),
+    ) -> Result<(grapt_engine::tool_lens::LensVocabulary, bool), PlanRefusal> {
+        let before_judge = openai_replacement_presence(compiled_lens, tools);
+        *tools = judge_definitions(std::mem::take(tools), excluded);
+        if !self.offerings.text_only {
+            let dropped = openai_post_filter_drops(compiled_lens, before_judge, tools, true);
+            if dropped.any() {
+                let recompiled =
+                    self.compile_active_lens(lens, instructions, prior_exclusions.union(dropped))?;
+                let mut restored: Vec<_> = recompiled
+                    .definitions()
+                    .iter()
+                    .filter(|def| {
+                        !compiled_lens.vocabulary().offers_wire(&def.name)
+                            && !tools.iter().any(|tool| tool.name == def.name)
+                    })
+                    .cloned()
+                    .collect();
+                if let Some(policy) = &self.offerings.policy {
+                    restored.retain(|tool| {
+                        let canonical = recompiled
+                            .vocabulary()
+                            .canonical_for(&tool.name)
+                            .unwrap_or(tool.name.as_str());
+                        !policy.withholds(canonical)
+                    });
+                }
+                image_input::filter_tools(
+                    &mut restored,
+                    self.route.targets.image_input_supported(),
+                );
+                restored = judge_definitions(restored, excluded);
+                if !restored.is_empty() {
+                    merge_restored_builtins(tools, compiled_lens, &recompiled, restored);
+                    *compiled_lens = recompiled;
+                }
+            }
+        }
+        within_capacity(tools, native_reserved, excluded);
+        let final_vocab = compiled_lens.vocabulary().retain_offered(tools);
+        let force_reasoning_content =
+            self.sync_lens_vocab(compiled_lens.pin(), &final_vocab, target, !tools.is_empty());
+        Ok((final_vocab, force_reasoning_content))
+    }
+
     /// Bind the active model target and context window on durable continuation
     /// state before planning history or judging compaction.
     pub(super) fn bind_durable_target(&self, target: &ResolvedModelTarget) {

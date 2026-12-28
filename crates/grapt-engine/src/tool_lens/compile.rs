@@ -29,6 +29,7 @@ pub struct LensDropPolicy {
     pub allow_edit_write: bool,
     pub allow_shell: bool,
     pub allow_exec_command: bool,
+    pub allow_write_stdin: bool,
     pub allow_shell_read: bool,
     pub allow_multimodal_read: bool,
     pub allow_subagent: bool,
@@ -49,7 +50,9 @@ impl LensDropPolicy {
         let usable = !self.plan_mode && self.allow_exec_command;
         match name {
             EXEC_COMMAND_TOOL => !usable || self.allow_shell,
-            WRITE_STDIN_TOOL => !usable || (self.allow_shell && !self.keep_background),
+            WRITE_STDIN_TOOL => {
+                !usable || !self.allow_write_stdin || (self.allow_shell && !self.keep_background)
+            }
             _ => false,
         }
     }
@@ -64,6 +67,7 @@ impl LensDropPolicy {
             allow_edit_write: true,
             allow_shell: true,
             allow_exec_command: true,
+            allow_write_stdin: true,
             allow_shell_read: true,
             allow_multimodal_read: true,
             allow_subagent: true,
@@ -187,15 +191,19 @@ impl CompiledLens {
         policy: LensDropPolicy,
     ) -> Result<Self, ToolLensError> {
         let all_builtin_names: Vec<String> = definitions.iter().map(|d| d.name.clone()).collect();
+        let has_apply_patch = definitions.iter().any(|tool| tool.name == APPLY_PATCH_TOOL);
         let has_exec = definitions
             .iter()
             .any(|tool| tool.name == EXEC_COMMAND_TOOL);
-        let use_freeform_patch = caps.freeform_text_tools && policy.allow_apply_patch;
-        let drop_shell = !caps.ephemeral
-            && host == HostShell::PosixSh
-            && !policy.plan_mode
-            && policy.allow_exec_command
-            && has_exec;
+        let has_write_stdin = definitions.iter().any(|tool| tool.name == WRITE_STDIN_TOOL);
+        let use_freeform_patch =
+            caps.freeform_text_tools && policy.allow_apply_patch && has_apply_patch;
+        // Require BOTH halves of the persistent terminal pair (`exec_command`
+        // AND `write_stdin`) to be present and allowed before dropping `shell`.
+        let has_terminal_pair =
+            has_exec && has_write_stdin && policy.allow_exec_command && policy.allow_write_stdin;
+        let drop_shell =
+            !caps.ephemeral && host == HostShell::PosixSh && !policy.plan_mode && has_terminal_pair;
         let drop_posix_read_tools = shell_only_posix
             && host == HostShell::PosixSh
             && !policy.plan_mode
@@ -213,7 +221,7 @@ impl CompiledLens {
             } else if name == APPLY_PATCH_TOOL {
                 return false;
             }
-            if policy.plan_mode && matches!(name, EXEC_COMMAND_TOOL | "write_stdin") {
+            if policy.plan_mode && matches!(name, EXEC_COMMAND_TOOL | WRITE_STDIN_TOOL) {
                 return false;
             }
             if drop_shell && name == SHELL_TOOL {

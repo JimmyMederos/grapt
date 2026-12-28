@@ -34,6 +34,54 @@ pub(crate) fn compile_builtin_lens(
     )
 }
 
+/// Post-compile replacement exclusions discovered after eligibility or
+/// context-hook filtering so reduced lenses never strand the model without
+/// a working edit or shell path.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct ExcludedReplacements {
+    pub(crate) apply_patch: bool,
+    pub(crate) exec_command: bool,
+    pub(crate) write_stdin: bool,
+}
+
+impl ExcludedReplacements {
+    pub(crate) const fn any(self) -> bool {
+        self.apply_patch || self.exec_command || self.write_stdin
+    }
+
+    pub(crate) const fn union(self, other: Self) -> Self {
+        Self {
+            apply_patch: self.apply_patch || other.apply_patch,
+            exec_command: self.exec_command || other.exec_command,
+            write_stdin: self.write_stdin || other.write_stdin,
+        }
+    }
+
+    fn apply(self, policy: &mut grapt_engine::tool_lens::LensDropPolicy, ephemeral: bool) {
+        if self.apply_patch {
+            policy.allow_apply_patch = false;
+        }
+        if self.exec_command {
+            policy.allow_exec_command = false;
+        }
+        if self.write_stdin {
+            policy.allow_write_stdin = false;
+        }
+        if !ephemeral && (self.exec_command || self.write_stdin) {
+            policy.allow_shell_read = false;
+        }
+    }
+}
+
+/// Per-session compile flags for [`compile_session_lens`].
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct SessionLensOptions {
+    pub(crate) ephemeral: bool,
+    pub(crate) keep_background: bool,
+    pub(crate) shell_continuation: bool,
+    pub(crate) excluded: ExcludedReplacements,
+}
+
 #[cfg(test)]
 pub(crate) fn compile_builtin_lens_for_pin(
     pin: grapt_types::tool_lens::LensPin,
@@ -41,7 +89,17 @@ pub(crate) fn compile_builtin_lens_for_pin(
     ephemeral: bool,
     policy: Option<&crate::permission_preset::ResolvedPolicy>,
 ) -> Result<CompiledLens, ToolLensError> {
-    compile_session_lens(pin, family, ephemeral, policy, false, !ephemeral)
+    compile_session_lens(
+        pin,
+        family,
+        policy,
+        SessionLensOptions {
+            ephemeral,
+            keep_background: false,
+            shell_continuation: !ephemeral,
+            excluded: ExcludedReplacements::default(),
+        },
+    )
 }
 
 /// Compile any executable [`LensPin`] for `family`, checking policy/agent/mode
@@ -52,21 +110,27 @@ pub(crate) fn compile_builtin_lens_for_pin(
 pub(crate) fn compile_session_lens(
     pin: grapt_types::tool_lens::LensPin,
     family: ProtocolFamily,
-    ephemeral: bool,
     policy: Option<&crate::permission_preset::ResolvedPolicy>,
-    keep_background: bool,
-    shell_continuation: bool,
+    options: SessionLensOptions,
 ) -> Result<CompiledLens, ToolLensError> {
-    let caps = wire_capabilities(family, true, false, false, ephemeral, !ephemeral);
+    let caps = wire_capabilities(
+        family,
+        true,
+        false,
+        false,
+        options.ephemeral,
+        !options.ephemeral,
+    );
     let mut builtins = super::definitions();
-    if ephemeral {
+    if options.ephemeral {
         builtins.retain(|tool| super::ephemeral::ensure_supported(&tool.name).is_ok());
     }
-    let drop_policy = grapt_engine::tool_lens::LensDropPolicy {
-        keep_background,
-        shell_continuation,
-        ..lens_drop_policy(policy, ephemeral, &builtins)
+    let mut drop_policy = grapt_engine::tool_lens::LensDropPolicy {
+        keep_background: options.keep_background,
+        shell_continuation: options.shell_continuation,
+        ..lens_drop_policy(policy, options.ephemeral, &builtins)
     };
+    options.excluded.apply(&mut drop_policy, options.ephemeral);
     Ok(
         CompiledLens::compile_with_policy(pin, &caps, builtins, drop_policy)?
             .with_reserved_builtins(super::catalog::BUILTIN_TOOL_NAMES.iter().copied()),
@@ -89,16 +153,18 @@ fn lens_drop_policy(
     };
     let allow_shell = available(super::SHELL_TOOL);
     let allow_exec_command = available(super::EXEC_COMMAND);
+    let allow_write_stdin = available(super::WRITE_STDIN);
     let allow_shell_read = if ephemeral {
         allow_shell
     } else {
-        allow_exec_command
+        allow_exec_command && allow_write_stdin
     };
     grapt_engine::tool_lens::LensDropPolicy {
         allow_apply_patch: available(super::APPLY_PATCH_TOOL),
         allow_edit_write: available(super::EDIT_TOOL) && available(super::WRITE_TOOL),
         allow_shell,
         allow_exec_command,
+        allow_write_stdin,
         allow_shell_read,
         allow_multimodal_read: available(super::READ_TOOL),
         allow_subagent: available(super::SUBAGENT_TOOL),
@@ -271,6 +337,34 @@ mod tests {
                 && !names.iter().any(|n| n == "apply_patch"),
             "{names:?}"
         );
+        // Terminal-pair guard: withholding either half retains `shell` (and read tools on openai-shell@1).
+        for (allow, expect_shell) in [
+            (&["read", "apply_patch", "exec_command", "shell"][..], true),
+            (&["read", "apply_patch", "write_stdin", "shell"][..], true),
+            (
+                &[
+                    "read",
+                    "apply_patch",
+                    "exec_command",
+                    "write_stdin",
+                    "shell",
+                ][..],
+                false,
+            ),
+        ] {
+            let pol = test_pol(Preset::Maintainer, SessionMode::Implement).with_agent_tools(allow);
+            for pin in [pin_o, pin_s] {
+                let ns = compiled_names(pin, ProtocolFamily::OpenAiResponses, false, Some(&pol))?;
+                assert_eq!(
+                    ns.iter().any(|n| n == "shell"),
+                    expect_shell,
+                    "{pin} {allow:?} -> {ns:?}"
+                );
+                if pin == pin_s && expect_shell {
+                    assert!(ns.iter().any(|n| n == "read"), "{allow:?} -> {ns:?}");
+                }
+            }
+        }
         Ok(())
     }
 
@@ -556,10 +650,13 @@ mod tests {
             let moved = compile_session_lens(
                 pin,
                 ProtocolFamily::AnthropicMessages,
-                false,
                 policy,
-                true,
-                true,
+                SessionLensOptions {
+                    ephemeral: false,
+                    keep_background: true,
+                    shell_continuation: true,
+                    excluded: ExcludedReplacements::default(),
+                },
             )
             .map_err(|e| e.to_string())?;
             let offers = |name: &str| moved.definitions().iter().any(|d| d.name == name);
