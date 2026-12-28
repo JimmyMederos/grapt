@@ -23,8 +23,9 @@ mod service;
 
 pub use service::{
     CurrentInstructions, EntryOutcome, InstructionChange, InstructionError, InstructionHistory,
-    InstructionProjector, InstructionService, InstructionUpdate, InstructionValue, RecordedValue,
-    RefreshInput, RefreshOutcome, ResolvedInstruction, SkippedInstructionEvent, SourceObservation,
+    InstructionProjector, InstructionService, InstructionUpdate, InstructionValue, RecordedRefresh,
+    RecordedValue, RefreshInput, RefreshOutcome, ResolvedInstruction, SkippedInstructionEvent,
+    SourceObservation,
 };
 
 /// How a stored blob relates to its hash key.

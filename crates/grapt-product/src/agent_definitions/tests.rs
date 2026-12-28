@@ -58,6 +58,8 @@ fn the_plan_agent_prompt_leaves_the_editing_tool_to_the_lens() -> TestResult {
     let prompt = &plan.developer_instructions;
     assert!(prompt.contains("Use the offered file-editing tool"));
     assert!(!prompt.contains("apply_patch"), "{prompt}");
+    // Some of those tools need the parent directory to exist already.
+    assert!(prompt.contains("under plans/") && !prompt.contains("director"));
     Ok(())
 }
 

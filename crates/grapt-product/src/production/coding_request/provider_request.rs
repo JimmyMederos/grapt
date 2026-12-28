@@ -71,13 +71,14 @@ impl ProductPlan {
         tools: &[grapt_provider::ToolDefinition],
         web_search: &Option<grapt_provider::WebSearchSpec>,
         force_reasoning_content: bool,
+        next_epoch: &[grapt_provider::CodexInputItem],
     ) {
         let mut input = self.instruction_prefix(instructions, false);
         if let Some(prepared) = instructions {
             input.extend(prepared.notices.iter().cloned());
         }
         let start = input.len();
-        let mut overlay = Vec::new();
+        let mut overlay = next_epoch.to_vec();
         if let Some(kind) = self.output_continuation.cue() {
             output_continuation::append(&mut overlay, kind);
         }

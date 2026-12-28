@@ -37,7 +37,9 @@ pub(super) enum Observed {
         pin: ObservationPin,
     },
     Unavailable,
-    Removed,
+    Removed {
+        pin: ObservationPin,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -138,7 +140,8 @@ pub(super) fn decode_observations(
             let pin = match observation {
                 SourceObservation::AvailableOnce { .. } => ObservationPin::OncePerSession,
                 SourceObservation::AvailableForEpoch { .. } => ObservationPin::OncePerEpoch,
-                SourceObservation::AvailableAtEpochStart { .. } => ObservationPin::EpochStart,
+                SourceObservation::AvailableAtEpochStart { .. }
+                | SourceObservation::RemovedAtEpochStart { .. } => ObservationPin::EpochStart,
                 SourceObservation::Available { .. }
                 | SourceObservation::Unavailable { .. }
                 | SourceObservation::Removed { .. } => ObservationPin::Always,
@@ -156,7 +159,8 @@ pub(super) fn decode_observations(
                     }
                 }
                 SourceObservation::Unavailable { .. } => Observed::Unavailable,
-                SourceObservation::Removed { .. } => Observed::Removed,
+                SourceObservation::Removed { .. }
+                | SourceObservation::RemovedAtEpochStart { .. } => Observed::Removed { pin },
             };
             if decoded.insert(key.clone(), value).is_some() {
                 return Err(InstructionError::DuplicateObservation {

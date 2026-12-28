@@ -231,6 +231,7 @@ pub struct PreparedInstructions {
     initial_session_index: Option<usize>,
     current_session_index: Option<usize>,
     standalone_child_context: Option<String>,
+    next_epoch: epoch::NextEpoch,
 }
 
 impl PreparedInstructions {

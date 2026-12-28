@@ -293,7 +293,7 @@ pub(crate) fn snapshot<S: ExposedStore>(
     let history = InstructionService::request_history(inbox.store(), session)?
         .ok_or(InstructionSnapshotError::MissingHistory)?;
     warn_skipped(&history.skipped);
-    let prepared = epoch::prepare(history, [None, None, None])?;
+    let prepared = epoch::prepare(history, [None, None, None], &[])?;
     Ok(prepared.prefix(false, include_session))
 }
 

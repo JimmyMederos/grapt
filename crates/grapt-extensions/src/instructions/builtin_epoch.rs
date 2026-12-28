@@ -62,14 +62,27 @@ impl BuiltinEpoch {
         matches!(self, Self::Current | Self::Newer { .. })
     }
 
-    /// Whether the base these records hold can stand for `pin`. One that is
-    /// byte for byte what another lens renders was written while this Session
-    /// ran on another host, or on a Grapt without its lens.
+    /// Whether the base these records hold can stand for `pin`. One that names
+    /// another host's shell was written while this Session ran there, and one
+    /// that is byte for byte what another lens renders, on a Grapt without
+    /// this lens.
     pub fn holds_base(recorded: &[RecordedValue], pin: LensPin) -> bool {
         let Some(RecordedValue::Present(base)) = recorded.get(1) else {
             return true;
         };
-        *base == base_for_lens(pin) || !executable_pins().any(|other| *base == base_for_lens(other))
+        *base == base_for_lens(pin)
+            || !(names_another_shell(base, pin)
+                || executable_pins().any(|other| *base == base_for_lens(other)))
+    }
+
+    /// Whether a request that does not hold its base replaces a recorded one.
+    pub fn replaces_base(&self, recorded: &[RecordedValue], pin: LensPin) -> bool {
+        match (self, recorded.get(1)) {
+            (Self::Legacy | Self::Current, Some(RecordedValue::Present(base))) => {
+                *base != base_for_lens(pin)
+            }
+            _ => false,
+        }
     }
 
     /// The base guidance and record this epoch keeps. While the Session
@@ -118,6 +131,23 @@ impl BuiltinEpoch {
 
 fn text(value: String) -> InstructionValue {
     InstructionValue::Text(value)
+}
+
+/// Whether `base` tells the model to use the shell `pin`'s lens offers on
+/// other hosts. The words read here are also those of every earlier Grapt's
+/// base, which no longer renders to compare whole.
+fn names_another_shell(base: &str, pin: LensPin) -> bool {
+    let [posix, windows] = match pin.id {
+        LensId::Anthropic => ["over Bash for", "over shell for"],
+        LensId::Google => ["over run_shell_command for", "over shell for"],
+        LensId::OpenAiShell => ["- Use exec_command and write_stdin", "- Prefer the offered"],
+        // These say the same on every host.
+        LensId::Canonical | LensId::Muse | LensId::OpenAi => return false,
+    };
+    base.contains(match pin.host {
+        HostShell::PosixSh => windows,
+        HostShell::WindowsCmd | HostShell::WindowsPowerShell => posix,
+    })
 }
 
 /// Every pin this binary can run, on each host shell.
@@ -368,6 +398,59 @@ mod tests {
             seen += 1;
         }
         assert_eq!(seen, 7 * 3, "canonical@1, canonical@2 and five @1 lenses");
+    }
+
+    /// How the bases before the unified one began their tool guidance, on a
+    /// POSIX host and on Windows. None of them renders any more.
+    const EARLIER: [(LensId, [&str; 2]); 3] = [
+        (
+            LensId::Anthropic,
+            [
+                "- Prefer dedicated tools over Bash for exploring and editing code: Glob finds files by name,",
+                "- Prefer dedicated tools over shell for exploring and editing code: Glob finds files by name,",
+            ],
+        ),
+        (
+            LensId::Google,
+            [
+                "- Prefer dedicated tools over run_shell_command for exploring and editing code: glob finds files by name,",
+                "- Prefer dedicated tools over shell for exploring and editing code: glob finds files by name,",
+            ],
+        ),
+        (
+            LensId::OpenAiShell,
+            [
+                "- Use exec_command and write_stdin (or shell when offered) for inspecting files, searching the repository, builds, tests, and git.",
+                "- Prefer the offered read/search tools (read, glob, grep, list) when available; use exec_command and write_stdin (or shell when offered) for builds,",
+            ],
+        ),
+    ];
+
+    #[test]
+    fn an_earlier_base_is_held_only_on_the_host_whose_shell_it_names() {
+        let holds = |base: &str, pin| {
+            let present = |value: &str| RecordedValue::Present(value.to_owned());
+            BuiltinEpoch::holds_base(&[present(CURRENT), present(base)], pin)
+        };
+        let hosts = [HostShell::PosixSh, HostShell::WindowsCmd];
+        for (id, texts) in EARLIER {
+            for (written_on, text) in hosts.into_iter().zip(texts) {
+                for host in hosts {
+                    let pin = LensPin::new(id, LensVersion::V1, host);
+                    assert_eq!(holds(text, pin), written_on == host, "{pin}: {text}");
+                }
+            }
+        }
+        // The current text follows the host too, wherever hosts differ, and
+        // the check never disowns what a pin itself renders.
+        for pin in executable_pins() {
+            let base = base_for_lens(pin);
+            assert!(holds(&base, pin), "{pin}");
+            for other in executable_pins().filter(|other| other.id == pin.id) {
+                let same = base == base_for_lens(other);
+                assert_eq!(holds(&base, other), same, "{pin} on {other}");
+            }
+        }
     }
 
     /// The versions differ in the reading sentence alone.

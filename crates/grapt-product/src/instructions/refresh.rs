@@ -97,12 +97,17 @@ impl InstructionRefresh {
             .map_err(RefreshError::history)?
             .ok_or("effective instructions have no durable baseline")?;
         warn_skipped(&history.skipped);
-        let memory_notice = project_memory_notice(memory_unavailable, refreshed.1.get(builtin_len));
+        let recorded = &refreshed.recorded;
+        let memory_notice = project_memory_notice(memory_unavailable, recorded.get(builtin_len));
         let [ambient_notice, skill_notice] = notices;
-        let mut prepared = epoch::prepare(history, [ambient_notice, skill_notice, memory_notice])?;
+        let mut prepared = epoch::prepare(
+            history,
+            [ambient_notice, skill_notice, memory_notice],
+            &refreshed.held_back,
+        )?;
         prepared.tools.epoch =
-            BuiltinEpoch::from_recorded(refreshed.1.get(..builtin_len).unwrap_or(&refreshed.1));
-        prepared.tools.lens = LensEpoch::from_recorded(refreshed.1.get(lens_index), lens);
+            BuiltinEpoch::from_recorded(recorded.get(..builtin_len).unwrap_or(recorded));
+        prepared.tools.lens = LensEpoch::from_recorded(recorded.get(lens_index), lens);
         prepared.set_standalone_child_context(standalone_child_context(store, &session)?);
         if catalog_failed {
             prepared.notices.push(CodexInputItem::Message(InputMessage {
@@ -169,15 +174,16 @@ fn append_recorded_observations(
     let holds = lens_epoch.keeps_guidance(recorded_lens, effective_pin)
         && BuiltinEpoch::holds_base(epoch_recorded, effective_pin);
     observations.extend(builtin_epoch.observations_for_lens(effective_pin, holds)?);
-    if interactive {
-        let key = key("core/surface")?;
-        let value = InstructionValue::Text(SURFACE.to_owned());
-        observations.push(if holds {
-            SourceObservation::AvailableAtEpochStart { key, value }
-        } else {
-            SourceObservation::Available { key, value }
-        });
-    }
+    // A request that changes the prefix anyway may bring the surface with it.
+    let changes_prefix = lens_epoch.moved_from(recorded_lens)
+        || (!holds && builtin_epoch.replaces_base(epoch_recorded, effective_pin));
+    let key = key("core/surface")?;
+    let value = InstructionValue::Text(SURFACE.to_owned());
+    observations.push(match (interactive, changes_prefix) {
+        (true, true) => SourceObservation::Available { key, value },
+        (true, false) => SourceObservation::AvailableAtEpochStart { key, value },
+        (false, _) => SourceObservation::RemovedAtEpochStart { key },
+    });
     if let Some(lens_obs) = lens_epoch.observation()? {
         observations.push(lens_obs);
     }

@@ -1031,6 +1031,92 @@ fn an_open_session_keeps_its_base_across_an_upgrade_until_its_lens_or_epoch_chan
     Ok(())
 }
 
+/// A resume on another host leaves the record naming the first one. Only the
+/// request that replaces the base there may bring the surface with it.
+#[test]
+fn a_window_attached_after_a_cross_host_resume_waits_for_the_next_epoch(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use HostShell::{PosixSh, WindowsCmd};
+    let on = |host| lens(LensId::Anthropic, host, ModelToolFamily::Claude);
+    let mut fixture = Fixture::new()?;
+    let refresh = |fixture: &Fixture, host| {
+        fixture
+            .effective
+            .refresh_with_catalog(None, None, on(host))
+            .map(drop)
+    };
+    for host in [PosixSh, WindowsCmd] {
+        refresh(&fixture, host)?;
+    }
+    let through = fixture.history()?.through;
+    fixture.effective.interactive = true;
+    refresh(&fixture, WindowsCmd)?;
+    assert_eq!(fixture.history()?.through, through, "the prefix moved");
+    assert_eq!(held(&fixture, "core/surface")?, None);
+    // Back on the first host the base is replaced, and the surface joins it.
+    refresh(&fixture, PosixSh)?;
+    assert_eq!(held(&fixture, "core/surface")?.as_deref(), Some(SURFACE));
+    Ok(())
+}
+
+/// The request a compaction leaves carries what its new epoch takes. The one
+/// before it is sized with that, so what admission accepted still fits.
+#[test]
+fn a_compaction_is_sized_with_what_its_new_epoch_takes() -> Result<(), Box<dyn std::error::Error>> {
+    use crate::continuation::{admission::DiagnosisSlot, DurableContinuation};
+    let choice = lens(
+        LensId::Canonical,
+        HostShell::PosixSh,
+        ModelToolFamily::GptCodex,
+    );
+    // A provider that takes updates keeps the old base beside the new one.
+    for epochs in [true, false] {
+        let fixture = upgraded(choice)?;
+        compact(&fixture, "evt_sized_first", 2_000)?;
+        // An epoch an earlier Grapt began, so its baseline is the old base.
+        let input = RefreshInput {
+            event: "evt_sized_begun".parse()?,
+            session: fixture.effective.session.clone(),
+            created_ms: 2_001,
+            required: Vec::new(),
+            observations: vec![SourceObservation::AvailableForEpoch {
+                key: key("core/base")?,
+                value: InstructionValue::Text(OLD_BASE.to_owned()),
+            }],
+        };
+        fixture.on_writer(move |inbox| {
+            InstructionService::refresh(inbox.store_mut(), input)?;
+            Ok(())
+        })?;
+        let history = [CodexInputItem::Message(InputMessage {
+            role: MessageRole::User,
+            content: "hello".into(),
+        })];
+        let sized = || -> Result<(String, u64), Box<dyn std::error::Error>> {
+            let slot = DiagnosisSlot::default();
+            let (continuation, _scratch) = DurableContinuation::empty_for_test("sized-epoch")?;
+            let context = epochs.then_some(continuation);
+            let request = plan_in(&fixture, Default::default(), context, slot.clone())?;
+            let bytes = slot
+                .rebuilt_wire_bytes(&history)
+                .map_err(|error| format!("{error:?}"))?;
+            Ok((format!("{request:?}"), bytes.ok_or("no recorded request")?))
+        };
+        let (open, expected) = sized()?;
+        assert!(open.contains(OLD_BASE) && !open.contains("core/surface"));
+        compact(&fixture, "evt_sized_second", 3_000)?;
+        let (_, actual) = sized()?;
+        let new = held(&fixture, "core/base")?.ok_or("base")?;
+        assert!(new.len() > OLD_BASE.len() + 1_000);
+        assert_eq!(held(&fixture, "core/surface")?.as_deref(), Some(SURFACE));
+        assert!(
+            (actual..actual + 200).contains(&expected),
+            "epochs {epochs}: sized {expected}, sent {actual}"
+        );
+    }
+    Ok(())
+}
+
 #[test]
 fn only_an_interactive_session_is_told_of_the_terminal() -> Result<(), Box<dyn std::error::Error>> {
     // `plan` is an agent under `/agents`; there is no `/plan` command.
@@ -1043,6 +1129,12 @@ fn only_an_interactive_session_is_told_of_the_terminal() -> Result<(), Box<dyn s
         // Who watches a later turn never moves the open epoch's prefix.
         fixture.effective.interactive = !interactive;
         assert_eq!(text(&first), text(&fixture.effective.refresh()?));
+        // The next epoch follows who watches it.
+        compact(&fixture, "evt_surface_compacted", 2_000)?;
+        for _ in 0..2 {
+            let next = fixture.effective.refresh()?;
+            assert_eq!(text(&next).contains(SURFACE), !interactive);
+        }
     }
     Ok(())
 }
@@ -1411,6 +1503,16 @@ fn plan_published(
     fixture: &Fixture,
     published: grapt_extensions::mcp::PublishedTools,
 ) -> Result<grapt_provider::ChatGptCodexRequest, Box<dyn std::error::Error>> {
+    plan_in(fixture, published, None, Default::default())
+}
+
+/// Plan on `durable` history, or on a transient one, recording to `slot`.
+fn plan_in(
+    fixture: &Fixture,
+    published: grapt_extensions::mcp::PublishedTools,
+    durable: Option<crate::continuation::DurableContinuation>,
+    slot: crate::continuation::admission::DiagnosisSlot,
+) -> Result<grapt_provider::ChatGptCodexRequest, Box<dyn std::error::Error>> {
     use crate::production::{tests::projection_targets, ProductPlan};
     use grapt_provider::{ProtocolFamily, ProviderRequest};
     use grapt_runtime::{AttemptPlan, HistoryGeneration};
@@ -1425,19 +1527,19 @@ fn plan_published(
     };
     let step = grapt_types::StepNumber::new(1).ok_or("step")?;
     let published = Arc::new(published);
-    let mut plan = ProductPlan::transient(
-        crate::production::PlanRoute {
-            family: ProtocolFamily::ChatGptCodex,
-            first_target: Some(targets.issue()?),
-            targets,
-        },
-        "hello".into(),
-        grapt_provider::PromptCacheKey::for_session(&fixture.effective.session)?,
-        published,
-        Vec::new(),
-        step,
-    )
-    .with_instructions(instructions);
+    let route = crate::production::PlanRoute {
+        family: ProtocolFamily::ChatGptCodex,
+        first_target: Some(targets.issue()?),
+        targets,
+    };
+    let cache = grapt_provider::PromptCacheKey::for_session(&fixture.effective.session)?;
+    let plan = match durable {
+        Some(durable) => ProductPlan::new(route, "hello".into(), cache, published, durable, step),
+        None => ProductPlan::transient(route, "hello".into(), cache, published, Vec::new(), step),
+    };
+    let mut plan = plan
+        .with_admission_diagnosis(slot)
+        .with_instructions(instructions);
     let planned = plan
         .plan(step, 1, HistoryGeneration::new(1))
         .map_err(|error| error.detail)?;

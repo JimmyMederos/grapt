@@ -183,7 +183,8 @@ struct RequestBoundary {
     provenance: crate::context_projection::Provenance,
     /// What this request carries beyond its durable conversation, which the
     /// request a compaction leaves carries again: instruction updates,
-    /// notices, turn context, hook annotations and notices, and cues.
+    /// notices, turn context, hook annotations and notices, and cues. Also what
+    /// the compaction's new instruction epoch adds, which this request lacks.
     overlay: Vec<grapt_provider::CodexInputItem>,
     /// Unknown-effect notices paired with their durable sequence numbers so
     /// pre-commit rebuilds drop pre-cut notices consolidated into the prefix.
