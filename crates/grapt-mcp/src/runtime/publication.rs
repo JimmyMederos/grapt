@@ -106,33 +106,30 @@ pub fn tool_definitions_from_bound_with_reserved(
     // Product-internal host effects keep their names from every server, even
     // when a caller names no built-ins: the dispatcher answers them first.
     let all_reserved = builtins.iter().chain(reserved).copied().collect::<Vec<_>>();
-    // Runtime registrations may have replaced the configured server. Only
-    // the actual connection to the implicit declaration gets its Atlas name.
-    let bundled_atlas = connected.iter().any(|entry| {
-        entry.server == "stateengine"
-            && Some(entry.launch.declaration.as_ref()) == bundled_stateengine
-    });
     crate::host::publication::tool_definitions_from(
         connected,
         &all_reserved,
         &SessionPolicy {
             bound_resume,
-            bundled_atlas,
+            bundled_stateengine,
         },
     )
 }
 
-struct SessionPolicy {
-    bundled_atlas: bool,
+struct SessionPolicy<'a> {
+    bundled_stateengine: Option<&'a Declaration>,
     bound_resume: bool,
 }
 
-impl crate::host::publication::PublicationPolicy for SessionPolicy {
-    fn name(&self, server: &str, tool: &crate::McpToolName) -> String {
-        if self.bundled_atlas && server == "stateengine" && tool.as_str() == "stateengine_atlas" {
+impl crate::host::publication::PublicationPolicy<LaunchIdentity> for SessionPolicy<'_> {
+    fn name(&self, entry: &ConnectedCatalog<'_>, tool: &crate::McpToolName) -> String {
+        if entry.server == "stateengine"
+            && tool.as_str() == "stateengine_atlas"
+            && Some(entry.launch.declaration.as_ref()) == self.bundled_stateengine
+        {
             return tool.as_str().to_owned();
         }
-        crate::host::publication::qualified_tool_name(server, tool.as_str())
+        crate::host::publication::qualified_tool_name(entry.server, tool.as_str())
     }
 
     fn max_tools(&self) -> usize {

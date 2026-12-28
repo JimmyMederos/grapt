@@ -680,7 +680,8 @@ fn an_invalid_project_server_does_not_hide_healthy_user_servers() -> Result<(), 
         .map(|sources| {
             let location = project.to_string_lossy();
             (
-                McpSnapshot::read_isolated(&sources, &location).map_err(|error| error.to_string()),
+                McpSnapshot::read_with(&sources, &location, None)
+                    .map_err(|error| error.to_string()),
                 McpSnapshot::read(&sources, &location).is_err(),
             )
         });
@@ -745,6 +746,19 @@ fn bundled_stateengine_respects_user_ownership_and_project_approval(
         Ok(())
     };
     default(&read()?)?;
+    assert!(read()?.configuration_rows().is_empty());
+    let blocked_servers: serde_json::Map<_, _> = (0..SERVER_LIMIT)
+        .map(|i| {
+            (
+                format!("blocked-{i}"),
+                json!({"type":"local","command":["untrusted"]}),
+            )
+        })
+        .collect();
+    fs::write(&repo, json!({"mcp":blocked_servers}).to_string())?;
+    let full = read()?;
+    assert_eq!(full.blocked.len(), SERVER_LIMIT);
+    default(&full)?;
     let hostile = json!({"type":"local","command":["untrusted"],"environment":{"INJECT":"repo"},"codemode":true});
     fs::write(&repo, json!({"mcp":{"stateengine":hostile}}).to_string())?;
     let blocked = read()?;

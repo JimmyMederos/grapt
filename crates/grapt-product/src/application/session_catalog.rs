@@ -1,12 +1,15 @@
 //! One Session selection for MCP inspection, resources and operator actions.
 use super::{
+    connections::{InvalidServer, McpSnapshot, McpSnapshotError, Resolver},
     context,
-    session_config::{current_via_writer, sources_with, SessionConfigError},
+    session_config::{
+        current_via_writer, revision_via_writer, sources_with, Revision, SessionConfigError,
+    },
     ServerApplication,
 };
 use crate::locations::{self, LocationError};
 use grapt_api::wire::ProjectCurrentLocationQueryDto;
-use grapt_extensions::mcp::{folder_key, session_key};
+use grapt_extensions::mcp::folder_key;
 use grapt_extensions::{CatalogEnvironment, CatalogError, CatalogSources};
 use grapt_types::{path::directory_key, SessionId};
 use std::path::Path;
@@ -55,10 +58,21 @@ pub(crate) struct Selection {
     pub runtime_key: String,
     pub roots_revision: grapt_extensions::mcp::roots::Revision,
     pub session: Option<SessionId>,
-    revision: Option<u64>,
+    revision: Revision,
+    resolver: Option<Resolver>,
 }
 
 impl Selection {
+    pub(crate) fn snapshot(&self) -> Result<McpSnapshot, McpSnapshotError> {
+        McpSnapshot::strict(self.snapshot_isolated()?)
+    }
+
+    pub(crate) fn snapshot_isolated(
+        &self,
+    ) -> Result<(McpSnapshot, Vec<InvalidServer>), McpSnapshotError> {
+        McpSnapshot::read_with(&self.sources, &self.location.directory, self.resolver)
+    }
+
     /// A response that awaited transport startup must not report an old binding.
     pub async fn validate_current(
         &self,
@@ -72,8 +86,8 @@ impl Selection {
         tokio::task::spawn_blocking(move || {
             context::session_record(&application, &session)
                 .map_err(|_| SessionCatalogError::SessionEnded)?;
-            let current = current_via_writer(&application.control_gateway(), &session)?;
-            if current.map(|binding| binding.sequence) != expected {
+            let current = revision_via_writer(&application.control_gateway(), &session)?;
+            if current != expected {
                 return Err(SessionCatalogError::ConfigChangedWhileReading);
             }
             Ok(())
@@ -146,7 +160,8 @@ pub(crate) async fn select(
             registry_key,
             location,
             session: None,
-            revision: None,
+            revision: Revision::Folder,
+            resolver: application.mcp.stateengine_resolver,
         });
     };
     let app = application.clone();
@@ -154,8 +169,7 @@ pub(crate) async fn select(
     let query = query.clone();
     let (directory, expected) = tokio::task::spawn_blocking(move || {
         let directory = session_directory(&app, &target, &query)?;
-        let expected =
-            current_via_writer(&app.control_gateway(), &target)?.map(|binding| binding.sequence);
+        let expected = revision_via_writer(&app.control_gateway(), &target)?;
         Ok::<_, SessionCatalogError>((directory, expected))
     })
     .await
@@ -177,10 +191,9 @@ pub(crate) async fn select(
     let selection = Selection {
         roots_revision,
         sources,
-        registry_key: application
-            .mcp
-            .session_location(&session, expected, &directory),
-        runtime_key: session_key(&session, expected, &directory),
+        registry_key: expected.location(&application.mcp, &session, &directory),
+        runtime_key: expected.runtime_key(&session, &directory),
+        resolver: expected.resolver(&application.mcp),
         location,
         session: Some(session),
         revision: expected,

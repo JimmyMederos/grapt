@@ -213,8 +213,7 @@ fn read_snapshot(
     selection: &session_catalog::Selection,
     warnings: &mut Vec<String>,
 ) -> Option<connections::McpSnapshot> {
-    match connections::McpSnapshot::read_isolated(&selection.sources, &selection.location.directory)
-    {
+    match selection.snapshot_isolated() {
         Ok((snapshot, invalid)) => {
             for server in invalid {
                 warnings.push(warning(format!(

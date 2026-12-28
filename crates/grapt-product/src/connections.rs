@@ -16,8 +16,8 @@ pub(crate) mod project_approval;
 const STATEENGINE: &str = "stateengine";
 const SERVER_LIMIT: usize = 256;
 
-type Resolver = fn() -> Option<std::path::PathBuf>;
-static STATEENGINE_RESOLVER: std::sync::OnceLock<Resolver> = std::sync::OnceLock::new();
+pub(crate) type Resolver = fn() -> Option<std::path::PathBuf>;
+pub(crate) static STATEENGINE_RESOLVER: std::sync::OnceLock<Resolver> = std::sync::OnceLock::new();
 
 /// The unified executable owns installation selection and its lease. Register
 /// its lookup at entry without touching the installation or starting a process.
@@ -325,18 +325,12 @@ impl McpSnapshot {
     /// Every declaration must be valid: configuration edits, approvals and
     /// content requests refuse on the first server that does not read.
     pub(crate) fn read(sources: &CatalogSources, location: &str) -> Result<Self, McpSnapshotError> {
-        Self::strict(Self::read_isolated(sources, location)?)
-    }
-
-    /// Volatile preflight checks only configuration the caller supplied.
-    pub(crate) fn read_explicit(
-        sources: &CatalogSources,
-        location: &str,
-    ) -> Result<Self, McpSnapshotError> {
         Self::strict(Self::read_with(sources, location, None)?)
     }
 
-    fn strict((snapshot, invalid): (Self, Vec<InvalidServer>)) -> Result<Self, McpSnapshotError> {
+    pub(crate) fn strict(
+        (snapshot, invalid): (Self, Vec<InvalidServer>),
+    ) -> Result<Self, McpSnapshotError> {
         match invalid.into_iter().next() {
             Some(server) => Err(server.refusal),
             None => Ok(snapshot),
@@ -346,14 +340,7 @@ impl McpSnapshot {
     /// Discovery's reading: a server whose own declaration refuses is returned
     /// beside the snapshot, so it cannot take every healthy server with it.
     /// A document that cannot be read at all still refuses the whole read.
-    pub(crate) fn read_isolated(
-        sources: &CatalogSources,
-        location: &str,
-    ) -> Result<(Self, Vec<InvalidServer>), McpSnapshotError> {
-        Self::read_with(sources, location, STATEENGINE_RESOLVER.get().copied())
-    }
-
-    fn read_with(
+    pub(crate) fn read_with(
         sources: &CatalogSources,
         location: &str,
         resolver: Option<Resolver>,
@@ -381,7 +368,6 @@ impl McpSnapshot {
         let user_stateengine = declarations
             .get(STATEENGINE)
             .is_some_and(|(_, origin, _)| grapt_extensions::user_owned(*origin));
-        let room = declarations.len() < SERVER_LIMIT || declarations.contains_key(STATEENGINE);
         for (name, (mut fields, origin, index)) in declarations {
             let source = &sources.documents[index].source;
             let mut admit = || -> Result<(), McpSnapshotError> {
@@ -414,12 +400,14 @@ impl McpSnapshot {
         // Approved project declarations (including revocations of enablement)
         // already occupy their slot. Blocked previews stay visible alongside
         // the trusted default, but contribute no command, flags or environment.
-        let bundled_stateengine =
-            if room && !user_stateengine && !admitted.declared.contains_key(STATEENGINE) {
-                resolver.and_then(|resolve| stateengine(location, resolve))
-            } else {
-                None
-            };
+        let bundled_stateengine = if admitted.declared.len() < SERVER_LIMIT
+            && !user_stateengine
+            && !admitted.declared.contains_key(STATEENGINE)
+        {
+            resolver.and_then(|resolve| stateengine(location, resolve))
+        } else {
+            None
+        };
         if let Some(default) = &bundled_stateengine {
             // Only this implicit declaration bypasses CodeMode discovery.
             admitted.scope.insert(STATEENGINE.into(), ConfigScope::User);
@@ -471,12 +459,17 @@ impl McpSnapshot {
             .await
     }
 
+    pub(crate) fn is_bundled(&self, name: &str) -> bool {
+        name == STATEENGINE && self.bundled_stateengine.is_some()
+    }
+
     /// Configuration-only rows: name, document scope and disabled state.
     /// Reads no registry, so nothing is started and no transport status is
     /// invented.
     pub(crate) fn configuration_rows(&self) -> Vec<Value> {
         self.declared
             .iter()
+            .filter(|(name, _)| !self.is_bundled(name))
             .map(|(name, declaration)| {
                 debug_assert!(
                     self.scope.contains_key(name),
@@ -526,7 +519,7 @@ impl McpSnapshot {
                 json!({"name":name, "status":status})
             })
             .collect::<Vec<_>>();
-        rows.extend(self.blocked.iter().filter(|name| !entries.contains_key(*name)).map(|name|
+        rows.extend(self.blocked.iter().filter(|name| self.is_bundled(name) || !entries.contains_key(*name)).map(|name|
             json!({"name":name,"status":{"status":"failed","error":PROJECT_LOCAL_BLOCKED}})
         ));
         rows
@@ -553,7 +546,11 @@ impl McpSnapshot {
                 let name = server["name"]
                     .as_str()
                     .ok_or(McpSnapshotError::UnreadableInspectionServerName)?;
-                let tools = inspection_tools(name, &published);
+                let tools = if server["status"]["error"] == PROJECT_LOCAL_BLOCKED {
+                    Vec::new()
+                } else {
+                    inspection_tools(name, &published)
+                };
                 Ok(json!({"server":server,"tools":tools}))
             })
             .collect()

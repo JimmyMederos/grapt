@@ -49,6 +49,7 @@ impl BidiRun {
         host: &Host,
         mut sink: BoundedOutput<io::Stdout, io::Stderr>,
     ) -> u8 {
+        let local = !matches!(self.connection, ConnectionChoice::Remote { .. });
         match connect_with_compiler(self.connection, limits, host, self.context_compiler).await {
             Ok(client) => {
                 let runner = Runner::new(client)
@@ -61,9 +62,11 @@ impl BidiRun {
                     .with_preset(self.preset)
                     .with_session_mode(self.session_mode)
                     .with_auto(self.auto);
-                let autostart = crate::stateengine_runtime::Autostart::begin();
+                let autostart = local.then(crate::stateengine_runtime::Autostart::begin);
                 let exit = run_bidi_foreground(runner, self.selector, sink).await;
-                autostart.finish().await;
+                if let Some(autostart) = autostart {
+                    autostart.finish().await;
+                }
                 exit
             }
             Err(error) => diagnostic_exit(&mut sink, error.exit_class(), &error),
@@ -300,6 +303,7 @@ impl PromptRun {
             Ok(prompt) => prompt,
             Err(error) => return diagnostic_exit(&mut sink, ExitClass::Usage, &error),
         };
+        let local = !ephemeral && !matches!(connection, ConnectionChoice::Remote { .. });
         let connected = if ephemeral {
             ephemeral::connect_ephemeral(
                 connection,
@@ -337,7 +341,7 @@ impl PromptRun {
                     .with_resident(resident);
                 // Only a validated connection can authorize running an installed
                 // program. Volatile runs never start external integrations.
-                let autostart = (!ephemeral).then(crate::stateengine_runtime::Autostart::begin);
+                let autostart = local.then(crate::stateengine_runtime::Autostart::begin);
                 let exit = if background {
                     match runner.start_background(selector, prompt, &mut sink).await {
                         Ok(_) => ExitClass::Success.code(),

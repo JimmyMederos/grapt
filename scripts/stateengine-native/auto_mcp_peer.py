@@ -6,6 +6,9 @@ with (root / 'calls').open('a') as log:
     print(' '.join(args), file=log)
 if args == ['up', '--json']:
     assert 'STATEENGINE_AGENT_ID' not in os.environ
+    if pathlib.Path.cwd().name == 'bidi':
+        import time
+        time.sleep(0.5)
     (root / 'started').write_text('true')
     print(json.dumps(dict(schema='se.runtime-start/v1', state='running',
                           process=dict(pid=42), generation=1, endpoint='fixture')))

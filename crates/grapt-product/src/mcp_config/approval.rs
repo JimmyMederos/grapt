@@ -35,12 +35,14 @@ fn selected(
 }
 
 pub(crate) fn enabled_edit(
-    sources: &CatalogSources,
-    location: &str,
+    mut snapshot: McpSnapshot,
     name: &str,
     enabled: bool,
 ) -> Result<Edit, ApprovalEditError> {
-    let Some(project) = selected(sources, location, name)? else {
+    if snapshot.is_bundled(name) && !enabled {
+        return Ok(Edit::DisableBundled);
+    }
+    let Some(project) = snapshot.project_servers.remove(name) else {
         return Ok(Edit::SetEnabled(enabled));
     };
     if !project.approved {

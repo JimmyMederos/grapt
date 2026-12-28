@@ -114,8 +114,7 @@ pub(crate) fn reconnect(
         let selection = session_catalog::select(&application, &query)
             .await
             .map_err(invalid)?;
-        let snapshot = McpSnapshot::read(&selection.sources, &selection.location.directory)
-            .map_err(invalid)?;
+        let snapshot = selection.snapshot().map_err(invalid)?;
         selection
             .validate_current(&application)
             .await
@@ -209,8 +208,7 @@ impl Registering {
         let selection = session_catalog::select(application, query)
             .await
             .map_err(invalid)?;
-        let snapshot = McpSnapshot::read(&selection.sources, &selection.location.directory)
-            .map_err(invalid)?;
+        let snapshot = selection.snapshot().map_err(invalid)?;
         Ok(Self {
             edit,
             selection,
@@ -289,8 +287,7 @@ pub(crate) fn response<T: DeserializeOwned + Send + 'static>(
             .await
             .map_err(invalid)?;
         let location = &selection.location;
-        let snapshot =
-            McpSnapshot::read(&selection.sources, &location.directory).map_err(invalid)?;
+        let snapshot = selection.snapshot().map_err(invalid)?;
         snapshot
             .prepare_roots(
                 &application.mcp,

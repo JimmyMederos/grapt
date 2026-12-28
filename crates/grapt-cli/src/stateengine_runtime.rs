@@ -206,12 +206,38 @@ fn command_name() -> &'static str {
     }
 }
 
-/// A candidate found beside this binary, accepted only when it is a regular,
-/// singly linked file: no symlink, reparse point, or hard-link alias.
-/// Assumes `current_exe` lives in an install directory not shared with
-/// untrusted writers, so the path checked here is the one executed.
+/// Sibling discovery has no release manifest. Neither the entry nor its
+/// containing directory may be replaceable by another unprivileged user.
 fn sibling(current_exe: &Path) -> Option<PathBuf> {
-    executable(current_exe.parent()?.join(command_name()))
+    let parent = current_exe.parent()?;
+    let directory = std::fs::symlink_metadata(parent).ok()?;
+    if !directory.is_dir() {
+        return None;
+    }
+    let candidate = parent.join(command_name());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        // An anonymous pipe is created under our effective uid. Query its
+        // descriptor without writing a probe into an untrusted directory.
+        let (reader, _writer) = std::io::pipe().ok()?;
+        let uid = rustix::fs::fstat(&reader).ok()?.st_uid;
+        let trusted = |metadata: &std::fs::Metadata| {
+            (metadata.uid() == 0 || metadata.uid() == uid) && metadata.mode() & 0o022 == 0
+        };
+        if !trusted(&directory) || !trusted(&std::fs::symlink_metadata(&candidate).ok()?) {
+            return None;
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        if directory.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return None;
+        }
+    }
+    executable(candidate)
 }
 
 fn executable(candidate: PathBuf) -> Option<PathBuf> {
@@ -542,12 +568,9 @@ impl Autostart {
         Self(tokio::spawn(ensure_running()))
     }
 
-    /// After the interface has closed and released the terminal, report a
-    /// failed start. A start still in progress is left to finish on its own.
+    /// Join the bounded start before runtime teardown so even a short command
+    /// retains the installation lease through child exit and reaping.
     pub async fn finish(self) {
-        if !self.0.is_finished() {
-            return;
-        }
         if let Ok(status) = self.0.await {
             if let Some(notice) = status.notice() {
                 crate::bounded_stderr::write_line_within(

@@ -435,3 +435,27 @@ fn bundled_atlas_has_one_permission_name_and_refuses_collisions() {
     assert!(collision.definitions.is_empty() && collision.routes.is_empty());
     assert_eq!(collision.ambiguous.len(), 2);
 }
+
+#[test]
+fn bundled_atlas_naming_is_scoped_to_each_launch() {
+    let catalog = catalog_of(&["stateengine_atlas"]);
+    let bundled = connected_catalog("stateengine", &catalog);
+    let mut explicit = connected_catalog("stateengine", &catalog);
+    explicit.launch.declaration = std::sync::Arc::new(Declaration::Local {
+        command: vec!["other".into()],
+        environment: Default::default(),
+        cwd: "/fixture".into(),
+        timeouts: Default::default(),
+    });
+    let published = grapt_mcp::runtime::tool_definitions_from_bound_with_reserved(
+        &[bundled, explicit],
+        &[],
+        &[],
+        false,
+        Some(&Declaration::Disabled),
+    );
+    assert!(published.routes.contains_key("stateengine_atlas"));
+    assert!(published
+        .routes
+        .contains_key("stateengine_stateengine_atlas"));
+}

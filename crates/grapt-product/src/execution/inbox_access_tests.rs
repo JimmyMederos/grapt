@@ -126,7 +126,7 @@ async fn the_continuity_pair_is_read_while_the_writer_is_held() -> TestResult {
         &access,
         Arc::clone(&custody),
         &session,
-        None,
+        crate::application::session_config::Revision::Folder,
     ));
     admit(&mut pairing).await?;
     // The writer runs this after the pair's job. A pair that read custody

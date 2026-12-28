@@ -1,11 +1,15 @@
 """Exercise the shipped executable with a disposable sibling and loopback provider."""
+import base64
 import json
 from pathlib import Path
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
 import time
+from urllib.parse import urlencode
+from urllib.request import Request, urlopen
 
 from acceptance_peer import ROOT, Server
 from sustained_provider import calls, text
@@ -26,6 +30,59 @@ def profile(root, endpoint):
     return root
 
 
+def service_checks(app, env, repo, service, external):
+    """Exercise service composition, migration, inspection and user edits over HTTP."""
+    command = [app, 'serve-service', '--service', service, '--port', '0']
+    if external:
+        command.append('--external-host')
+    config = repo.parent / ('config-' + repo.name)
+    env['GRAPT_CONFIG_DIR'] = str(config)
+    ready = service / 'serve-ready.json'
+    auth = base64.b64encode((service / 'basic.credential').read_bytes()).decode()
+    with subprocess.Popen(command, cwd=repo, env=env, stdout=subprocess.DEVNULL) as child:
+        try:
+            deadline = time.monotonic() + 20
+            while not ready.exists() and child.poll() is None and time.monotonic() < deadline:
+                time.sleep(0.05)
+            receipt = json.loads(ready.read_text())
+            assert receipt['pid'] == child.pid
+            endpoint = receipt['observed_endpoint']
+            assert endpoint.startswith('http://127.0.0.1:')
+            query = '?' + urlencode({'location[directory]': str(repo)})
+
+            def api(path, body=None):
+                payload = None if body is None else json.dumps(body).encode()
+                request = Request(endpoint + '/api/mcp/' + path + query, payload, headers={
+                    'Authorization': 'Basic ' + auth, 'Content-Type': 'application/json'})
+                with urlopen(request, timeout=12) as reply:
+                    if body is None:
+                        return json.loads(reply.read(1024 * 1024))['data']
+                    assert reply.status == 204
+
+            assert not api('configuration')
+            rows = api('inspect')
+            if external:
+                assert not rows and not (repo.parent / 'calls').exists(), rows
+                return
+            live = [r for r in rows if r['server']['status']['status'] == 'connected']
+            assert len(live) == 1 and live[0]['tools'] == [{'name': 'stateengine_atlas'}], rows
+            if repo.name == 'blocked':
+                blocked = [r for r in rows if r['server']['status']['status'] == 'failed']
+                assert len(blocked) == 1 and not blocked[0]['tools'], rows
+                assert 'require approval' in blocked[0]['server']['status']['error'], rows
+            api('stateengine/configuration', dict(action='set_enabled', enabled=False))
+            saved = json.loads((config / 'grapt.jsonc').read_text())
+            assert saved['mcp']['servers']['stateengine'] == {'enabled': False}, saved
+        finally:
+            if child.poll() is None:
+                child.terminate()
+                try:
+                    child.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    child.kill()
+                    raise
+
+
 def exercise(app, mode):
     root = app.parent
     environment = dict(TMPDIR=str(root), PATH='/usr/bin:/bin', HOME=str(root / 'home'), TOKIO_WORKER_THREADS='2',
@@ -34,7 +91,7 @@ def exercise(app, mode):
     environment['GIT_CEILING_DIRECTORIES'] = str(root)
     subprocess.run(['git', 'init', '--quiet', repo], cwd=root, env=environment, check=True, timeout=10)
     extra = []
-    if mode == 'enabled':
+    if mode in ('enabled', 'blocked'):
         hostile = dict(type='local', command=['unapproved'], environment={'INJECT': 'repo'})
         (repo / 'grapt.jsonc').write_text(json.dumps({'mcp': {'stateengine': hostile}}))
     elif mode == 'disabled':
@@ -56,12 +113,6 @@ def exercise(app, mode):
 
     def dispatch(path, headers, body):
         assert path == '/v1/responses', path
-        if mode not in ('disabled', 'volatile'):
-            # Keep the command open until the parallel, non-blocking host
-            # start has had a chance to execute, even on a busy builder.
-            deadline = time.monotonic() + 3
-            while not (root / 'started').exists() and time.monotonic() < deadline:
-                time.sleep(0.02)
         requests.append(body)
         if mode == 'enabled' and len(requests) == 1:
             return calls([('atlas-request', 'stateengine_atlas', {})])
@@ -69,14 +120,26 @@ def exercise(app, mode):
 
     with Server(0, dispatch) as server:
         service = profile(root / ('profile-' + mode), server.endpoint)
+        if mode in ('external', 'blocked', 'standalone'):
+            return service_checks(app, environment, repo, service, mode == 'external')
+        if mode == 'remote':
+            # Reserve a loopback port without listening, so the authenticated
+            # request fails after the remote client has been constructed.
+            with socket.socket() as unused:
+                unused.bind(('127.0.0.1', 0))
+                url = f'https://127.0.0.1:{unused.getsockname()[1]}'
+                remote = [app, 'run', '--remote', url, '--credential', service / 'basic.credential']
+                for args in (['hello'], ['--bidi-stdio', '--jsonl']):
+                    result = subprocess.run(remote + args, cwd=repo, env=environment, timeout=20,
+                                            input=b'{"type":"close","id":"end"}\n', capture_output=True)
+                    assert b'/api/session' in result.stderr or b'grapt.bidi.v1' in result.stdout, result
+                    assert not (root / 'calls').exists(), result
+            return
         command = [app, 'run', '--embedded', '--service', service, '--product', app]
         if mode == 'bidi':
             with subprocess.Popen(command + ['--bidi-stdio', '--jsonl'], cwd=repo, env=environment,
                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
                 try:
-                    deadline = time.monotonic() + 15
-                    while not (root / 'started').exists() and child.poll() is None and time.monotonic() < deadline:
-                        time.sleep(0.05)
                     child.communicate(b'{"type":"close","id":"end"}\n', timeout=20)
                     assert child.returncode == 0 and (root / 'started').exists()
                 finally:
@@ -98,8 +161,6 @@ def exercise(app, mode):
     assert invocations.count('up --json') == 1 and (root / 'started').exists(), (mode, invocations)
     assert ('mcp --stdio' in invocations) == (mode not in ('seat', 'opt-out')), (mode, invocations)
     assert (root / 'listed').exists() == (mode in ('enabled', 'empty')), mode
-    for name in ('calls', 'started', 'listed'):
-        (root / name).unlink(missing_ok=True)
 
 
 if __name__ == '__main__':
@@ -111,5 +172,10 @@ if __name__ == '__main__':
         peer = root / 'se'
         shutil.copyfile(Path(__file__).with_name('auto_mcp_peer.py'), peer)
         peer.chmod(0o700)
-        for case in ('refused', 'enabled', 'disabled', 'volatile', 'opt-out', 'seat', 'empty', 'fail', 'bidi'):
-            exercise(binary, case)
+        for case in ('refused', 'enabled', 'disabled', 'volatile', 'opt-out', 'seat', 'empty',
+                     'fail', 'bidi', 'remote', 'external', 'standalone', 'blocked'):
+            try:
+                exercise(binary, case)
+            finally:
+                for name in ('calls', 'started', 'listed'):
+                    (root / name).unlink(missing_ok=True)
