@@ -17,6 +17,7 @@ pub(crate) mod native_failure;
 pub(crate) mod paths;
 mod permission_hooks;
 mod plan;
+pub(crate) mod public_failure;
 mod redaction;
 pub(crate) mod sandbox;
 mod schema {

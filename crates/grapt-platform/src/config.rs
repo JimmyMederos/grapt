@@ -268,6 +268,7 @@ struct AccountSpec {
 }
 
 struct CatalogSpec {
+    request_overrides: grapt_config::request_policy::RequestOverrides,
     service_tier: Option<grapt_config::service_tier::ServiceTier>,
     fallback_chain: grapt_config::fallback::FallbackChain,
     managed_connections: bool,
@@ -445,6 +446,7 @@ impl PublishedConfig {
         let resolution = grapt_config::resolve(session.configuration());
         derive::legacy_store_authority(&resolution)?;
         derive::service_tier(&resolution)?;
+        derive::request_overrides()?;
         derive::fallback_chain(&resolution)?;
         let build = derive::required_string(&resolution, &["product", "build"], "$.product.build")?;
         if expected.is_some_and(|expected| expected != build) {

@@ -265,3 +265,82 @@ fn a_tree_with_no_documents_is_complete_and_has_no_contributors() {
     assert_eq!(resolution.len(), 0);
     assert!(resolution.contributions_at(&["anything"]).is_empty());
 }
+
+#[test]
+fn request_settings_validate_shadowed_documents_and_preserve_explicit_defaults(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use grapt_config::request_policy::RequestOverrides;
+    use grapt_types::request_cache::ContextCompilerMode::{Baseline, Compiler};
+    use grapt_types::tool_lens::{LensId, LensSelection};
+    let env = RequestOverrides::from_environment;
+    let empty = env(None, None)?;
+    let defaults = empty.resolve([])?;
+    assert_eq!(
+        (defaults.tool_lens, defaults.context_compiler),
+        (LensSelection::Auto, Baseline)
+    );
+    let decode = |raw: &str| grapt_config::decode(raw.as_bytes(), support::bounds());
+    for (lens, mode, id, compiler) in [
+        (" off ", " on ", LensId::Canonical, Compiler),
+        ("canonical", "compiler", LensId::Canonical, Compiler),
+        ("google", "off", LensId::Google, Baseline),
+        ("anthropic", "baseline", LensId::Anthropic, Baseline),
+        ("muse", "compiler", LensId::Muse, Compiler),
+        ("openai", "on", LensId::OpenAi, Compiler),
+        ("openai-shell", "on", LensId::OpenAiShell, Compiler),
+    ] {
+        let doc = decode(&format!(
+            r#"{{"tool_lens":"{lens}", "context_compiler":"{mode}"}}"#
+        ))?;
+        let document = ("grapt.jsonc", doc.value());
+        let file = empty.resolve([document])?;
+        assert_eq!(
+            (file.tool_lens, file.context_compiler),
+            (LensSelection::Pinned(id), compiler)
+        );
+        assert_eq!(
+            env(Some(lens.as_ref()), Some(mode.as_ref()))?.resolve([])?,
+            file
+        );
+        let explicit = env(Some("auto".as_ref()), Some("off".as_ref()))?;
+        assert_eq!(explicit.resolve([document])?, defaults);
+    }
+    let valid = decode(r#"{"tool_lens":"auto","context_compiler":"on"}"#)?;
+    for (key, variable, spelling) in [
+        ("tool_lens", "GRAPT_TOOL_LENS", "openai-shell"),
+        ("context_compiler", "GRAPT_CONTEXT_COMPILER", "baseline"),
+    ] {
+        for bad in ["null", "true", "2", r#"" ""#, r#""invalid""#] {
+            let invalid = decode(&format!(r#"{{"{key}":{bad}}}"#))?;
+            let error = env(Some("auto".as_ref()), Some("on".as_ref()))?
+                .resolve([
+                    ("first.jsonc", invalid.value()),
+                    ("second.jsonc", valid.value()),
+                ])
+                .err()
+                .ok_or("shadowed invalid setting accepted")?
+                .to_string();
+            assert!(
+                error.contains(key)
+                    && error.contains(spelling)
+                    && error.contains("first.jsonc")
+                    && !error.contains("second.jsonc"),
+                "{error}"
+            );
+        }
+        for bad in ["", " ", "invalid"] {
+            let error = env(
+                (key == "tool_lens").then_some(bad.as_ref()),
+                (key == "context_compiler").then_some(bad.as_ref()),
+            )
+            .err()
+            .ok_or("invalid environment accepted")?
+            .to_string();
+            assert!(
+                error.contains(variable) && error.contains(spelling),
+                "{error}"
+            );
+        }
+    }
+    Ok(())
+}

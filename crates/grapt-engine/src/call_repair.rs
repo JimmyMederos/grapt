@@ -20,6 +20,7 @@ use serde::de::{self, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visit
 use serde_json::{Map, Value};
 
 mod aliases;
+mod public;
 use aliases::{ALIASES, REDUCED_LENS_ALIASES, TOOL_NAME_ALIASES};
 
 /// The most suggestions one hint names.

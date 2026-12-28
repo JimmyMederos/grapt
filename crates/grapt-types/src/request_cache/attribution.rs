@@ -5,7 +5,7 @@ use std::fmt;
 use std::str::FromStr;
 
 /// Environment variable selecting the Context Compiler mode.
-/// Defaults safely to [`ContextCompilerMode::Baseline`] when unset or invalid.
+/// Only absence selects the default.
 pub const CONTEXT_COMPILER_ENV: &str = "GRAPT_CONTEXT_COMPILER";
 
 /// Closed vocabulary of justified prompt-cache prefix boundary causes.
@@ -129,13 +129,17 @@ impl ContextCompilerMode {
         }
     }
 
-    pub fn parse_env(raw: Option<&str>) -> Self {
-        raw.and_then(|value| value.trim().parse::<Self>().ok())
-            .unwrap_or(Self::Baseline)
+    /// User-facing aliases do not extend the durable request-cache vocabulary.
+    pub fn parse_setting(raw: &str) -> Result<Self, InvalidContextCompilerMode> {
+        match raw.trim() {
+            "on" => Ok(Self::Compiler),
+            "off" => Ok(Self::Baseline),
+            value => value.parse(),
+        }
     }
 
-    pub fn from_env() -> Self {
-        Self::parse_env(std::env::var(CONTEXT_COMPILER_ENV).ok().as_deref())
+    pub fn parse_env(raw: Option<&str>) -> Result<Self, InvalidContextCompilerMode> {
+        raw.map_or_else(|| Ok(Self::default()), Self::parse_setting)
     }
 }
 
@@ -150,7 +154,7 @@ pub struct InvalidContextCompilerMode;
 
 impl fmt::Display for InvalidContextCompilerMode {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("context compiler mode must be baseline or compiler")
+        f.write_str("expected on, compiler, off, or baseline")
     }
 }
 
@@ -239,7 +243,7 @@ mod tests {
     use std::collections::HashSet;
 
     #[test]
-    fn boundary_reasons_modes_and_diagnostics_are_closed_and_round_trip(
+    fn boundary_reasons_and_diagnostics_are_closed_and_round_trip(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let reasons = [
             (PrefixBoundaryReason::None, "none", false),
@@ -280,33 +284,6 @@ mod tests {
         }
         assert!("unknown".parse::<PrefixBoundaryReason>().is_err());
 
-        assert_eq!(CONTEXT_COMPILER_ENV, "GRAPT_CONTEXT_COMPILER");
-        assert_eq!(
-            ContextCompilerMode::default(),
-            ContextCompilerMode::Baseline
-        );
-        assert_eq!(
-            ContextCompilerMode::parse_env(None),
-            ContextCompilerMode::Baseline
-        );
-        assert_eq!(
-            ContextCompilerMode::parse_env(Some("compiler")),
-            ContextCompilerMode::Compiler
-        );
-        assert_eq!(
-            ContextCompilerMode::parse_env(Some("invalid")),
-            ContextCompilerMode::Baseline
-        );
-        assert_eq!(
-            "baseline".parse::<ContextCompilerMode>()?,
-            ContextCompilerMode::Baseline
-        );
-        assert_eq!(
-            "compiler".parse::<ContextCompilerMode>()?,
-            ContextCompilerMode::Compiler
-        );
-        assert!("invalid".parse::<ContextCompilerMode>().is_err());
-
         assert_eq!(PrefixBreakClass::Unchanged.as_str(), "unchanged");
         assert_eq!(PrefixBreakClass::Avoidable.as_str(), "avoidable");
         assert_eq!(
@@ -329,6 +306,41 @@ mod tests {
             assert!(labels.insert(kind.as_str()));
             assert_eq!(kind.to_string(), kind.as_str());
         }
+        Ok(())
+    }
+
+    #[test]
+    fn compiler_mode_settings_and_durable_names() -> Result<(), InvalidContextCompilerMode> {
+        assert_eq!(CONTEXT_COMPILER_ENV, "GRAPT_CONTEXT_COMPILER");
+        assert_eq!(
+            ContextCompilerMode::default(),
+            ContextCompilerMode::Baseline
+        );
+        assert_eq!(
+            ContextCompilerMode::parse_env(None)?,
+            ContextCompilerMode::Baseline
+        );
+        assert_eq!(
+            ContextCompilerMode::parse_env(Some("compiler"))?,
+            ContextCompilerMode::Compiler
+        );
+        for invalid in ["invalid", "", "   "] {
+            assert_eq!(
+                ContextCompilerMode::parse_env(Some(invalid)),
+                Err(InvalidContextCompilerMode)
+            );
+        }
+        assert!("on".parse::<ContextCompilerMode>().is_err());
+        assert_eq!(
+            "baseline".parse::<ContextCompilerMode>()?,
+            ContextCompilerMode::Baseline
+        );
+        assert_eq!(
+            "compiler".parse::<ContextCompilerMode>()?,
+            ContextCompilerMode::Compiler
+        );
+        assert!("invalid".parse::<ContextCompilerMode>().is_err());
+
         Ok(())
     }
 }

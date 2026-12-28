@@ -12,6 +12,7 @@ use std::sync::atomic::AtomicBool;
 
 /// What the chain's preflight and admitted principal established.
 struct Admitted {
+    request_policy: grapt_config::request_policy::RequestPolicy,
     providers: Arc<LiveProviders>,
     record: grapt_session::SessionRecord,
     compaction: grapt_extensions::compaction_config::CompactionSettings,
@@ -122,7 +123,8 @@ impl LiveLocation {
                 retry_feedback.clone(),
                 &principal.execution,
             )
-            .map_err(|error| refusal(error.to_string()))?;
+            .map_err(|error| refusal(error.to_string()))?
+            .with_compiler_mode(opening.admitted.request_policy.context_compiler);
         let lens = (
             continuation.call_projector(),
             continuation.lens_vocabulary_handle(),
@@ -152,6 +154,7 @@ impl LiveLocation {
         let refusal = |reason: String| self.refused(session, reason);
         let Preflight {
             providers,
+            request_policy,
             record,
             compaction,
             targets,
@@ -185,6 +188,7 @@ impl LiveLocation {
         }
         let admitted = Admitted {
             providers,
+            request_policy,
             record,
             compaction,
             targets,
@@ -388,6 +392,7 @@ impl LiveLocation {
             opening.step,
         )
         .with_ephemeral(self.ephemeral)
+        .with_tool_lens(admitted.request_policy.tool_lens)
         .with_conversation_cache(admitted.conversation_cache)
         .with_retry_feedback(retry_feedback.clone())
         .with_trim_feedback(TrimFeedback::new(
@@ -524,7 +529,7 @@ impl LiveLocation {
             admitted.policy.clone(),
             file_rehydration_blocked_by_hooks,
         )
-        .with_compiler_mode(grapt_types::request_cache::ContextCompilerMode::from_env())
+        .with_compiler_mode(admitted.request_policy.context_compiler)
     }
 
     fn chain_tools(

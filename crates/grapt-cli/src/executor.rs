@@ -359,6 +359,42 @@ async fn embedded_client_mode(
     embedded_client_mode_with(product_binary, service_root, limits, verb, log, None).await
 }
 
+/// The child validates inherited settings, but it cannot see an invalid
+/// ambient value once a per-run override has replaced it.
+fn forward_request_overrides(
+    launch: &mut tokio::process::Command,
+    lens: Option<grapt_types::tool_lens::LensSelection>,
+    compiler: Option<grapt_types::request_cache::ContextCompilerMode>,
+) -> Result<(), CommandFailure> {
+    use grapt_types::request_cache::{
+        ContextCompilerMode, InvalidContextCompilerMode, CONTEXT_COMPILER_ENV,
+    };
+    use grapt_types::tool_lens::{InvalidLensSelection, LensSelection, TOOL_LENS_ENV};
+    if let Some(selection) = lens {
+        if let Some(raw) = std::env::var_os(TOOL_LENS_ENV) {
+            raw.to_str()
+                .ok_or(InvalidLensSelection)
+                .and_then(str::parse::<LensSelection>)
+                .map_err(|error| {
+                    CommandFailure::caused_by(ExitClass::Usage, error).context(TOOL_LENS_ENV)
+                })?;
+        }
+        launch.env(TOOL_LENS_ENV, selection.as_str());
+    }
+    if let Some(mode) = compiler {
+        if let Some(raw) = std::env::var_os(CONTEXT_COMPILER_ENV) {
+            raw.to_str()
+                .ok_or(InvalidContextCompilerMode)
+                .and_then(ContextCompilerMode::parse_setting)
+                .map_err(|error| {
+                    CommandFailure::caused_by(ExitClass::Usage, error).context(CONTEXT_COMPILER_ENV)
+                })?;
+        }
+        launch.env(CONTEXT_COMPILER_ENV, mode.as_str());
+    }
+    Ok(())
+}
+
 async fn embedded_client_mode_with(
     product_binary: std::path::PathBuf,
     service_root: std::path::PathBuf,
@@ -382,12 +418,7 @@ async fn embedded_client_mode_with(
         .map_err(|error| CommandFailure::caused_by(ExitClass::Child, error))?;
     let mut launch = tokio::process::Command::new(server.binary());
     grapt_service::launcher_environment::scrub(launch.as_std_mut());
-    if let Some(mode) = context_compiler {
-        launch.env(
-            grapt_types::request_cache::CONTEXT_COMPILER_ENV,
-            mode.as_str(),
-        );
-    }
+    forward_request_overrides(&mut launch, None, context_compiler)?;
     let mut child = launch
         .env(migration.name(), migration.as_str())
         .arg(verb)

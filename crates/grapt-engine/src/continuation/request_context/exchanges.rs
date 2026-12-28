@@ -472,7 +472,7 @@ impl RecordedExchange<'_> {
         });
         let disposition =
             crate::tool_lens::replay_disposition(origin, &tool, active_lens, host.builtin_tools());
-        let provider_output = provider_output(host, &tool, permission, call, output)?;
+        let provider_output = provider_output(host, &tool, permission, call, output, active_lens)?;
         // Both a native result and a cross-lens factual note occupy output.seq.
         // Either may be the only warning the model sees for this terminal.
         if output.failure_reason == Some(grapt_types::ToolFailureReason::EffectUnknown) {
@@ -542,7 +542,19 @@ fn provider_output(
     permission: Option<&PermissionCall>,
     call: &StoredCall,
     output: &StoredOutput,
+    active_lens: Option<&crate::tool_lens::ActiveReplayLens>,
 ) -> Result<CodexInputItem, ContextError> {
+    if tool.as_str() == "edit"
+        && output.failure_reason == Some(grapt_types::ToolFailureReason::EffectFailed)
+    {
+        if let Some(lens) = active_lens {
+            return Ok(CodexInputItem::ToolOutput {
+                call: output.call.clone(),
+                output: edit_failure_text(&output.output, &lens.vocabulary),
+                is_error: true,
+            });
+        }
+    }
     let receipt = (is_native_image_receipt(
         tool.as_str(),
         call.execution,
@@ -578,8 +590,39 @@ fn provider_output(
     })
 }
 
+fn edit_failure_text(
+    original: &CodexToolText,
+    vocabulary: &crate::tool_lens::LensVocabulary,
+) -> CodexToolText {
+    // A longer wire spelling must never make previously valid history unreadable.
+    let projected = original
+        .as_str()
+        .split_once('\n')
+        .and_then(|(header, cause)| {
+            let cause = vocabulary.project_edit_failure(cause)?;
+            CodexToolText::try_new(format!("{header}\n{cause}")).ok()
+        });
+    projected.unwrap_or_else(|| original.clone())
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn edit_failure_at_the_text_limit_keeps_the_recorded_output(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use grapt_provider::{CodexToolText, MAX_CODEX_TOOL_TEXT_BYTES};
+        let vocabulary = crate::tool_lens::LensVocabulary::from_pairs([("edit", "Replace")])?;
+        let mut text = String::from("Tool failed: EffectFailed\nedit old_text not found in ");
+        let short = CodexToolText::try_new(text.clone())?;
+        assert!(super::edit_failure_text(&short, &vocabulary)
+            .as_str()
+            .contains("Replace old_text"));
+        text.push_str(&"a".repeat(MAX_CODEX_TOOL_TEXT_BYTES - text.len()));
+        let full = CodexToolText::try_new(text)?;
+        assert_eq!(super::edit_failure_text(&full, &vocabulary), full);
+        Ok(())
+    }
+
     #[test]
     fn a_record_fence_takes_the_first_number_its_texts_leave_free() {
         for (text, fence) in [

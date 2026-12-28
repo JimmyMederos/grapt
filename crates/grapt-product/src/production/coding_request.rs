@@ -52,26 +52,21 @@ impl ProductPlan {
         }
     }
 
-    /// Validate `GRAPT_TOOL_LENS` and resolve what a fresh Session on `target`
-    /// would pin, before any instruction refresh writes `core/tool-lens`.
-    fn validated_lens_choice(
-        &self,
-        target: &ResolvedModelTarget,
-    ) -> Result<crate::instructions::LensChoice, PlanRefusal> {
-        use grapt_types::tool_lens::{HostShell, LensSelection, TOOL_LENS_ENV};
+    /// The choice for a new session or an automatic cross-family move.
+    fn lens_choice(&self, target: &ResolvedModelTarget) -> crate::instructions::LensChoice {
+        use grapt_types::tool_lens::{HostShell, LensSelection};
         let host = HostShell::current_default();
-        let raw_env = std::env::var(TOOL_LENS_ENV).ok();
-        let selection = crate::tools::selection::parse_tool_lens_env(raw_env.as_deref())?;
+        let selection = self.tool_lens;
         let family = grapt_engine::tool_lens::classify_model_family(
             target.model_ref().provider().as_str(),
             target.model_ref().model().as_str(),
             None,
         );
-        Ok(crate::instructions::LensChoice {
+        crate::instructions::LensChoice {
             pin: grapt_engine::tool_lens::resolve_pin(selection, family, host, true),
             family,
             auto: selection == LensSelection::Auto,
-        })
+        }
     }
 
     /// Compile the active ToolLens for this request, honoring the Session's
@@ -112,7 +107,7 @@ impl ProductPlan {
         // Judge every offered definition BEFORE the instruction epoch freezes
         // it, so an unusable tool never enters durable state and never fails a
         // turn. Each exclusion is reported once per catalog revision.
-        let lens = self.validated_lens_choice(target)?;
+        let lens = self.lens_choice(target);
         let mut excluded = self.offerings.withheld_by_catalog();
         let offered = self.offerings.eligible_offered(&mut excluded)?;
         let instructions = self.refresh_instructions(&offered, lens)?;

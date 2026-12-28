@@ -383,6 +383,15 @@ impl LensVocabulary {
             .map_or(canonical_param, String::as_str)
     }
 
+    /// Translate only the product-authored lead, never a file name that
+    /// happens to contain the same words.
+    pub fn project_edit_failure(&self, cause: &str) -> Option<String> {
+        let rest = cause.strip_prefix("edit old_text ")?;
+        let tool = self.name_for(EDIT_TOOL);
+        let anchor = self.wire_param_for(EDIT_TOOL, "old_text");
+        (tool != EDIT_TOOL || anchor != "old_text").then(|| format!("{tool} {anchor} {rest}"))
+    }
+
     /// Whether `canonical_param` is explicitly registered in this lens's
     /// parameter mapping for `canonical_tool` (e.g. `subagent.agent_type`
     /// injected only on `anthropic@1`, never on `canonical@1`).
@@ -654,6 +663,7 @@ impl LensDiagnostics {
 }
 
 mod compile;
+pub(crate) use compile::diagnostic_spellings;
 pub use compile::{CompiledLens, LensDropPolicy};
 
 #[cfg(test)]
@@ -669,6 +679,22 @@ mod tests {
             input_schema: r#"{"type":"object","properties":{}}"#.to_owned(),
             input_format: ToolInputFormat::Json,
         }
+    }
+
+    #[test]
+    fn edit_failure_projects_the_current_tool_and_anchor_only() -> Result<(), ToolLensError> {
+        let vocabulary = LensVocabulary::from_pairs([("edit", "Replace")])?
+            .with_tool_param_renames("edit", &[("old_text", "Target")]);
+        let cause = "edit old_text not found in edit old_text file";
+        assert_eq!(
+            vocabulary.project_edit_failure(cause).as_deref(),
+            Some("Replace Target not found in edit old_text file")
+        );
+        assert_eq!(
+            LensVocabulary::canonical().project_edit_failure(cause),
+            None
+        );
+        Ok(())
     }
 
     #[test]

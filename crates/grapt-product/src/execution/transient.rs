@@ -42,6 +42,8 @@ pub(crate) enum TransientGenerationError {
     #[error("{0}")]
     Cache(#[from] crate::cache_scope::CacheAffinityError),
     #[error("{0}")]
+    RequestSetting(#[from] super::location::RequestSettingError),
+    #[error("{0}")]
     CacheTtl(#[from] crate::prompt_cache_ttl::PromptCacheTtlError),
     #[error("{0}")]
     HttpsProxy(#[from] crate::https_proxy::HttpsProxyConfigError),
@@ -125,6 +127,8 @@ impl LiveExecutor {
         let conversation_cache = self.location.conversation_cache(&sources, &record)?;
         let _ = crate::https_proxy::read(&self.location.service_root)?;
         let providers = self.location.provider_snapshot()?;
+        let policy_settings =
+            super::location::request_policy(&sources, providers.targets.0.request_overrides())?;
         let selected = record.model.clone().unwrap_or_else(|| {
             serde_json::json!({
                 "providerID":providers.configured_provider.as_str(),
@@ -167,6 +171,7 @@ impl LiveExecutor {
             step,
         )
         .with_codex_session(session.clone())
+        .with_tool_lens(policy_settings.tool_lens)
         .with_conversation_cache(conversation_cache)
         .with_policy(policy);
         if side_question {

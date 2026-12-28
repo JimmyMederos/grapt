@@ -326,7 +326,7 @@ pub struct InvalidLensSelection;
 impl fmt::Display for InvalidLensSelection {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(
-            "tool lens must be auto, canonical, anthropic, openai, openai-shell, google, or muse",
+            "expected auto, off, canonical, anthropic, google, muse, openai, or openai-shell",
         )
     }
 }
@@ -337,13 +337,16 @@ impl FromStr for LensSelection {
     type Err = InvalidLensSelection;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
-        if value == "auto" {
-            return Ok(Self::Auto);
+        match value.trim() {
+            "auto" => Ok(Self::Auto),
+            "off" => Ok(Self::Pinned(LensId::Canonical)),
+            name => name
+                .parse::<LensId>()
+                .ok()
+                .map(Self::Pinned)
+                .filter(|selection| selection.is_available())
+                .ok_or(InvalidLensSelection),
         }
-        value
-            .parse::<LensId>()
-            .map(Self::Pinned)
-            .map_err(|_| InvalidLensSelection)
     }
 }
 

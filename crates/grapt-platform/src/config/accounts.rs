@@ -171,6 +171,7 @@ pub(super) fn legacy_catalog(
     let primary = primary_account(resolution, provider, routing)?;
     let secondary = secondary_accounts(resolution, &primary)?;
     Ok(CatalogSpec {
+        request_overrides: super::derive::request_overrides()?,
         service_tier: service_tier(resolution)?,
         fallback_chain: fallback_chain(resolution)?,
         managed_connections: false,

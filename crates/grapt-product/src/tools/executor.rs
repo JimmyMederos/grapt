@@ -395,13 +395,17 @@ impl Dispatch {
                 Err(error) => ToolExecutionTerminal::capture_failed(error),
             },
             Err(mut failure) => {
-                failure.detail = native_failure::format_for_lens(
-                    &self.tool,
-                    false,
-                    &failure.detail,
-                    &self.workspace.credential_environment,
-                    &self.vocabulary,
-                );
+                // Edit diagnostics are canonical in the artifact. Each replay
+                // renders the anchor in its own active vocabulary.
+                if self.tool != EDIT_TOOL {
+                    failure.detail = native_failure::format_for_lens(
+                        &self.tool,
+                        false,
+                        &failure.detail,
+                        &self.workspace.credential_environment,
+                        &self.vocabulary,
+                    );
+                }
                 match if sensitive_output {
                     artifacts.capture_sensitive(std::io::Cursor::new(failure.detail.into_bytes()))
                 } else {

@@ -105,32 +105,6 @@ fn lens_drop_policy(
     }
 }
 
-/// Parse `GRAPT_TOOL_LENS`, failing loudly on unrecognized or not-yet-available
-/// model-specific lens selections instead of silently falling back to canonical.
-pub(crate) fn parse_tool_lens_env(
-    raw: Option<&str>,
-) -> Result<grapt_types::tool_lens::LensSelection, grapt_runtime::PlanRefusal> {
-    use grapt_types::tool_lens::{LensSelection, TOOL_LENS_ENV};
-    let Some(value) = raw else {
-        return Ok(LensSelection::Auto);
-    };
-    let selection = value.parse::<LensSelection>().map_err(|_| {
-        grapt_runtime::PlanRefusal::new(
-            format!("{TOOL_LENS_ENV} must be auto, canonical, anthropic, google, muse, openai, or openai-shell; got `{value}`"),
-            None,
-        )
-    })?;
-    if !selection.is_available() {
-        return Err(grapt_runtime::PlanRefusal::new(
-            format!(
-                "{TOOL_LENS_ENV}=`{value}` is not yet available; currently only `auto`, `canonical`, `anthropic`, `google`, `muse`, `openai`, and `openai-shell` are supported"
-            ),
-            None,
-        ));
-    }
-    Ok(selection)
-}
-
 #[cfg(test)]
 pub(crate) fn offered_definitions(
     family: ProtocolFamily,

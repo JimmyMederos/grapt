@@ -394,6 +394,7 @@ impl LocationRuntime for LiveLocation {
 
 /// What the chain's synchronous refusals established, for open_chain.
 struct Preflight {
+    request_policy: grapt_config::request_policy::RequestPolicy,
     providers: Arc<LiveProviders>,
     record: grapt_session::SessionRecord,
     compaction: grapt_extensions::compaction_config::CompactionSettings,

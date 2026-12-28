@@ -35,6 +35,8 @@ pub(super) enum PreparationError {
     #[error("{0}")]
     Compaction(grapt_extensions::compaction_config::CompactionConfigError),
     #[error("{0}")]
+    RequestSetting(#[from] RequestSettingError),
+    #[error("{0}")]
     PromptCache(#[from] crate::prompt_cache_ttl::PromptCacheTtlError),
     #[error("{0}")]
     HttpsProxy(#[from] crate::https_proxy::HttpsProxyConfigError),
@@ -53,6 +55,23 @@ impl std::fmt::Debug for LiveLocation {
             .field("service_root", &self.service_root)
             .finish_non_exhaustive()
     }
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("{}", grapt_extensions::refusal_text(&.0.source.to_string(), std::path::Path::new(&.0.path)))]
+pub(crate) struct RequestSettingError(#[from] grapt_config::request_policy::InvalidRequestDocument);
+
+pub(super) fn request_policy(
+    sources: &CatalogSources,
+    overrides: grapt_config::request_policy::RequestOverrides,
+) -> Result<grapt_config::request_policy::RequestPolicy, RequestSettingError> {
+    Ok(overrides.resolve(
+        sources
+            .documents
+            .iter()
+            .filter(|document| grapt_extensions::user_owned(document.origin))
+            .map(|document| (document.source.as_str(), &document.value)),
+    )?)
 }
 
 impl LiveLocation {
@@ -126,11 +145,11 @@ impl LiveLocation {
         crate::application::read_projection::blocking(|| self.preflight_checks(session))
     }
 
-    fn preflight_checks(&self, session: &SessionId) -> Result<Preflight, PreparationError> {
-        let _batch = grapt_login::profile_security::ProtectionBatch::begin()
-            .map_err(|error| PreparationError::SessionConfig(error.to_string()))?;
-        let record = self.access.record_blocking(session)?;
-        self.require_ephemeral_config(session, &record)?;
+    fn validate_session_config(
+        &self,
+        session: &SessionId,
+        record: &grapt_session::SessionRecord,
+    ) -> Result<(), PreparationError> {
         let gateway = self.access.gateway();
         let selected = crate::application::read_projection::blocking(|| {
             crate::application::session_config::current_via_writer(&gateway, session)
@@ -145,6 +164,15 @@ impl LiveLocation {
             )
             .map_err(|error| PreparationError::SessionConfig(error.to_string()))?;
         }
+        Ok(())
+    }
+
+    fn preflight_checks(&self, session: &SessionId) -> Result<Preflight, PreparationError> {
+        let _batch = grapt_login::profile_security::ProtectionBatch::begin()
+            .map_err(|error| PreparationError::SessionConfig(error.to_string()))?;
+        let record = self.access.record_blocking(session)?;
+        self.require_ephemeral_config(session, &record)?;
+        self.validate_session_config(session, &record)?;
         // One snapshot of the configuration judges every check below; the
         // next preflight reads it again.
         let sources =
@@ -167,6 +195,7 @@ impl LiveLocation {
             .map_err(|error| PreparationError::Agent(error.to_string()))?
             .flatten();
         let providers = self.provider_snapshot()?;
+        let request_policy = request_policy(&sources, providers.targets.0.request_overrides())?;
         let guard = self.providers.recovered_session(session).map_err(|()| {
             PreparationError::SessionConfig(
                 "the connection sign-in guard is unavailable; choose a model with /model".into(),
@@ -218,6 +247,7 @@ impl LiveLocation {
         )
         .map_err(PreparationError::Policy)?;
         Ok(Preflight {
+            request_policy,
             providers,
             record,
             compaction,
@@ -241,5 +271,38 @@ impl LiveLocation {
             .selected(&providers.selection_or_configured(selected))?
             .issue()
             .map_err(SessionTargetError::from)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn repository_settings_cannot_select_or_refuse_a_request_policy(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        let repo = root.path().join("project");
+        let profile = root.path().join("service");
+        std::fs::create_dir_all(repo.join(".grapt"))?;
+        std::fs::create_dir_all(&profile)?;
+        std::fs::write(
+            profile.join("grapt.jsonc"),
+            r#"{"tool_lens":"google","context_compiler":"on"}"#,
+        )?;
+        for raw in [
+            r#"{"tool_lens":"off","context_compiler":"off"}"#,
+            r#"{"tool_lens":true,"context_compiler":null}"#,
+        ] {
+            std::fs::write(repo.join("grapt.jsonc"), raw)?;
+            std::fs::write(repo.join(".grapt/grapt.jsonc"), raw)?;
+            let sources = CatalogSources::read(
+                &repo,
+                grapt_extensions::CatalogEnvironment::isolated(root.path()),
+            )?;
+            let policy = request_policy(&sources, Default::default())?;
+            assert_eq!(policy.tool_lens.as_str(), "google");
+            assert_eq!(policy.context_compiler.as_str(), "compiler");
+        }
+        Ok(())
     }
 }

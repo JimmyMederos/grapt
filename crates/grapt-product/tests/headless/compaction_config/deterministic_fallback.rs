@@ -365,3 +365,29 @@ fn context_compiler_cli_flag_persists_durable_mode_over_ambient_env(
     }
     Ok(())
 }
+
+#[test]
+fn user_compiler_setting_reaches_durable_accounting_without_an_environment_override(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let _journey = process_journey_custody();
+    let root = root("compiler-profile");
+    let _cleanup = terminal_coordination::RootCleanup(root.clone());
+    prepare(&root, 120_000);
+    let profile = root.join("grapt.jsonc");
+    let mut config: serde_json::Value = serde_json::from_slice(&fs::read(&profile)?)?;
+    config["context_compiler"] = "on".into();
+    fs::write(profile, config.to_string())?;
+    let provider = ProviderFixture::start(vec![Script::SuccessText("ok")]);
+    let mut child = process_fixture::spawn_with(&root, provider.address, &[]);
+    let address = await_ready(&root, &mut child);
+    let session = create(address);
+    send_prompt(address, &session, "msg_compiler_profile", "hello");
+    permission_residuals::wait_session_idle(address, &session);
+    child.stop_after_witness(&root);
+    let usage = usage_report(&root, &session, "baseline")?;
+    assert_eq!(
+        usage["compaction_recovery"]["diagnostics"]["mode"],
+        "compiler"
+    );
+    Ok(())
+}
