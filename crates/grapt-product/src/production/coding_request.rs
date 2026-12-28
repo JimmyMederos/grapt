@@ -114,28 +114,29 @@ impl ProductPlan {
         let mut excluded = self.offerings.withheld_by_catalog();
         let mut offered = self.offerings.eligible_offered(&mut excluded)?;
         let instructions = self.refresh_instructions(&mut offered, lens)?;
+        let instructions = instructions.as_ref();
+        let catalog = self.offerings.session_catalog(instructions, &offered);
         let (mut compiled_lens, mut tools, excluded_replacements) =
-            self.request_tools(lens, instructions.as_ref(), &offered, &mut excluded)?;
+            self.request_tools(lens, instructions, catalog, &mut excluded)?;
         let muse_reasoning = self.sync_active_lens(&compiled_lens, target, &tools);
         let web_search = self.offered_web_search();
         let mut epochs = matches!(&self.context, PlanContext::Durable(_))
             && (!self.route.family.is_anthropic()
                 || grapt_provider::supports_anthropic_system_updates(target.model_ref()));
         let native_epoch_candidate = epochs && self.route.family.is_anthropic();
-        let epoch_update = self.record_next_epoch(instructions.as_ref(), epochs);
-        self.record_envelope(
+        let epoch_update = self.record_envelope(
             target,
-            instructions.as_ref(),
-            &tools,
+            instructions,
+            (&compiled_lens, &tools, catalog),
             &web_search,
             muse_reasoning,
-            epoch_update,
+            epochs,
         );
         self.set_trim_floor()?;
         let (history, context, protected_from, indices, overlay) = self.planned_history(
             step,
             target,
-            instructions.as_ref(),
+            instructions,
             &mut epochs,
             native_epoch_candidate,
         )?;
@@ -143,7 +144,7 @@ impl ProductPlan {
             (history, overlay),
             protected_from,
             indices,
-            instructions.as_ref(),
+            instructions,
             epochs,
             native_epoch_candidate && !epochs,
         )?;
@@ -156,9 +157,10 @@ impl ProductPlan {
         boundary.overlay.extend(epoch_update.iter().cloned());
         self.append_continuation_cues(&mut input, &mut boundary.overlay);
         self.prepare_context_hook(target, &mut input, &mut tools, &mut boundary)?;
+        let reserved = usize::from(web_search.is_some());
         let (final_vocab, force_reasoning_content) = self.finalize_post_hook_tools(
-            (lens, instructions.as_ref(), target),
-            (excluded_replacements, usize::from(web_search.is_some())),
+            (lens, instructions, target),
+            (excluded_replacements, reserved, catalog),
             (&mut compiled_lens, &mut tools, &mut excluded),
         )?;
         // What a compaction of this request rebuilds names `read_history`
@@ -195,7 +197,7 @@ impl ProductPlan {
             input,
             tools,
             web_search,
-            instructions: instructions.as_ref(),
+            instructions,
             epochs,
             force_reasoning_content,
         })?;

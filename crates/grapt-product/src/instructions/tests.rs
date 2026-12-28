@@ -1513,28 +1513,40 @@ fn stateengine_tracks_the_effective_lens_and_an_upgrade_keeps_the_old_base() -> 
     Ok(())
 }
 
-#[test]
-fn pending_peer_schemas_are_sized_once_in_the_rebuilt_header() -> TestResult {
+fn sized_catalog(
+    fixture: &Fixture,
+    published: grapt_extensions::mcp::PublishedTools,
+) -> TestResult<(Vec<grapt_provider::ToolDefinition>, u64)> {
     use crate::continuation::admission::DiagnosisSlot;
     use grapt_provider::ProtocolFamily::ChatGptCodex;
+    let slot = DiagnosisSlot::default();
+    let route = (
+        ChatGptCodex,
+        crate::production::tests::projection_targets(ChatGptCodex)?,
+    );
+    let request = plan_in(fixture, published, route, None, slot.clone(), false)?;
+    let size = slot
+        .rebuilt_wire_bytes(&[])
+        .map_err(|e| format!("{e:?}"))?
+        .ok_or("size")?;
+    Ok((request.tools().to_vec(), size))
+}
+
+fn atlas_schema(bytes: usize) -> Vec<grapt_provider::ToolDefinition> {
+    let mut tools =
+        catalog(&serde_json::json!({"type":"object","description":"x".repeat(bytes)}).to_string());
+    tools[0].name = "stateengine_atlas".into();
+    tools
+}
+
+#[test]
+fn pending_peer_schemas_are_sized_once_in_the_rebuilt_header() -> TestResult {
     let fixture = Fixture::new()?;
-    let sized = |bytes| -> TestResult<_> {
-        let slot = DiagnosisSlot::default();
-        let route = (
-            ChatGptCodex,
-            crate::production::tests::projection_targets(ChatGptCodex)?,
-        );
-        let mut tools = catalog(
-            &serde_json::json!({"type":"object","description":"x".repeat(bytes)}).to_string(),
-        );
-        tools[0].name = "stateengine_atlas".into();
-        let live = publication("stateengine", tools, false)?;
-        let request = plan_in(&fixture, live, route, None, slot.clone(), false)?;
-        let size = slot
-            .rebuilt_wire_bytes(&[])
-            .map_err(|e| format!("{e:?}"))?
-            .ok_or("size")?;
-        Ok((request.tools().to_vec(), size))
+    let sized = |bytes| {
+        sized_catalog(
+            &fixture,
+            publication("stateengine", atlas_schema(bytes), false)?,
+        )
     };
     let absent = plan_published(&fixture, Default::default())?;
     let (pending, small) = sized(80)?;
@@ -1549,6 +1561,38 @@ fn pending_peer_schemas_are_sized_once_in_the_rebuilt_header() -> TestResult {
     let (held, grown) = sized(16080)?;
     assert_eq!(held, current);
     assert_eq!(grown - actual, 8000);
+    Ok(())
+}
+
+#[test]
+fn compaction_sizes_the_plugin_unshadowed_by_a_departing_peer() -> TestResult {
+    use grapt_provider::tool_eligibility::MAX_REQUEST_TOOLS;
+    let fixture = Fixture::new()?;
+    let peer = publication("stateengine", atlas_schema(80), false)?;
+    let pinned = plan_published(&fixture, peer)?.tools;
+    let plugin = |bytes, ahead| {
+        let mut live = grapt_extensions::mcp::PublishedTools::default();
+        for index in 0..ahead {
+            let mut tool = catalog("{}").remove(0);
+            tool.name = format!("plugin_{index}");
+            live.definitions.push(tool);
+        }
+        live.definitions.extend(atlas_schema(bytes));
+        sized_catalog(&fixture, live)
+    };
+    let (small, before) = plugin(80, 0)?;
+    let (large, projected) = plugin(32080, 0)?;
+    assert_eq!(small, pinned);
+    assert_eq!(large, pinned);
+    assert_eq!(projected - before, 32000);
+
+    // The replacement moves behind the other plugins and can lose its slot.
+    let full = MAX_REQUEST_TOOLS + 1 - pinned.len();
+    assert_eq!(plugin(80, full)?.1, plugin(32080, full)?.1);
+    compact(&fixture, "evt_plugin_schema", 2000)?;
+    let (active, actual) = plugin(32080, 0)?;
+    assert_ne!(active, pinned);
+    assert_eq!(actual - plugin(80, 0)?.1, projected - before);
     Ok(())
 }
 

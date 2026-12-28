@@ -321,8 +321,8 @@ impl super::diagnosis::DiagnosisState {
             .or(self.sizing.as_ref())
             .or(self.envelope.as_ref())?
             .clone();
-        if let Some(replacement) = &self.tool_replacement {
-            replacement.apply(&mut coding.request);
+        if let Some(tools) = &self.next_tools {
+            coding.request.tools_mut().clone_from(tools);
         }
         let input = input_mut(&mut coding.request);
         // A start past the input is refused when the history is replaced.

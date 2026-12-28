@@ -187,6 +187,23 @@ impl ToolOfferings {
         restrictions
     }
 
+    pub(super) fn session_catalog<'a>(
+        &self,
+        instructions: Option<&'a crate::instructions::PreparedInstructions>,
+        offered: &'a [ToolDefinition],
+    ) -> &'a [ToolDefinition] {
+        let frozen = instructions.and_then(|i| i.tools.frozen.as_deref());
+        if self.published.refresh_failed {
+            frozen.unwrap_or_default()
+        } else {
+            // A newly available peer or a list change can change membership
+            // even after reopening a Session with an old empty header.
+            frozen
+                .filter(|prior| same_membership(prior, offered))
+                .unwrap_or(offered)
+        }
+    }
+
     /// Assemble built-ins, frozen or offered MCP catalog, and live routes,
     /// applying shell description override, permission withholding, and
     /// text-only suppression.
@@ -194,8 +211,8 @@ impl ToolOfferings {
         &self,
         builtins: &[ToolDefinition],
         vocabulary: &grapt_engine::tool_lens::LensVocabulary,
-        instructions: Option<&crate::instructions::PreparedInstructions>,
-        offered: &[ToolDefinition],
+        stateengine: Option<&[ToolDefinition]>,
+        catalog: &[ToolDefinition],
         excluded: &mut Vec<(String, &'static str)>,
     ) -> Vec<ToolDefinition> {
         let mut tools = builtins.to_vec();
@@ -205,18 +222,6 @@ impl ToolOfferings {
         ) {
             tool.description = Some(description.clone());
         }
-        let frozen = instructions.and_then(|instructions| instructions.tools.frozen.as_deref());
-        let stateengine =
-            instructions.and_then(|instructions| instructions.tools.stateengine.as_deref());
-        let catalog = if self.published.refresh_failed {
-            frozen.unwrap_or_default()
-        } else {
-            // A newly available peer or a list change can change membership
-            // even after reopening a Session with an old empty header.
-            frozen
-                .filter(|prior| same_membership(prior, offered))
-                .unwrap_or(offered)
-        };
         let pinned = stateengine.unwrap_or_default();
         let mut unshadowed = |tool: &&ToolDefinition| {
             if pinned.iter().any(|held| held.name == tool.name) {

@@ -115,23 +115,8 @@ pub(super) struct DiagnosisState {
     /// What this plan's leading instructions grow by once a compaction begins
     /// the next instruction epoch.
     pub(super) prefix_growth: Vec<CodexInputItem>,
-    pub(super) tool_replacement: Option<ToolReplacement>,
-}
-
-/// A subset of the tools header that changes at the next epoch. Apply
-/// only to a sizing copy, never the request a provider actually received.
-#[derive(Clone)]
-pub(super) struct ToolReplacement {
-    names: std::collections::BTreeSet<String>,
-    next: Vec<ToolDefinition>,
-}
-
-impl ToolReplacement {
-    pub(super) fn apply(&self, request: &mut ProviderRequest) {
-        let tools = request.tools_mut();
-        tools.retain(|tool| !self.names.contains(&tool.name));
-        tools.extend_from_slice(&self.next);
-    }
+    /// The complete reconciled header after compaction, for sizing only.
+    pub(super) next_tools: Option<Vec<ToolDefinition>>,
 }
 
 /// The history a coding request can carry: nothing after the Session head
@@ -479,16 +464,8 @@ impl DiagnosisSlot {
         super::lock(&self.0).prefix_growth = growth;
     }
 
-    pub fn record_tool_replacement(&self, prior: &[ToolDefinition], next: &[ToolDefinition]) {
-        let names = prior
-            .iter()
-            .chain(next)
-            .map(|tool| tool.name.clone())
-            .collect();
-        super::lock(&self.0).tool_replacement = Some(ToolReplacement {
-            names,
-            next: next.to_vec(),
-        });
+    pub fn record_next_tools(&self, tools: Vec<ToolDefinition>) {
+        super::lock(&self.0).next_tools = Some(tools);
     }
 
     /// The admitted count this plan judged its request by, never a margin
