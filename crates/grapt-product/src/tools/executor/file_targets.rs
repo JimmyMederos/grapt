@@ -1,4 +1,5 @@
 //! Read, prepare and publish the files an effect target names.
+use super::formatted::Published;
 use super::*;
 
 /// The checkpoint, formatter and diagnostics contexts a file effect runs under.
@@ -36,7 +37,7 @@ impl Dispatch {
 
     /// The contexts a file effect runs under. Formatter and diagnostics
     /// settings load only for a mutation.
-    async fn file_contexts<'a>(&'a self, call: &'a CallInput, mutation: bool) -> FileContexts<'a> {
+    async fn file_contexts<'a>(&'a self, call: &'a CallInput) -> FileContexts<'a> {
         let service = self.extensions.plugins.service_root();
         let checkpoint = self
             .workspace
@@ -58,13 +59,9 @@ impl Dispatch {
             service,
             credentials: &self.workspace.credential_environment,
             process_owner: Some((&self.workspace.terminals, &self.scope.session)),
-            settings: if mutation {
-                crate::application::read_projection::blocking(|| {
-                    formatting::Settings::load(&self.workspace.root, service)
-                })
-            } else {
-                Ok(formatting::Settings::default())
-            },
+            settings: crate::application::read_projection::blocking(|| {
+                formatting::Settings::load(&self.workspace.root, service)
+            }),
             cancellation: &call.cancellation,
         };
         let diagnostics = diagnostics::Context {
@@ -74,11 +71,7 @@ impl Dispatch {
             pool: &self.workspace.terminals.language_servers,
             consent: &call.language_servers,
             private: call.private.clone(),
-            settings: if mutation {
-                diagnostics::Settings::load_async(&self.workspace.root, service).await
-            } else {
-                Ok(diagnostics::Settings::default())
-            },
+            settings: diagnostics::Settings::load_async(&self.workspace.root, service).await,
             cancellation: &call.cancellation,
         };
         FileContexts {
@@ -106,11 +99,11 @@ impl Dispatch {
         prepared: Result<coding::file_effects::PreparedFile, mcp_call::EffectFailure>,
         external: bool,
         call: &CallInput,
-    ) -> Result<Vec<u8>, mcp_call::EffectFailure> {
+    ) -> Result<Published, mcp_call::EffectFailure> {
         match prepared {
-            Ok(file) if external => self.run_external_file(file).await,
+            Ok(file) if external => self.run_external_file(file).await.map(Published::external),
             Ok(file) => {
-                let contexts = self.file_contexts(call, true).await;
+                let contexts = self.file_contexts(call).await;
                 super::formatted::run_file_formatted(
                     contexts.checkpoint,
                     &self.workspace.root,
@@ -121,21 +114,6 @@ impl Dispatch {
                 .await
             }
             Err(failure) => Err(failure),
-        }
-    }
-
-    fn annotate_undo(
-        &self,
-        output: Result<Vec<u8>, mcp_call::EffectFailure>,
-        external: bool,
-        mutation: bool,
-    ) -> Result<Vec<u8>, mcp_call::EffectFailure> {
-        if external {
-            output.and_then(coding::checkpoints::without_undo_external)
-        } else if self.workspace.ephemeral && mutation {
-            output.and_then(coding::checkpoints::without_undo)
-        } else {
-            output
         }
     }
 
@@ -167,9 +145,11 @@ impl Dispatch {
                 }
             })
             .await?;
-        let output = self.publish_file(prepared, external, call).await;
-        let output = self.annotate_undo(output, external, true);
-        read_awareness::prepend_stale_notice(output, stale)
+        self.publish_file(prepared, external, call).await?.finish(
+            &self.workspace.root,
+            self.workspace.ephemeral,
+            stale,
+        )
     }
 
     pub(super) async fn coding(
@@ -177,22 +157,9 @@ impl Dispatch {
         expected: &coding::CodingTarget,
         call: &CallInput,
     ) -> Result<Vec<u8>, mcp_call::EffectFailure> {
-        let mutation = matches!(
-            expected,
-            coding::CodingTarget::Patch(_)
-                | coding::CodingTarget::Write { .. }
-                | coding::CodingTarget::Overwrite { .. }
-        );
-        let external_write = match expected {
-            coding::CodingTarget::Write { path, .. }
-            | coding::CodingTarget::Overwrite { path, .. } => {
-                paths::is_outside_workspace(&self.workspace.root, path)
-            }
-            _ => false,
-        };
         let output = match expected {
             coding::CodingTarget::Patch(plan) => {
-                let contexts = self.file_contexts(call, mutation).await;
+                let contexts = self.file_contexts(call).await;
                 super::formatted::run_formatted(
                     contexts.checkpoint,
                     &self.workspace.root,
@@ -203,7 +170,9 @@ impl Dispatch {
                 )
                 .await
             }
-            coding::CodingTarget::Write { .. } | coding::CodingTarget::Overwrite { .. } => {
+            coding::CodingTarget::Write { path, .. }
+            | coding::CodingTarget::Overwrite { path, .. } => {
+                let external_write = paths::is_outside_workspace(&self.workspace.root, path);
                 let target = expected.clone();
                 let prepared = self
                     .off_worker(&call.input, move |root, input| {
@@ -217,28 +186,28 @@ impl Dispatch {
                 let private = call.private.clone().ok_or_else(|| {
                     "credential paths were not checked, so nothing ran".to_owned()
                 })?;
-                read_awareness::run_read_lines(
+                return read_awareness::run_read_lines(
                     self.read_awareness_context(),
                     expected,
                     path,
                     private,
                     &call.input,
                 )
-                .await
+                .await;
             }
             _ => {
                 let private = call.private.clone().ok_or_else(|| {
                     "credential paths were not checked, so nothing ran".to_owned()
                 })?;
-                read_awareness::run_coding_read(
+                return read_awareness::run_coding_read(
                     &self.workspace.root,
                     private,
                     expected,
                     &call.input,
                 )
-                .await
+                .await;
             }
-        };
-        self.annotate_undo(output, external_write, mutation)
+        }?;
+        output.finish(&self.workspace.root, self.workspace.ephemeral, None)
     }
 }

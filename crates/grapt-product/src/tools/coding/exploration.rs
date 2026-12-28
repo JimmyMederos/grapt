@@ -46,10 +46,7 @@ pub(super) fn read_lines(
             output["scopedInstructions"] = scoped
                 .instructions
                 .into_iter()
-                .map(|scoped| match scoped.content {
-                    Ok(content) => serde_json::json!({"path":scoped.path, "content":content}),
-                    Err(reason) => serde_json::json!({"path":scoped.path, "unavailable":reason}),
-                })
+                .map(grapt_extensions::instructions::ScopedInstruction::into_json)
                 .collect();
             if let Ok(encoded) =
                 source_pages::encode_page(&output, structured, start_line, start_column)

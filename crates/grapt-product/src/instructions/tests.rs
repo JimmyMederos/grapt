@@ -176,6 +176,12 @@ fn scc_unavailable_is_not_empty_or_removed() -> TestResult {
     let file = fixture.root.join("project/AGENTS.md");
     std::fs::create_dir(&file)?;
     assert!(fixture.effective.refresh().is_err());
+    assert!(fixture
+        .effective
+        .roots
+        .ambient()?
+        .workspace(&fixture.effective.roots.directory, false)
+        .contains("Root instructions: temporarily unavailable"));
     std::fs::remove_dir(&file)?;
     std::fs::write(&file, "retained while unavailable")?;
     let initial = text(&fixture.effective.refresh()?);
@@ -875,6 +881,94 @@ fn held(fixture: &Fixture, name: &str) -> TestResult<Option<String>> {
     })
 }
 
+#[test]
+fn workspace_is_sampled_for_the_next_epoch_without_changing_the_open_one() -> TestResult {
+    let fixture = Fixture::new()?;
+    let choice = auto_lens(ModelToolFamily::GptCodex);
+    let refresh = |sandboxed_shell| {
+        fixture.effective.refresh_with_catalog(
+            Some((&[], false)),
+            Some(RequestGuidance {
+                mcp: "",
+                stateengine: StateEngine::default(),
+                sandboxed_shell,
+            }),
+            choice,
+        )
+    };
+    let first = refresh(false)?;
+    let facts = || -> TestResult<String> {
+        held(&fixture, "core/workspace")?.ok_or("workspace absent".into())
+    };
+    let initial = facts()?;
+    assert!(initial.contains("Git repository: no") && initial.contains("Root instructions: none"));
+    std::fs::create_dir(fixture.root.join("project/.git"))?;
+    std::fs::write(fixture.root.join("project/AGENTS.md"), "new rule")?;
+    let warm = refresh(true)?;
+    assert_eq!(first.initial, warm.initial);
+    assert_eq!(initial, facts()?);
+    assert!(says(warm.next_epoch(true).0, "Git repository: yes"));
+    assert!(!warm.next_epoch(false).1.is_empty());
+    compact(&fixture, "evt_workspace_compacted", 2_000)?;
+    let compacted = refresh(true)?;
+    let updated = facts()?;
+    assert!(
+        updated.contains("Git repository: yes") && updated.contains("Root instructions: loaded")
+    );
+    assert_eq!(
+        updated.contains("Sandbox: Linux (bwrap)"),
+        cfg!(target_os = "linux")
+    );
+    assert!(says(&compacted.prefix(false, true), &updated));
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_hook_removing_shell_tools_preserves_the_workspace_prefix() -> TestResult {
+    use grapt_provider::{ProtocolFamily::ChatGptCodex, ProviderRequest};
+    let fixture = Fixture::new()?;
+    let request = |filter: bool| -> TestResult<_> {
+        let route = (
+            ChatGptCodex,
+            crate::production::tests::projection_targets(ChatGptCodex)?,
+        );
+        let environment = crate::tools::shell_environment::Environment::read(
+            &fixture.root.join("config"),
+            &fixture.effective.roots.directory,
+            &[],
+        )?;
+        let request = plan_in(
+            &fixture,
+            Default::default(),
+            route,
+            None,
+            Default::default(),
+            |plan| {
+                let plan = plan.with_shell_environment(environment);
+                if filter {
+                    plan.with_hook_tools(|tools| {
+                        tools.retain(|tool| !matches!(tool.name.as_str(), "shell" | "exec_command"))
+                    })
+                } else {
+                    plan
+                }
+            },
+        )?;
+        let ProviderRequest::ChatGptCodex(request) = request else {
+            return Err("wrong family".into());
+        };
+        Ok(request)
+    };
+    let first = request(false)?;
+    let warm = request(true)?;
+    assert!(offers(&first, "shell") || offers(&first, "exec_command"));
+    assert!(!offers(&warm, "shell") && !offers(&warm, "exec_command"));
+    assert!(says(&first.input, "Sandbox: Linux (bwrap)"));
+    assert_eq!(first.input, warm.input);
+    Ok(())
+}
+
 const OLD_BASE: &str = "the base an earlier Grapt recorded";
 
 /// An open Session as an earlier Grapt left it: its own base, no surface.
@@ -882,7 +976,10 @@ fn upgraded(choice: LensChoice) -> TestResult<Fixture> {
     let mut fixture = Fixture::new()?;
     fixture.effective.refresh_with_catalog(None, None, choice)?;
     let base = held_value("core/base", OLD_BASE)?;
-    fixture.record("evt_earlier_grapt", 1_000, vec![base])?;
+    let workspace = SourceObservation::Removed {
+        key: key("core/workspace")?,
+    };
+    fixture.record("evt_earlier_grapt", 1_000, vec![base, workspace])?;
     fixture.effective.interactive = true;
     Ok(fixture)
 }
@@ -906,7 +1003,8 @@ fn an_open_session_keeps_its_base_across_an_upgrade_until_its_lens_or_epoch_chan
         }
         assert_eq!(held(&fixture, "core/base")?.as_deref(), Some(OLD_BASE));
         assert_eq!(held(&fixture, "core/surface")?, None);
-        // A new epoch takes both.
+        assert_eq!(held(&fixture, "core/workspace")?, None);
+        // A new epoch takes all three.
         compact(&fixture, "evt_upgraded_compacted", 2_000)?;
         fixture.effective.refresh_with_catalog(None, None, choice)?;
         assert_eq!(held(&fixture, "core/base")?, base(choice));
@@ -917,6 +1015,7 @@ fn an_open_session_keeps_its_base_across_an_upgrade_until_its_lens_or_epoch_chan
         let fixture = upgraded(choice)?;
         fixture.effective.refresh_with_catalog(None, None, moved)?;
         assert_eq!(held(&fixture, "core/base")?, base(moved));
+        assert!(held(&fixture, "core/workspace")?.is_some());
         assert_eq!(held(&fixture, "core/surface")?.as_deref(), Some(SURFACE));
     }
     // The record keeps its host, but the base follows the shell offered now,
@@ -1002,7 +1101,7 @@ fn a_compaction_is_sized_with_what_its_new_epoch_takes() -> TestResult {
                 route,
                 context,
                 slot.clone(),
-                false,
+                |plan| plan,
             )?;
             let bytes = slot
                 .rebuilt_wire_bytes(&history)
@@ -1473,9 +1572,15 @@ fn stateengine_tracks_the_effective_lens_and_an_upgrade_keeps_the_old_base() -> 
             atlas: Some(tools[0].name.clone()),
             ..Default::default()
         };
-        fixture
-            .effective
-            .refresh_with_catalog(Some((catalog, false)), Some(("", peer)), choice)
+        fixture.effective.refresh_with_catalog(
+            Some((catalog, false)),
+            Some(RequestGuidance {
+                mcp: "",
+                stateengine: peer,
+                sandboxed_shell: false,
+            }),
+            choice,
+        )
     };
     let first = plan_published(&fixture, publication("stateengine", tools.clone(), false)?)?;
     assert!(!offers(&first, &tools[0].name));
@@ -1524,7 +1629,7 @@ fn sized_catalog(
         ChatGptCodex,
         crate::production::tests::projection_targets(ChatGptCodex)?,
     );
-    let request = plan_in(fixture, published, route, None, slot.clone(), false)?;
+    let request = plan_in(fixture, published, route, None, slot.clone(), |plan| plan)?;
     let size = slot
         .rebuilt_wire_bytes(&[])
         .map_err(|e| format!("{e:?}"))?
@@ -1653,13 +1758,22 @@ fn new_text_only_epoch_omits_peer_tools_and_guidance() -> TestResult {
     let mut peer = publication("stateengine", catalog("{}"), false)?;
     peer.instructions
         .insert("stateengine".into(), "peer guidance".into());
-    plan_in(&fixture, peer, route, None, Default::default(), true)?;
+    plan_in(
+        &fixture,
+        peer,
+        route,
+        None,
+        Default::default(),
+        crate::production::ProductPlan::text_only,
+    )?;
     assert_eq!(
         held(&fixture, tool_epoch::STATEENGINE)?.as_deref(),
         Some("[]")
     );
     assert_eq!(held(&fixture, "core/stateengine")?, None);
     assert_eq!(held(&fixture, "core/mcp-guidance")?, None);
+    let facts = held(&fixture, "core/workspace")?.ok_or("workspace absent")?;
+    assert!(facts.contains("Git repository: no") && !facts.contains("bwrap"));
     Ok(())
 }
 
@@ -1672,7 +1786,14 @@ fn plan_published(
         ChatGptCodex,
         crate::production::tests::projection_targets(ChatGptCodex)?,
     );
-    match plan_in(fixture, published, route, None, Default::default(), false)? {
+    match plan_in(
+        fixture,
+        published,
+        route,
+        None,
+        Default::default(),
+        |plan| plan,
+    )? {
         ProviderRequest::ChatGptCodex(request) => Ok(request),
         _ => Err("wrong family".into()),
     }
@@ -1688,7 +1809,7 @@ fn plan_in(
     ),
     durable: Option<crate::continuation::DurableContinuation>,
     slot: crate::continuation::admission::DiagnosisSlot,
-    text_only: bool,
+    configure: impl FnOnce(crate::production::ProductPlan) -> crate::production::ProductPlan,
 ) -> TestResult<grapt_provider::ProviderRequest> {
     use crate::production::ProductPlan;
     use grapt_runtime::{AttemptPlan, HistoryGeneration};
@@ -1712,8 +1833,7 @@ fn plan_in(
         Some(durable) => ProductPlan::new(route, "hello".into(), cache, published, durable, step),
         None => ProductPlan::transient(route, "hello".into(), cache, published, Vec::new(), step),
     };
-    let plan = if text_only { plan.text_only() } else { plan };
-    let mut plan = plan
+    let mut plan = configure(plan)
         .with_admission_diagnosis(slot)
         .with_instructions(instructions);
     let planned = plan

@@ -12,6 +12,7 @@ use grapt_runtime::PlanRefusal;
 pub(super) struct ToolOfferings {
     pub(super) published: Arc<PublishedTools>,
     pub(super) text_only: bool,
+    sandbox_enabled: bool,
     pub(super) policy: Option<crate::permission_preset::ResolvedPolicy>,
     pub(super) shell_description: Option<String>,
     pub(super) stateengine_cli: bool,
@@ -22,6 +23,7 @@ impl super::ProductPlan {
         mut self,
         environment: crate::tools::shell_environment::Environment,
     ) -> Self {
+        self.offerings.sandbox_enabled = environment.sandbox().is_some();
         // Only the resolver-backed launch of this exact server and original
         // tool gets the unqualified name. A configured "atlas" can produce the
         // same wire spelling but never establishes CLI authority.
@@ -46,10 +48,24 @@ impl ToolOfferings {
         Self {
             published,
             text_only: false,
+            sandbox_enabled: false,
             policy: None,
             shell_description: None,
             stateengine_cli: false,
         }
+    }
+
+    pub(super) fn sandboxed_shell(&self, ephemeral: bool) -> bool {
+        use crate::tools::{selection::policy_permits_builtin, EXEC_COMMAND, SHELL_TOOL};
+        // Lenses keep a permitted execution path, possibly under a wire alias.
+        // Plan mode's shell is a native Git inspection instead.
+        self.sandbox_enabled
+            && !self.text_only
+            && self.policy.as_ref().is_none_or(|policy| {
+                policy.mode != grapt_types::SessionMode::Plan
+                    && (policy_permits_builtin(policy, SHELL_TOOL)
+                        || (!ephemeral && policy_permits_builtin(policy, EXEC_COMMAND)))
+            })
     }
 
     /// The definitions the catalog itself withheld never reach `offered`, so
@@ -365,6 +381,30 @@ fn guidance(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn workspace_notice_requires_an_executable_sandboxed_shell() {
+        let mut tools = ToolOfferings::new(Arc::default());
+        assert!(!tools.sandboxed_shell(false));
+        tools.sandbox_enabled = true;
+        assert!(tools.sandboxed_shell(false));
+        tools.text_only = true;
+        assert!(!tools.sandboxed_shell(false));
+        tools.text_only = false;
+        let mut policy = crate::permission_preset::ResolvedPolicy::for_test(
+            grapt_permission::preset::Preset::Maintainer,
+            grapt_types::SessionMode::Implement,
+            grapt_permission::preset::ShellContainment::Contained,
+        );
+        tools.policy = Some(policy.clone().with_agent_tools(&["read"]));
+        assert!(!tools.sandboxed_shell(false));
+        tools.policy = Some(policy.clone().with_agent_tools(&["exec_command"]));
+        assert!(tools.sandboxed_shell(false));
+        assert!(!tools.sandboxed_shell(true));
+        policy.mode = grapt_types::SessionMode::Plan;
+        tools.policy = Some(policy);
+        assert!(!tools.sandboxed_shell(false));
+    }
+
     #[test]
     fn plugin_context_definitions_stay_out_of_the_mcp_epoch() -> Result<(), ToolCatalogError> {
         let mut published = PublishedTools::default();

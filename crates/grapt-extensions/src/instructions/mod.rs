@@ -19,6 +19,7 @@ mod refresh_error;
 mod rules;
 mod source;
 pub mod tool_epoch;
+mod workspace;
 
 pub use builtin_epoch::{BuiltinEpoch, StateEngine};
 pub use epoch::update as epoch_update;
@@ -79,8 +80,8 @@ pub(super) const EPOCH_CONTEXT_BOUND: &str =
 const MAX_FILES: usize = 64;
 const MAX_FILE_BYTES: usize = 65_536;
 pub const MAX_INSTRUCTION_BYTES: usize = 1_048_576;
-/// Aggregate bound for scoped instructions attached to one read.
-const MAX_SCOPED_BYTES: usize = 65_536;
+/// Aggregate content bound across all files in one tool result.
+pub const MAX_SCOPED_BYTES: usize = 65_536;
 
 /// The discovery order is the oracle's (most specific first), so the model is
 /// told which scope wins rather than left to infer it from position.
@@ -95,6 +96,11 @@ const PRECEDENCE: &str = precedence!();
 pub const SCOPED_PRECEDENCE: &str = concat!(
     precedence!(),
     " The scoped files below govern the file just read and are listed most specific first."
+);
+
+pub const SCOPED_EDIT_PRECEDENCE: &str = concat!(
+    precedence!(),
+    " Scoped instructions govern only the edited paths listed in each entry."
 );
 
 /// Every instruction filename, in the order a directory selects them: CLAUDE.md
@@ -290,6 +296,15 @@ pub struct ScopedInstruction {
     pub content: Result<String, BoundedReason>,
 }
 
+impl ScopedInstruction {
+    pub fn into_json(self) -> serde_json::Value {
+        match self.content {
+            Ok(content) => serde_json::json!({"path": self.path, "content": content}),
+            Err(reason) => serde_json::json!({"path": self.path, "unavailable": reason}),
+        }
+    }
+}
+
 /// The scoped instructions for one read and whether their walk was complete.
 #[derive(Debug, Default)]
 pub struct ScopedRead {
@@ -380,7 +395,7 @@ pub fn scoped_for_read(root: &Path, file: &Path) -> ScopedRead {
             path.strip_prefix(root)
                 .ok()
                 .and_then(Path::to_str)
-                .map(|relative| relative.replace('\\', "/"))
+                .map(|relative| relative.replace(std::path::MAIN_SEPARATOR, "/"))
         };
         if checked == MAX_FILES {
             found.unchecked = Some(relative(directory).unwrap_or_else(|| "a parent".to_owned()));
@@ -396,9 +411,7 @@ pub fn scoped_for_read(root: &Path, file: &Path) -> ScopedRead {
             Ok(Some(content)) => {
                 bytes = bytes.saturating_add(content.len());
                 if bytes > MAX_SCOPED_BYTES {
-                    Err(BoundedReason::new(
-                        "scoped instructions for this read exceed 64 KiB",
-                    ))
+                    Err(BoundedReason::new("scoped instructions exceed 64 KiB"))
                 } else {
                     Ok(content)
                 }

@@ -63,9 +63,7 @@ impl Discovery {
                 Ok(Some(content)) => {
                     *bytes = bytes.saturating_add(content.len());
                     if *bytes > MAX_SCOPED_BYTES {
-                        Err(BoundedReason::new(
-                            "scoped instructions for this read exceed 64 KiB",
-                        ))
+                        Err(BoundedReason::new("scoped instructions exceed 64 KiB"))
                     } else {
                         Ok(content)
                     }
@@ -175,5 +173,5 @@ fn relative(root: &Path, path: &Path) -> String {
     path.strip_prefix(root)
         .unwrap_or(path)
         .to_string_lossy()
-        .replace('\\', "/")
+        .replace(std::path::MAIN_SEPARATOR, "/")
 }

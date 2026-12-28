@@ -306,7 +306,11 @@ impl ProductPlan {
         let prepared = instructions
             .refresh_with_catalog(
                 Some((offered, self.offerings.published.refresh_failed)),
-                Some((&mcp_guidance, self.offerings.stateengine(offered)?)),
+                Some(crate::instructions::RequestGuidance {
+                    mcp: &mcp_guidance,
+                    stateengine: self.offerings.stateengine(offered)?,
+                    sandboxed_shell: self.offerings.sandboxed_shell(self.ephemeral),
+                }),
                 lens,
             )
             .map_err(|error| {
