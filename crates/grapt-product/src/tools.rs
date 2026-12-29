@@ -406,6 +406,8 @@ pub(in crate::tools) enum Readable {
 }
 
 struct ToolRunOptions {
+    /// The original wire arguments cannot identify a hook-replaced read.
+    read_rewritten: bool,
     /// Direct write intent survives input rewrites by hooks.
     create_only: bool,
     machine_output: bool,

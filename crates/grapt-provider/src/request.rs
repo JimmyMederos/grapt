@@ -67,11 +67,11 @@ mod tool_arguments {
                 .filter(Value::is_object)
         }
 
-        /// A string-valued route can echo the original spelling of a recovered
-        /// object. Incomplete calls still require the invalid-input marker.
+        /// String routes require parseable object text too. Keep valid text
+        /// verbatim, and use the same syntax recovery as object routes.
         pub(crate) fn object_text(&self) -> &str {
             if self.object().is_some() {
-                self.as_str()
+                self.recovered_object.as_deref().unwrap_or(self.as_str())
             } else {
                 INVALID_ARGUMENTS
             }

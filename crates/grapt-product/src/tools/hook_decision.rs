@@ -63,8 +63,10 @@ impl PermissionToolRunner {
                             .await
                     }
                 };
-                if let Some(value) = &options.hook.input {
-                    let encoded = serde_json::to_vec(value)
+                if let Some(replacement) = &options.hook.input {
+                    options.read_rewritten |=
+                        matches!(tool.as_str(), "read" | "read_lines") && replacement != &value;
+                    let encoded = serde_json::to_vec(replacement)
                         .map_err(|_| "hook updatedInput encoding failed".to_owned())
                         .and_then(|bytes| {
                             BoundedToolInput::new(bytes).map_err(|error| error.to_string())
@@ -79,6 +81,12 @@ impl PermissionToolRunner {
             } else {
                 input
             };
+            if options.read_rewritten && !options.machine_output {
+                options
+                    .hook
+                    .notes
+                    .push(grapt_engine::working_state::REWRITTEN_READ_NOTE.to_owned());
+            }
             if let Some(refused) = runner.screened(&tool, &input, &options) {
                 return refused.await;
             }

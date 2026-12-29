@@ -51,8 +51,8 @@ fn closes_next(rest: &[u8]) -> bool {
     matches!(next, Some(b'}' | b']'))
 }
 
-/// Replay the original wire text on string routes. An object-only route
-/// needs just the syntax fix, never canonical names or decoded coordinates.
+/// Retain raw history but provide valid JSON for every wire route. Only
+/// syntax is recovered, never canonical names or decoded coordinates.
 pub(crate) fn replay_arguments(
     raw: &grapt_provider::CodexToolText,
 ) -> grapt_provider::CodexToolText {
@@ -141,30 +141,39 @@ pub(crate) fn recorded_arguments(
     text: &str,
 ) -> Option<Map<String, Value>> {
     let tool = arguments::recorded_tool(tool);
-    if !matches!(tool, "read" | "read_lines") {
-        return arguments::recorded_arguments(
-            pin,
-            tool,
-            serde_json::from_str(text).ok()?,
-            Value::as_u64,
-        );
-    }
     let input = BoundedToolInput::new(text.as_bytes().to_vec()).ok()?;
     let input = well_formed(input.as_bytes()).unwrap_or(input);
-    let coordinates: &[&str] = if tool == "read" {
-        &["offset", "limit"]
-    } else {
-        &["start_line", "start_column", "line_count"]
+    let coordinates: &[&str] = match tool {
+        "read" => &["offset", "limit"],
+        "read_lines" => &["start_line", "start_column", "line_count"],
+        _ => &[],
     };
     let integer = |key: &str| {
         coordinates.contains(&alias(tool, key).unwrap_or(key))
             || (tool == "read" && matches!(key, "StartLine" | "EndLine" | "endLine" | "end_line"))
     };
-    let input = whole_decimals(&input, integer).unwrap_or(input);
+    let input = if coordinates.is_empty() {
+        input
+    } else {
+        whole_decimals(&input, integer).unwrap_or(input)
+    };
     let Value::Object(fields) = super::unique_value(input.as_bytes())? else {
         return None;
     };
     let mut fields = arguments::recorded_arguments(pin, tool, fields, Value::as_u64)?;
+    if coordinates.is_empty() {
+        return Some(fields);
+    }
+    if tool == "read_lines" {
+        if let Some(value) = fields.get_mut("structured") {
+            match value {
+                Value::Bool(_) | Value::Null => {}
+                Value::String(s) if s == "true" => *value = Value::Bool(true),
+                Value::String(s) if s == "false" => *value = Value::Bool(false),
+                _ => return None,
+            }
+        }
+    }
     for rule in ALIASES
         .iter()
         .filter(|r| r.applies_to(tool) && coordinates.contains(&r.declared))

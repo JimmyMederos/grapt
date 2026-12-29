@@ -212,7 +212,7 @@ fn gemini_replays_the_native_call_when_the_typed_arguments_were_replaced() -> Bu
 }
 
 #[test]
-fn recovered_calls_preserve_raw_text_or_the_equivalent_wire_object() -> Built<()> {
+fn recovered_calls_replay_parseable_objects_on_every_route() -> Built<()> {
     let raw = "{\"old_str\":\"a\nb\",}";
     let object = serde_json::json!({"old_str":"a\nb"});
     let mut item = call(raw)?;
@@ -222,7 +222,7 @@ fn recovered_calls_preserve_raw_text_or_the_equivalent_wire_object() -> Built<()
     for request in requests(item)? {
         let wire = body(&request);
         match projected(&wire).ok_or("missing call")? {
-            Value::String(text) => assert_eq!(text, raw),
+            Value::String(text) => assert_eq!(serde_json::from_str::<Value>(text)?, object),
             value => assert_eq!(value, &object),
         }
     }

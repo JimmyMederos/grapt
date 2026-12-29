@@ -732,7 +732,9 @@ mod tests {
             mk("c0", "edit_file", r#"{"Path":"actual.rs","Target":"other.rs","Replacement":"x"}"#, false, false)?,
             mk("c1", "read", r#"{"path":"src/main.rs"}"#, false, false)?,
             mk("c1b", "read", r#"{"path":"src/missing.rs"}"#, true, false)?,
-            mk("c2", "edit", r#"{"file_path":"src/main.rs"}"#, false, false)?,
+            mk("c2", "edit", r#"{"file_path":"src/main.rs","old_str":"first
+second","new_str":"changed",}"#, false, false)?,
+            mk("c2b", "read", r#"{"path":"src/main.rs"}"#, false, false)?,
             mk("c3", "edit", r#"{"file_path":"src/denied.rs"}"#, true, false)?,
             mk("c4", "write", r#"{"path":"src/uncertain.rs"}"#, true, true)?,
             mk(

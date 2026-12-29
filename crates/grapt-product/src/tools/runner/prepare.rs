@@ -99,8 +99,13 @@ impl PermissionToolRunner {
             || !vocabulary.allows_builtin(read)
             || self
                 .extensions
-                .generation_hooking("hook.execute.before")
-                .is_some()
+                .plugin_generation
+                .as_ref()
+                .is_some_and(|generation| {
+                    crate::plugin_runtime::PluginRuntime::registrations_gate_tool_read(
+                        generation.registrations(),
+                    )
+                })
             || self.hooks.as_ref().is_some_and(|hooks| {
                 hooks.gates_tool_read()
                     || [

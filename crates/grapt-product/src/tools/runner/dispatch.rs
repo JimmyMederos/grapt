@@ -109,6 +109,7 @@ impl PermissionToolRunner {
                 return finished(observation, refused.await);
             }
             let run = ToolRunOptions {
+                read_rewritten: false,
                 create_only: false,
                 machine_output: options.machine_output,
                 canonical_vocabulary: true,
@@ -240,6 +241,7 @@ impl PermissionToolRunner {
                     tool,
                     input,
                     ToolRunOptions {
+                        read_rewritten: false,
                         create_only,
                         machine_output: nested_call,
                         canonical_vocabulary: nested_call,
@@ -267,30 +269,27 @@ impl PermissionToolRunner {
         vocabulary: &grapt_engine::tool_lens::LensVocabulary,
         observation: Option<&shadow::Dispatch>,
     ) -> Result<(BoundedToolInput, bool), BoxFuture<'static, ToolTerminalOutcome>> {
-        let schemas = catalog::repair_schemas();
-        let direct = !nested && catalog::BUILTIN_TOOL_NAMES.contains(&tool);
-        let (input, wire_repair) = if direct {
-            schemas.repair_wire(tool, input, vocabulary)
-        } else {
-            (input, None)
-        };
+        let (input, initial_repair) = repair_input(tool, input, nested, vocabulary);
         if let Some(refused) = self.repeated_key(tool, &input, nested, observation) {
             return Err(refused);
         }
-        if !direct {
-            return Ok((input, false));
-        }
-        let (input, create_only) =
-            decode_direct_input(vocabulary, tool, input).map_err(|detail| {
-                self.early_failure_for_lens(
-                    tool,
-                    ToolFailureReason::EffectFailed,
-                    detail.into(),
-                    vocabulary,
-                )
-            })?;
-        let (input, repair) = schemas.repair(tool, input);
-        if let (Some(repair), Some(observation)) = (repair.or(wire_repair), observation) {
+        let (input, create_only, repair) = if !nested && catalog::BUILTIN_TOOL_NAMES.contains(&tool)
+        {
+            let (input, create_only) =
+                decode_direct_input(vocabulary, tool, input).map_err(|detail| {
+                    self.early_failure_for_lens(
+                        tool,
+                        ToolFailureReason::EffectFailed,
+                        detail.into(),
+                        vocabulary,
+                    )
+                })?;
+            let (input, repair) = catalog::repair_schemas().repair(tool, input);
+            (input, create_only, repair.or(initial_repair))
+        } else {
+            (input, false, initial_repair)
+        };
+        if let (Some(repair), Some(observation)) = (repair, observation) {
             observation.repaired(repair);
         }
         Ok((input, create_only))
@@ -372,7 +371,7 @@ impl PermissionToolRunner {
         call: ToolCallId,
         tool: String,
         input: BoundedToolInput,
-        options: ToolRunOptions,
+        mut options: ToolRunOptions,
         nested: Option<grapt_runtime::NestedTools>,
     ) -> BoxFuture<'static, ToolTerminalOutcome> {
         let runner = self.clone();
@@ -423,6 +422,8 @@ impl PermissionToolRunner {
                                     )
                                     .await;
                             };
+                            options.read_rewritten = matches!(tool.as_str(), "read" | "read_lines")
+                                && value != &input_value;
                             if typed.as_ref().is_some_and(|typed| typed != value) {
                                 return runner
                                     .early_failure(
@@ -500,6 +501,22 @@ pub(super) fn canonicalize_direct_tool(
     }
 }
 
+/// Nested calls already speak canonical names. Only direct calls may
+/// repair malformed wire JSON or whole decimals before lens decoding.
+fn repair_input(
+    tool: &str,
+    input: BoundedToolInput,
+    nested: bool,
+    vocabulary: &grapt_engine::tool_lens::LensVocabulary,
+) -> (BoundedToolInput, Option<grapt_engine::call_repair::Repair>) {
+    let schemas = catalog::repair_schemas();
+    if nested {
+        schemas.repair(tool, input)
+    } else {
+        schemas.repair_wire(tool, input, vocabulary)
+    }
+}
+
 fn decode_direct_input(
     vocabulary: &grapt_engine::tool_lens::LensVocabulary,
     canonical_tool: &str,
@@ -528,4 +545,27 @@ fn finished(
         observation.finish(&outcome);
     }
     outcome
+}
+
+#[test]
+fn nested_read_keeps_canonical_repair_without_wire_recovery(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let vocabulary = grapt_engine::tool_lens::LensVocabulary::canonical();
+    let repair = |input: &str, nested| -> Result<_, Box<dyn std::error::Error>> {
+        let input = BoundedToolInput::new(input.as_bytes().to_vec())?;
+        Ok(repair_input("read", input, nested, &vocabulary).0)
+    };
+    let input = repair(r#"{"file_path":"a","limit":"20"}"#, true)?;
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(input.as_bytes())?,
+        serde_json::json!({"path":"a","limit":20})
+    );
+    for raw in [
+        r#"{"path":"a","limit":20,}"#,
+        r#"{"path":"a","limit":20.0}"#,
+    ] {
+        assert_eq!(repair(raw, true)?.as_bytes(), raw.as_bytes());
+        assert_ne!(repair(raw, false)?.as_bytes(), raw.as_bytes());
+    }
+    Ok(())
 }

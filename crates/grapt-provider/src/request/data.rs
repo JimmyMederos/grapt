@@ -89,8 +89,8 @@ impl CodexToolText {
         })
     }
 
-    /// Supply the bounded object form for structured routes. String routes
-    /// and prefix accounting always retain the original argument text.
+    /// Supply the bounded object form for provider replay while retaining
+    /// the original text for history and prefix accounting.
     pub fn with_recovered_object(mut self, object: String) -> Self {
         if object.len() <= MAX_CODEX_TOOL_TEXT_BYTES {
             self.recovered_object = Some(object.into_boxed_str());

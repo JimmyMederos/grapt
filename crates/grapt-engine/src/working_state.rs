@@ -37,6 +37,11 @@ use extract::{
     extract_read_sha256, is_truncated_read_output, read_args_json, read_bounded_text,
 };
 
+/// Durable annotation for a read whose recorded arguments no longer describe
+/// the file or coordinates that ran. Such output cannot establish a receipt.
+pub const REWRITTEN_READ_NOTE: &str =
+    "A hook changed the read input. The original range was not verified.";
+
 /// Maximum current-epoch read entries retained in [`WorkingState::observed_reads`].
 pub const MAX_OBSERVED_READS: usize = 256;
 /// Maximum prior-epoch/truncated read entries retained in [`WorkingState::prior_epoch_reads`].
@@ -351,6 +356,9 @@ impl WorkingState {
         else {
             return;
         };
+        if extract::read_was_rewritten(&text) {
+            return;
+        }
         let (sha256, range, eligible_for_pointer) = if event.tool == "read" {
             let Some(sha256) = extract_read_sha256(&text) else {
                 return;
