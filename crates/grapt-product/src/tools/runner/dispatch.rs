@@ -160,6 +160,25 @@ impl PermissionToolRunner {
         })
     }
 
+    /// The permitted tool a direct call's misspelled name can only have meant.
+    /// It answers to the same ownership check as if the model had sent it.
+    fn dispatch_intended(
+        &self,
+        tool: &str,
+        nested: bool,
+        vocabulary: &grapt_engine::tool_lens::LensVocabulary,
+    ) -> Result<Option<String>, BoxFuture<'static, ToolTerminalOutcome>> {
+        if nested {
+            return Ok(None);
+        }
+        let intended = super::intended_tool(&self.published, vocabulary, tool)
+            .filter(|name| self.permits_hint_candidate(name));
+        if let Some(name) = &intended {
+            self.dispatch_vocabulary(name, nested)?;
+        }
+        Ok(intended)
+    }
+
     pub(in crate::tools) fn run_for_output(
         &self,
         attempt: Option<grapt_types::PhysicalAttemptId>,
@@ -174,19 +193,13 @@ impl PermissionToolRunner {
             Ok(vocabulary) => vocabulary,
             Err(refusal) => return refusal,
         };
-        let intended = if nested_call {
-            None
-        } else {
-            super::intended_tool(&self.published, &vocabulary, &tool)
-                .filter(|name| self.permits_hint_candidate(name))
+        let intended = match self.dispatch_intended(&tool, nested_call, &vocabulary) {
+            Ok(intended) => intended,
+            Err(refusal) => return refusal,
         };
         let renamed = intended.is_some();
         let tool = match intended {
-            // The name it meant answers for itself, as if the model had sent it.
-            Some(tool) => match self.dispatch_vocabulary(&tool, nested_call) {
-                Ok(_) => tool,
-                Err(refusal) => return refusal,
-            },
+            Some(tool) => tool,
             None if is_unadvertised_closed_builtin(nested_call, &vocabulary, &tool) => {
                 return self
                     .refuse_unadvertised_closed_builtin(attempt, tool, input, origin, vocabulary);
