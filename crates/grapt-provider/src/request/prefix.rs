@@ -88,11 +88,13 @@ fn digest_item(item: &CodexInputItem, field: &mut impl FnMut(&[u8])) {
             field(b"call");
             field(call.as_str().as_bytes());
             field(tool.as_str().as_bytes());
-            // The digest covers the arguments as stored. Arguments that are
-            // not a JSON object go on the wire as a marker object; that
-            // projection is deterministic, so the same history still
-            // repeats exactly.
+            // Include both the original spelling and the optional projection
+            // consumed by object-only routes.
             field(arguments.as_str().as_bytes());
+            if let Some(object) = &arguments.recovered_object {
+                field(b"recovered-object");
+                field(object.as_bytes());
+            }
         }
         CodexInputItem::TextToolCall { call, tool, input } => {
             field(b"text-call");

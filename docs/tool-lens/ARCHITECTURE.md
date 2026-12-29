@@ -66,6 +66,8 @@ Keep `session.tool.input.started.2` unchanged (avoiding churn across wire/ACP/cl
 - **Tier 2 (Permission-Checked Guided Recovery, PR 2):** Structured, non-mutating error hints naming the exact advertised lens tool and schema fields when a call is malformed or targets an unadvertised capability. Never leaks denied paths or restricted capabilities.
 - **Tier 3 (Closed-Enum Local Counters, PR 1):** Zero-network session counters (`invalid_tool_call_rate`, `tier1_repairs`, `tier2_recoveries`, `edit_retry_rate`, `cache_hit_rate`) emitted locally for A/B gating.
 
+Direct builtin calls can recover trailing commas and unescaped control characters in strings, and convert exact whole decimals through 2^53 in unsigned integer fields before lens decoding. Replay uses valid JSON and preserves wire names and coordinates. After authorization, an unmatched edit may show bounded nearby lines from the locked file snapshot only when read policy allows the path and no read hook can block or redact the result. Public errors omit the excerpt.
+
 ### 3.4 Specialists & History Tools
 
 - Retain both `history` (tool outputs) and `read_history` (messages) as distinct canonical tools in `@1`, projected through `LensVocabulary`.

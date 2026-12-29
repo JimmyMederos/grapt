@@ -406,6 +406,8 @@ pub(in crate::tools) enum Readable {
 }
 
 struct ToolRunOptions {
+    /// The original wire arguments cannot identify a hook-replaced read.
+    read_rewritten: bool,
     /// Direct write intent survives input rewrites by hooks.
     create_only: bool,
     machine_output: bool,
@@ -424,8 +426,9 @@ struct ToolRunOptions {
     typed_input: bool,
 }
 
-#[derive(Debug)]
 struct ProjectToolExecutor {
+    /// Consult the same policy as a direct read, only on a failed text edit.
+    edit_read: Option<Arc<PermissionToolRunner>>,
     observation: Option<Arc<shadow::Dispatch>>,
     pre_annotations: Vec<String>,
     machine_output: bool,
@@ -540,6 +543,7 @@ mod agent_message;
 mod agent_spawn;
 pub(crate) mod agent_wait;
 mod delegation;
+mod edit_miss;
 mod effects;
 mod memory;
 mod read_awareness;

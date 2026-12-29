@@ -86,6 +86,65 @@ impl PermissionToolRunner {
             .await
     }
 
+    /// Called under the edit queue permit, after a miss. Preview the same
+    /// resolved file with all read policy layers, without running any hooks.
+    pub(in crate::tools) async fn may_show_edit_lines(
+        &self,
+        expected: &std::path::Path,
+        path: &str,
+    ) -> bool {
+        let read = crate::tools::READ_TOOL;
+        let vocabulary = self.vocabulary_for_call(false);
+        if !self.permits_hint_candidate(read)
+            || !vocabulary.allows_builtin(read)
+            || self
+                .extensions
+                .plugin_generation
+                .as_ref()
+                .is_some_and(|generation| {
+                    crate::plugin_runtime::PluginRuntime::registrations_gate_tool_read(
+                        generation.registrations(),
+                    )
+                })
+            || self.hooks.as_ref().is_some_and(|hooks| {
+                hooks.gates_tool_read()
+                    || [
+                        crate::hooks::Event::PreToolUse,
+                        crate::hooks::Event::PermissionRequest,
+                    ]
+                    .into_iter()
+                    .any(|event| hooks.matches_tool(event, read, Some(vocabulary.name_for(read))))
+            })
+        {
+            return false;
+        }
+        let Ok(input) =
+            BoundedToolInput::new(serde_json::json!({"path": path}).to_string().into_bytes())
+        else {
+            return false;
+        };
+        let Ok((prepared, private)) = self.prepare_tool_effect(read, &input, None, false).await
+        else {
+            return false;
+        };
+        if !matches!(&prepared.target, EffectTarget::Read(target) if target == expected) {
+            return false;
+        }
+        let Ok(plan) = self.permission_plan(
+            &prepared,
+            &private,
+            &input,
+            crate::hooks::PermissionDecision::Default,
+            false,
+        ) else {
+            return false;
+        };
+        matches!(
+            self.preview_effect(&plan, &prepared).await,
+            Ok(grapt_permission::PermissionCreateEffect::Allow)
+        )
+    }
+
     async fn prepare_tool_effect(
         &self,
         tool: &str,

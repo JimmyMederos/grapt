@@ -6,7 +6,7 @@ use crate::decode_sink::DecodeSink;
 use crate::replay::ReplayBinding;
 use crate::{FinishReason, ProviderFailureClass as Failure, TokenUsage, ToolExecution};
 use serde_json::{json, Value};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) struct Decoder {
     binding: ReplayBinding,
@@ -44,10 +44,13 @@ impl Decoder {
         }
     }
     pub(crate) fn decode(&mut self, payload: &str, sink: &mut DecodeSink<'_>) {
-        if let Err(reason) = validate_unique_function_call_args(payload) {
-            sink.fail(Failure::InvalidProviderOutput, reason);
-            return;
-        }
+        let arguments = match scan_function_call_args(payload) {
+            Ok(arguments) => arguments,
+            Err(reason) => {
+                sink.fail(Failure::InvalidProviderOutput, reason);
+                return;
+            }
+        };
         let value: Value = match serde_json::from_str(payload) {
             Ok(value) => value,
             Err(_) => {
@@ -96,7 +99,7 @@ impl Decoder {
             return;
         };
         sink.generation_started();
-        if let Err(reason) = self.candidate_parts(candidate, sink) {
+        if let Err(reason) = self.candidate_parts(candidate, &arguments, sink) {
             sink.fail(Failure::InvalidProviderOutput, reason);
             return;
         }
@@ -157,6 +160,7 @@ impl Decoder {
     fn candidate_parts(
         &mut self,
         candidate: &Value,
+        arguments: &BTreeMap<usize, &str>,
         sink: &mut DecodeSink<'_>,
     ) -> Result<(), &'static str> {
         if let Some(parts) = present(&candidate["content"], "parts") {
@@ -167,22 +171,36 @@ impl Decoder {
             if self.finish.is_some() && !parts.is_empty() {
                 return Err("Gemini output followed its finish");
             }
-            for (index, part) in parts.iter().filter(|part| !part.is_null()).enumerate() {
-                // Distinct parts in one response keep their positional context.
-                if index != 0 {
+            let mut first = true;
+            for (index, part) in parts.iter().enumerate().filter(|(_, part)| !part.is_null()) {
+                // Null parts still count toward the raw wire index.
+                if !first {
                     self.close_text(sink)?;
                 }
-                self.part(part, sink)?;
+                first = false;
+                self.part(part, arguments.get(&index).copied(), sink)?;
             }
         }
         Ok(())
     }
 
-    fn part(&mut self, raw: &Value, sink: &mut DecodeSink<'_>) -> Result<(), &'static str> {
+    fn part(
+        &mut self,
+        raw: &Value,
+        arguments: Option<&str>,
+        sink: &mut DecodeSink<'_>,
+    ) -> Result<(), &'static str> {
         if let Some(call) = present(raw, "functionCall") {
             if !call.is_object() {
                 return Err("Gemini function call is not an object");
             }
+            // Value is suitable for replay validation, but may round a decimal
+            // before the builtin integer check sees its fractional digits.
+            let arguments = if present(call, "args").is_some() {
+                arguments.ok_or("Gemini function call arguments are missing from the frame")?
+            } else {
+                "{}"
+            };
             self.close_text(sink)?;
             let id = match present(call, "id") {
                 Some(value) => value
@@ -218,7 +236,7 @@ impl Decoder {
             let id = grapt_types::ToolCallId::new(id).ok_or("Gemini call identity is invalid")?;
             let key = id.as_str().to_owned();
             sink.tool_input_opened(&key, id, name, ToolExecution::Local);
-            sink.tool_input_delta(&key, &call["args"].to_string());
+            sink.tool_input_delta(&key, arguments);
             sink.tool_input_closed_with_state(&key, state);
             return Ok(());
         }
@@ -321,9 +339,15 @@ fn present<'a>(value: &'a Value, field: &str) -> Option<&'a Value> {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ArgWalkContext {
-    Normal,
-    FunctionCall,
+    Frame,
+    Candidates,
+    Candidate,
+    Content,
+    Parts,
+    Part(usize),
+    FunctionCall(Option<usize>),
     Args,
+    Normal,
 }
 
 enum ArgScanControl {
@@ -335,6 +359,7 @@ struct RawArgScanner<'a> {
     src: &'a str,
     bytes: &'a [u8],
     pos: usize,
+    arguments: BTreeMap<usize, &'a str>,
 }
 
 impl<'a> RawArgScanner<'a> {
@@ -345,6 +370,7 @@ impl<'a> RawArgScanner<'a> {
             src,
             bytes: src.as_bytes(),
             pos: 0,
+            arguments: BTreeMap::new(),
         }
     }
 
@@ -417,12 +443,16 @@ impl<'a> RawArgScanner<'a> {
             self.pos += 1;
             return Ok(());
         }
-        let elem_ctx = match ctx {
-            ArgWalkContext::Args => ArgWalkContext::Args,
-            ArgWalkContext::Normal | ArgWalkContext::FunctionCall => ArgWalkContext::Normal,
-        };
+        let mut index = 0;
         loop {
+            let elem_ctx = match ctx {
+                ArgWalkContext::Candidates => ArgWalkContext::Candidate,
+                ArgWalkContext::Parts => ArgWalkContext::Part(index),
+                ArgWalkContext::Args => ArgWalkContext::Args,
+                _ => ArgWalkContext::Normal,
+            };
             self.scan_value(elem_ctx, depth + 1)?;
+            index += 1;
             self.skip_ws();
             match self.peek() {
                 Some(b',') => self.pos += 1,
@@ -444,8 +474,8 @@ impl<'a> RawArgScanner<'a> {
             self.pos += 1;
             return Ok(());
         }
-        let enforce_unique = matches!(ctx, ArgWalkContext::FunctionCall | ArgWalkContext::Args);
-        let mut seen = enforce_unique.then(HashSet::<String>::new);
+        use ArgWalkContext as Walk;
+        let mut seen = HashSet::new();
         loop {
             self.skip_ws();
             let raw_key = self.scan_string_raw()?;
@@ -461,25 +491,36 @@ impl<'a> RawArgScanner<'a> {
                         .ok_or(ArgScanControl::Malformed)?,
                 )
             };
-            if let Some(keys) = seen.as_mut() {
-                if !keys.insert(decoded_key.as_ref().to_owned()) {
-                    return Err(ArgScanControl::DuplicateKey);
-                }
+            let child_ctx = match (ctx, decoded_key.as_ref()) {
+                (Walk::Frame, "candidates") => Walk::Candidates,
+                (Walk::Candidate, "content") => Walk::Content,
+                (Walk::Content, "parts") => Walk::Parts,
+                (Walk::Part(index), "functionCall") => Walk::FunctionCall(Some(index)),
+                (Walk::Args, _) | (Walk::FunctionCall(_), "args") => Walk::Args,
+                (_, "functionCall") => Walk::FunctionCall(None),
+                _ => Walk::Normal,
+            };
+            // Do not pair a raw argument with a different last-key-wins part.
+            if (child_ctx != Walk::Normal || matches!(ctx, Walk::FunctionCall(_)))
+                && !seen.insert(decoded_key)
+            {
+                return Err(ArgScanControl::DuplicateKey);
             }
             self.skip_ws();
             if self.peek() != Some(b':') {
                 return Err(ArgScanControl::Malformed);
             }
             self.pos += 1;
-            let child_ctx = match ctx {
-                ArgWalkContext::Args => ArgWalkContext::Args,
-                ArgWalkContext::FunctionCall if decoded_key == "args" => ArgWalkContext::Args,
-                ArgWalkContext::Normal if decoded_key == "functionCall" => {
-                    ArgWalkContext::FunctionCall
-                }
-                ArgWalkContext::Normal | ArgWalkContext::FunctionCall => ArgWalkContext::Normal,
-            };
+            self.skip_ws();
+            let start = self.pos;
             self.scan_value(child_ctx, depth + 1)?;
+            if let (Walk::FunctionCall(Some(index)), Walk::Args) = (ctx, child_ctx) {
+                let raw = self
+                    .src
+                    .get(start..self.pos)
+                    .ok_or(ArgScanControl::Malformed)?;
+                self.arguments.insert(index, raw);
+            }
             self.skip_ws();
             match self.peek() {
                 Some(b',') => self.pos += 1,
@@ -496,10 +537,11 @@ impl<'a> RawArgScanner<'a> {
 /// Reject duplicate JSON object keys inside any Gemini `functionCall` object or
 /// its `args` subtree on the raw wire payload BEFORE `serde_json::Value`
 /// (last-key-wins `BTreeMap`) can silently discard an earlier key.
-fn validate_unique_function_call_args(payload: &str) -> Result<(), &'static str> {
+fn scan_function_call_args(payload: &str) -> Result<BTreeMap<usize, &str>, &'static str> {
     let mut scanner = RawArgScanner::new(payload);
-    match scanner.scan_value(ArgWalkContext::Normal, 0) {
-        Ok(()) | Err(ArgScanControl::Malformed) => Ok(()),
+    match scanner.scan_value(ArgWalkContext::Frame, 0) {
+        Ok(()) => Ok(scanner.arguments),
+        Err(ArgScanControl::Malformed) => Ok(BTreeMap::new()),
         Err(ArgScanControl::DuplicateKey) => Err("Gemini functionCall.args repeated a JSON key"),
     }
 }
@@ -526,7 +568,7 @@ mod dup_key_tests {
             r#"{"candidates":[{"content":{"parts":[{"functionCall":{"name":"read","args":{"":1,"":2}}}]}}]}"#,
             r#"{"candidates":[{"content":{"parts":[{"functionCall":{"name":"read","args":{"path\\":"a","path\\":"b"}}}]}}]}"#,
         ] {
-            assert!(validate_unique_function_call_args(bad).is_err(), "{bad}");
+            assert!(scan_function_call_args(bad).is_err(), "{bad}");
         }
         let mut deep = String::from(
             r#"{"candidates":[{"content":{"parts":[{"functionCall":{"name":"x","args":"#,
@@ -549,8 +591,30 @@ mod dup_key_tests {
             r#"{"candidates":[{"content":{"parts":[{"functionCall":{"name":"read","args":{"path":"a.rs",}}}]}}]}"#,
             deep.as_str(),
         ] {
-            assert!(validate_unique_function_call_args(ok).is_ok(), "{ok}");
+            assert!(scan_function_call_args(ok).is_ok(), "{ok}");
         }
+    }
+
+    #[test]
+    fn gemini_keeps_exact_decimal_tokens_at_each_call_position() {
+        let mut dec = Decoder::new(ReplayBinding::fixture(), "1".into(), &[]);
+        let (mut b, mut p, mut t) = (Default::default(), Default::default(), Default::default());
+        let (mut u, mut end, mut us, mut w, mut inv) = (0, false, None, None, false);
+        let mut sink = DecodeSink::new(
+            &mut b, &mut p, &mut t, &mut u, &mut end, &mut us, &mut w, &mut inv,
+        );
+        dec.decode(r#"{"metadata":{"functionCall":{"args":{"offset":9}}},"candidates":[{"content":{"parts":[null,{"functionCall":{"name":"read","args":{"offset":2.0000000000000001}}},{"functionCall":{"args": {"offset":2.0}, "name":"read"}}]}}]}"#, &mut sink);
+        let inputs: Vec<_> = p
+            .into_iter()
+            .filter_map(|f| match f {
+                crate::AttemptFragment::ToolCalled { input, .. } => Some(input),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            inputs,
+            [r#"{"offset":2.0000000000000001}"#, r#"{"offset":2.0}"#]
+        );
     }
 
     #[test]

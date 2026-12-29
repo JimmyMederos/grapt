@@ -5,8 +5,8 @@
 //! every later check, authorization and sandbox decision sees the repaired
 //! call. Only a builtin's own closed schema drives them: a key is renamed only
 //! from a fixed alias to a declared parameter the call did not supply, and only
-//! a string holding exactly an unsigned integer or `true`/`false` becomes that
-//! integer or boolean where the schema asks for one. String values (paths,
+//! an exact whole decimal or a string holding an unsigned integer or boolean
+//! becomes that type where the schema asks for one. String values (paths,
 //! commands, edit anchors) are never changed, published MCP or plugin tools
 //! are never touched, and a builtin call that repeats a JSON key is refused
 //! before anything reads it as a value, which would keep one repeat. Hints name
@@ -20,6 +20,8 @@ use serde::de::{self, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visit
 use serde_json::{Map, Value};
 
 mod aliases;
+mod lexical;
+pub(crate) use lexical::{recorded_arguments, replay_arguments};
 mod public;
 use aliases::{ALIASES, REDUCED_LENS_ALIASES, TOOL_NAME_ALIASES};
 
@@ -38,11 +40,13 @@ pub enum Repair {
     Alias,
     Coercion,
     AliasAndCoercion,
+    Syntax,
 }
 
 impl Repair {
     pub fn label(self) -> &'static str {
         match self {
+            Self::Syntax => "syntax",
             Self::Alias => "alias",
             Self::Coercion => "coercion",
             Self::AliasAndCoercion => "alias_and_coercion",

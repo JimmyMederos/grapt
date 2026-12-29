@@ -23,6 +23,8 @@ impl PermissionToolRunner {
         approvals: grapt_api::ApprovalWatch,
     ) -> ProjectToolExecutor {
         ProjectToolExecutor {
+            edit_read: (matches!(target, EffectTarget::Edit(_)) && !options.machine_output)
+                .then(|| Arc::new(self.clone())),
             observation: options.observation,
             pre_annotations: options.hook.notes,
             machine_output: options.machine_output,

@@ -8,6 +8,14 @@ use super::{catalog, APPLY_PATCH_TOOL, EDIT_TOOL};
 use grapt_tools::{notebook::NotebookError, pdf::PdfError, web::FetchError};
 
 pub(crate) fn detail<'a>(tool: &str, action: Option<&str>, detail: &'a str) -> Option<&'a str> {
+    // Model-only excerpts can exceed the public diagnostic budget.
+    let detail = if tool == EDIT_TOOL {
+        detail
+            .split_once(super::edit_miss::NEAREST)
+            .map_or(detail, |(cause, _)| cause)
+    } else {
+        detail
+    };
     if detail.len() > super::native_failure::MAX_BYTES {
         return None;
     }

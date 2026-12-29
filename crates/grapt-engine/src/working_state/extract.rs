@@ -104,14 +104,8 @@ pub(super) fn read_args_json(
 ) -> Option<serde_json::Value> {
     let (reference, disposition) = event.payload.as_ref()?;
     let text = read_bounded_text(artifacts, reference, *disposition)?;
-    let fields: serde_json::Map<String, serde_json::Value> = serde_json::from_str(&text).ok()?;
-    grapt_types::tool_lens::arguments::recorded_arguments(
-        event.pin,
-        &event.tool,
-        fields,
-        serde_json::Value::as_u64,
-    )
-    .map(serde_json::Value::Object)
+    crate::call_repair::recorded_arguments(event.pin, &event.tool, &text)
+        .map(serde_json::Value::Object)
 }
 
 pub(super) fn read_bounded_text(
@@ -163,6 +157,24 @@ fn strip_leading_stale_note(text: &str) -> &str {
         }
     }
     text
+}
+
+pub(super) fn read_was_rewritten(text: &str) -> bool {
+    if !text.contains(super::REWRITTEN_READ_NOTE) {
+        return false;
+    }
+    let notes = match text.rsplit_once(HOOK_ANNOTATION_SEPARATOR) {
+        Some((_, notes)) => serde_json::from_str::<serde_json::Value>(notes).ok(),
+        None => parse_decorated_json(text).and_then(|mut output| {
+            output
+                .get_mut("hookAnnotations")
+                .map(serde_json::Value::take)
+        }),
+    };
+    notes
+        .as_ref()
+        .and_then(serde_json::Value::as_array)
+        .is_some_and(|items| items.iter().any(|note| note == super::REWRITTEN_READ_NOTE))
 }
 
 fn strip_trailing_hook_annotations(text: &str) -> &str {

@@ -58,6 +58,8 @@ pub(super) const ALIASES: &[AliasRule] = &[
     AliasRule::any("filePath", "path"),
     AliasRule::any("filepath", "path"),
     AliasRule::any("old_string", "old_text"),
+    AliasRule::only(&["edit"], "old_str", "old_text"),
+    AliasRule::only(&["edit"], "new_str", "new_text"),
     AliasRule::any("oldText", "old_text"),
     AliasRule::any("new_string", "new_text"),
     AliasRule::any("newText", "new_text"),

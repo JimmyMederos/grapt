@@ -612,16 +612,7 @@ fn push_valid_path(paths: &mut Vec<String>, raw: &str) {
 
 fn paths_from_arguments(tool: &str, arguments: &str) -> Vec<String> {
     let mut paths = Vec::new();
-    let Ok(fields) = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(arguments)
-    else {
-        return paths;
-    };
-    let Some(object) = grapt_types::tool_lens::arguments::recorded_arguments(
-        None,
-        tool,
-        fields,
-        serde_json::Value::as_u64,
-    ) else {
+    let Some(object) = crate::call_repair::recorded_arguments(None, tool, arguments) else {
         return paths;
     };
     for key in ["path", "file_path", "filePath", "target", "file"] {
@@ -712,6 +703,17 @@ mod tests {
     use grapt_types::{ArtifactId, ToolCallId};
 
     #[test]
+    fn repaired_read_keeps_its_path_in_fallback() {
+        assert_eq!(
+            paths_from_arguments(
+                "read",
+                r#"{"Path":"big.rs","StartLine":500.0,"EndLine":559.0,}"#
+            ),
+            ["big.rs"]
+        );
+    }
+
+    #[test]
     fn extracts_honest_file_roles_and_rejects_control_chars_in_patch_paths() -> Result<(), String> {
         let mk = |id, tool: &str, args: &str, is_failure, effect_unknown| -> Result<_, String> {
             Ok(SettledToolReceipt {
@@ -730,7 +732,9 @@ mod tests {
             mk("c0", "edit_file", r#"{"Path":"actual.rs","Target":"other.rs","Replacement":"x"}"#, false, false)?,
             mk("c1", "read", r#"{"path":"src/main.rs"}"#, false, false)?,
             mk("c1b", "read", r#"{"path":"src/missing.rs"}"#, true, false)?,
-            mk("c2", "edit", r#"{"file_path":"src/main.rs"}"#, false, false)?,
+            mk("c2", "edit", r#"{"file_path":"src/main.rs","old_str":"first
+second","new_str":"changed",}"#, false, false)?,
+            mk("c2b", "read", r#"{"path":"src/main.rs"}"#, false, false)?,
             mk("c3", "edit", r#"{"file_path":"src/denied.rs"}"#, true, false)?,
             mk("c4", "write", r#"{"path":"src/uncertain.rs"}"#, true, true)?,
             mk(

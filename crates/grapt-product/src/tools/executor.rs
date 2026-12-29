@@ -82,6 +82,7 @@ struct EffectRecords {
 
 /// The executor state one dispatch owns for the lifetime of its future.
 struct Dispatch {
+    edit_read: Option<Arc<PermissionToolRunner>>,
     workspace: runtime_context::ToolWorkspace,
     extensions: runtime_context::ToolExtensions,
     store: runtime_context::ToolStore,
@@ -101,6 +102,7 @@ struct Dispatch {
 impl Dispatch {
     fn snapshot(executor: &ProjectToolExecutor) -> Self {
         Self {
+            edit_read: executor.edit_read.clone(),
             workspace: executor.workspace.clone(),
             extensions: executor.extensions.clone(),
             store: executor.store.clone(),

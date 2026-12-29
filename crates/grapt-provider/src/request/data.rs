@@ -71,18 +71,35 @@ pub struct InputMessage {
 
 /// Bounded model-facing text carried by a Codex tool call or output item.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CodexToolText(String);
+pub struct CodexToolText {
+    text: String,
+    /// A complete builtin call can have an unambiguous object reading even
+    /// when the model emitted a trailing comma or an unescaped control.
+    pub(super) recovered_object: Option<Box<str>>,
+}
 
 impl CodexToolText {
     pub fn try_new(value: String) -> Result<Self, CodexToolTextTooLarge> {
         if value.len() > MAX_CODEX_TOOL_TEXT_BYTES {
             return Err(CodexToolTextTooLarge { bytes: value.len() });
         }
-        Ok(Self(value))
+        Ok(Self {
+            text: value,
+            recovered_object: None,
+        })
+    }
+
+    /// Supply the bounded object form for provider replay while retaining
+    /// the original text for history and prefix accounting.
+    pub fn with_recovered_object(mut self, object: String) -> Self {
+        if object.len() <= MAX_CODEX_TOOL_TEXT_BYTES {
+            self.recovered_object = Some(object.into_boxed_str());
+        }
+        self
     }
 
     pub fn as_str(&self) -> &str {
-        &self.0
+        &self.text
     }
 }
 

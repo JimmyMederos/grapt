@@ -940,6 +940,8 @@ mod reasoning_retry;
 #[path = "headless/step_failure_notice.rs"]
 mod step_failure_notice;
 
+#[path = "headless/call_repair.rs"]
+mod call_repair;
 #[path = "headless/native_failures.rs"]
 mod native_failures;
 #[cfg(target_os = "linux")]

@@ -121,6 +121,17 @@ impl Fixture {
         args: serde_json::Value,
         outcome: ToolTerminalOutcome,
     ) -> Result<u64, Box<dyn std::error::Error>> {
+        self.record_raw_call(msg, call, tool, &serde_json::to_vec(&args)?, outcome)
+    }
+
+    fn record_raw_call(
+        &mut self,
+        msg: &str,
+        call: &str,
+        tool: &str,
+        args: &[u8],
+        outcome: ToolTerminalOutcome,
+    ) -> Result<u64, Box<dyn std::error::Error>> {
         let message: MessageId = msg.parse()?;
         let call_id = ToolCallId::new(call).ok_or("call id")?;
         let attempt = PhysicalAttemptId::new("pat_ws_test_1").ok_or("attempt")?;
@@ -133,7 +144,7 @@ impl Fixture {
         });
         self.append("session.tool.input.started", 2, &identity)?;
 
-        let arg_art = self.capture(&serde_json::to_vec(&args)?)?;
+        let arg_art = self.capture(args)?;
         let item = NormalizedContentItem::new(
             ContentOrdinal::new(0),
             ContentKind::Tool {
@@ -674,5 +685,103 @@ fn google_ranges_and_mutations_use_only_the_recorded_path() -> Result<(), Box<dy
         )
         .is_some());
     assert_eq!(state.active_edits.keys().collect::<Vec<_>>(), [&path]);
+    Ok(())
+}
+
+#[test]
+fn repaired_ranged_read_does_not_cover_the_default_window() -> Result<(), Box<dyn std::error::Error>>
+{
+    let mut fx = Fixture::new()?;
+    let path = fx.write_file("big.rs", "text")?;
+    fx.promote_input("msg_ws_range")?;
+    let read = fx.capture(read_text("text").as_bytes())?;
+    fx.record_raw_call(
+        "msg_ws_range",
+        "call_range",
+        "read",
+        br#"{"path":"big.rs","offset":500.0,"limit":60.0,}"#,
+        ToolTerminalOutcome::Completed { output: Some(read) },
+    )?;
+    let state = fx.project()?;
+    let lookup =
+        |offset, limit| state.lookup_current_read(&path, &ReadRangeKey::Read { offset, limit });
+    assert!(lookup(500, 60).is_some());
+    assert!(lookup(1, 400).is_none());
+    Ok(())
+}
+
+#[test]
+fn syntax_repaired_edit_supersedes_the_previous_read() -> Result<(), Box<dyn std::error::Error>> {
+    let mut fx = Fixture::new()?;
+    let path = fx.write_file("a.rs", "first\nsecond")?;
+    fx.promote_input("msg_edited")?;
+    let before = fx.capture(read_text("first\nsecond").as_bytes())?;
+    fx.record_call(
+        "msg_edited",
+        "call_before",
+        "read",
+        serde_json::json!({"path":"a.rs"}),
+        ToolTerminalOutcome::Completed {
+            output: Some(before),
+        },
+    )?;
+    let after = sha256_hex(b"changed");
+    let result = fx.capture(&serde_json::to_vec(&serde_json::json!({"sha256": after}))?)?;
+    fx.record_raw_call(
+        "msg_edited",
+        "call_edit",
+        "edit",
+        br#"{"path":"a.rs","old_str":"first
+second","new_str":"changed",}"#,
+        ToolTerminalOutcome::Completed {
+            output: Some(result),
+        },
+    )?;
+    let state = fx.project()?;
+    assert_eq!(
+        state
+            .latest_known_version(&path)
+            .map(|(sha, call, _)| (sha, call.as_str())),
+        Some((after.as_str(), "call_edit"))
+    );
+    Ok(())
+}
+
+#[test]
+fn structured_string_reads_never_cover_plain_text() -> Result<(), Box<dyn std::error::Error>> {
+    let mut fx = Fixture::new()?;
+    let path = fx.write_file("s.rs", "text")?;
+    fx.promote_input("msg_structured")?;
+    for (id, structured) in [("call_true", "true"), ("call_invalid", "yes")] {
+        let output = fx.capture(&serde_json::to_vec(
+            &serde_json::json!({"sha256":sha256_hex(b"text")}),
+        )?)?;
+        fx.record_call(
+            "msg_structured",
+            id,
+            "read_lines",
+            serde_json::json!({"path":"s.rs","structured":structured}),
+            ToolTerminalOutcome::Completed {
+                output: Some(output),
+            },
+        )?;
+    }
+    let state = fx.project()?;
+    let lookup = |structured| {
+        state.lookup_current_read(
+            &path,
+            &ReadRangeKey::ReadLines {
+                start_line: 1,
+                start_column: 1,
+                line_count: DEFAULT_READ_LINES_COUNT,
+                structured,
+            },
+        )
+    };
+    assert_eq!(
+        lookup(true).map(|read| read.call_id.as_str()),
+        Some("call_true")
+    );
+    assert!(lookup(false).is_none());
     Ok(())
 }

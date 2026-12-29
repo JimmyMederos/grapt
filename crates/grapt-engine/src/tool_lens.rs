@@ -425,6 +425,14 @@ impl LensVocabulary {
             .map_or(canonical_param, String::as_str)
     }
 
+    /// Look up the declared type before decoding inclusive wire coordinates.
+    pub(crate) fn canonical_param_for<'a>(&'a self, tool: &str, wire: &'a str) -> &'a str {
+        self.param_wire_to_canonical
+            .get(tool)
+            .and_then(|names| names.get(wire))
+            .map_or(wire, String::as_str)
+    }
+
     /// Translate only the product-authored lead, never a file name that
     /// happens to contain the same words.
     pub fn project_edit_failure(&self, cause: &str) -> Option<String> {
