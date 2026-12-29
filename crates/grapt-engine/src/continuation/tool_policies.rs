@@ -31,44 +31,6 @@ pub const SKILL_MISSING_NEXT: &str = ". Use {} to list skills or query to search
 pub const SKILL_SUGGESTIONS: usize = 3;
 pub const SKILL_ID_CHARS: usize = 96;
 
-/// Notes the harness adds after a tool's own output: its heading after text and its key in a JSON object.
-#[derive(Debug)]
-pub struct ResultNotes {
-    pub key: &'static str,
-    /// Followed by a JSON array of strings, which ends the output.
-    pub heading: &'static str,
-}
-
-/// What was corrected in the model's call before it ran.
-pub const CORRECTIONS: ResultNotes = ResultNotes {
-    key: "autoCorrected",
-    heading: "\n\n[Auto-corrected]\n",
-};
-
-/// What lifecycle hooks said about the call. These follow any corrections.
-pub const HOOKS: ResultNotes = ResultNotes {
-    key: "hookAnnotations",
-    heading: "\n\n[Lifecycle hook annotations]\n",
-};
-
-impl ResultNotes {
-    /// `text` without these notes at its end. A heading not followed by a JSON
-    /// array of strings to the end is the tool's own output, and stays.
-    pub fn strip<'a>(&self, text: &'a str) -> &'a str {
-        match text.rsplit_once(self.heading) {
-            Some((before, after)) if serde_json::from_str::<Vec<String>>(after.trim()).is_ok() => {
-                before
-            }
-            _ => text,
-        }
-    }
-}
-
-/// `text` without its closing notes.
-pub(crate) fn without_notes(text: &str) -> &str {
-    CORRECTIONS.strip(HOOKS.strip(text))
-}
-
 /// Older auto-approved MCP calls can share `view_image` without a permission
 /// question. Recognize our captured representation before decoding it; this
 /// marker does not grant authority or make a failure detail public.

@@ -121,6 +121,17 @@ impl Fixture {
         args: serde_json::Value,
         outcome: ToolTerminalOutcome,
     ) -> Result<u64, Box<dyn std::error::Error>> {
+        self.record_raw_call(msg, call, tool, &serde_json::to_vec(&args)?, outcome)
+    }
+
+    fn record_raw_call(
+        &mut self,
+        msg: &str,
+        call: &str,
+        tool: &str,
+        args: &[u8],
+        outcome: ToolTerminalOutcome,
+    ) -> Result<u64, Box<dyn std::error::Error>> {
         let message: MessageId = msg.parse()?;
         let call_id = ToolCallId::new(call).ok_or("call id")?;
         let attempt = PhysicalAttemptId::new("pat_ws_test_1").ok_or("attempt")?;
@@ -133,7 +144,7 @@ impl Fixture {
         });
         self.append("session.tool.input.started", 2, &identity)?;
 
-        let arg_art = self.capture(&serde_json::to_vec(&args)?)?;
+        let arg_art = self.capture(args)?;
         let item = NormalizedContentItem::new(
             ContentOrdinal::new(0),
             ContentKind::Tool {
@@ -674,5 +685,27 @@ fn google_ranges_and_mutations_use_only_the_recorded_path() -> Result<(), Box<dy
         )
         .is_some());
     assert_eq!(state.active_edits.keys().collect::<Vec<_>>(), [&path]);
+    Ok(())
+}
+
+#[test]
+fn repaired_ranged_read_does_not_cover_the_default_window() -> Result<(), Box<dyn std::error::Error>>
+{
+    let mut fx = Fixture::new()?;
+    let path = fx.write_file("big.rs", "text")?;
+    fx.promote_input("msg_ws_range")?;
+    let read = fx.capture(read_text("text").as_bytes())?;
+    fx.record_raw_call(
+        "msg_ws_range",
+        "call_range",
+        "read",
+        br#"{"path":"big.rs","offset":500.0,"limit":60.0,}"#,
+        ToolTerminalOutcome::Completed { output: Some(read) },
+    )?;
+    let state = fx.project()?;
+    let lookup =
+        |offset, limit| state.lookup_current_read(&path, &ReadRangeKey::Read { offset, limit });
+    assert!(lookup(500, 60).is_some());
+    assert!(lookup(1, 400).is_none());
     Ok(())
 }

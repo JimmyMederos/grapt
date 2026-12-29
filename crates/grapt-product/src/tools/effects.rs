@@ -50,7 +50,11 @@ pub(super) enum EditEffectError {
     #[error("edit read failed or target is not UTF-8: {0}")]
     Encoding(#[source] std::string::FromUtf8Error),
     #[error("edit old_text not found in {path}; reread the file and copy the exact text")]
-    OldTextNotFound { path: String },
+    OldTextNotFound {
+        path: String,
+        before: String,
+        wanted: String,
+    },
     #[error("edit old_text occurs {count} times in {path}; add surrounding lines to make it unique or set replace_all=true")]
     AmbiguousOldText { path: String, count: usize },
     #[error("edited {path} would exceed the {FILE_EFFECT_MAX_BYTES}-byte file bound")]
@@ -124,7 +128,11 @@ pub(super) fn prepare_edit(
     let replace_all = args.replace_all.unwrap_or(false);
     let replacements = before.matches(old.as_ref()).count();
     if replacements == 0 {
-        return Err(EditEffectError::OldTextNotFound { path: args.path });
+        return Err(EditEffectError::OldTextNotFound {
+            path: args.path,
+            before,
+            wanted: old.into_owned(),
+        });
     }
     if replacements > 1 && !replace_all {
         return Err(EditEffectError::AmbiguousOldText {

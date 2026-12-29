@@ -448,7 +448,7 @@ const CORRECTION: &str =
 const EDIT_ARGUMENTS: &str = r#"{"path":"src/lib.rs","old_text":"alpha","new_text":"beta"}"#;
 
 /// One Responses function call with exact argument text.
-fn responses_call(call: &str, tool: &str, arguments: &str) -> Script {
+pub(super) fn responses_call(call: &str, tool: &str, arguments: &str) -> Script {
     let encoded = serde_json::to_string(arguments)
         .unwrap_or_else(|error| panic!("arguments encoding failed: {error}"));
     Script::Raw(format!(

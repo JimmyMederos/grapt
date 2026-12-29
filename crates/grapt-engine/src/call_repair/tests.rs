@@ -995,50 +995,12 @@ fn anthropic_and_google_wire_parameter_hints_and_reduced_aliases(
 }
 
 #[test]
-fn a_name_is_corrected_only_when_it_has_one_meaning() -> TestResult {
-    let schemas = extended_schemas();
-    let open = crate::tool_lens::LensVocabulary::canonical();
-    let published = ["notes_v1", "ship_it", "edits"];
-    for (tool, meant) in [
-        ("shel", Some(SHELL_TOOL)),
-        ("Bash", Some(SHELL_TOOL)),
-        ("raed", Some(READ_TOOL)),
-        ("ship-it", Some("ship_it")),
-        // A version is a choice, a published name is its own tool, and one
-        // that takes other arguments is only suggested.
-        ("notes_v2", None),
-        ("edits", None),
-        ("ripgrep", None),
-        ("rm", None),
-    ] {
-        let found = schemas.intended_tool(tool, &open, &published);
-        assert_eq!(found, meant, "{tool}");
-    }
-
-    let corrected = |arguments: Value| -> TestResult<Option<Value>> {
-        let input = call(&arguments)?;
-        match schemas.correct_parameters(READ_TOOL, &input, &open) {
-            Some((input, _)) => Ok(Some(object(&input)?)),
-            None => Ok(None),
-        }
-    };
-    let fixed = corrected(serde_json::json!({"pth": "a", "limitt": 2}))?;
-    assert_eq!(fixed, Some(serde_json::json!({"path": "a", "limit": 2})));
-    for ambiguous in [
-        serde_json::json!({"pth": "a", "paht": "b"}),
-        serde_json::json!({"path": "a", "pth": "b"}),
-        serde_json::json!({"pth": "a", "elsewhere": 1}),
-    ] {
-        assert_eq!(corrected(ambiguous.clone())?, None, "{ambiguous}");
-    }
-    Ok(())
-}
-
-#[test]
 fn input_is_completed_into_json_only_when_nothing_is_missing() -> TestResult {
     let formed = |raw: &str| -> TestResult<Option<Value>> {
-        let input = BoundedToolInput::new(raw.as_bytes().to_vec())?;
-        Ok(well_formed(&input).as_ref().map(object).transpose()?)
+        Ok(lexical::well_formed(raw.as_bytes())
+            .as_ref()
+            .map(object)
+            .transpose()?)
     };
     let kept = serde_json::json!({"a": ["x,}\n"], "b": "\\"});
     assert_eq!(
@@ -1052,7 +1014,7 @@ fn input_is_completed_into_json_only_when_nothing_is_missing() -> TestResult {
 }
 
 #[test]
-fn a_corrected_name_keeps_the_meaning_of_its_value() -> TestResult {
+fn google_repairs_coordinates_before_decoding_and_preserves_create_only() -> TestResult {
     use crate::tool_lens::{CompiledLens, WireDecodeResult};
     use grapt_types::tool_lens::{HostShell, LensId, LensPin, LensVersion};
     let caps = crate::tool_lens::wire_capabilities(
@@ -1071,25 +1033,63 @@ fn a_corrected_name_keeps_the_meaning_of_its_value() -> TestResult {
         input_format: grapt_provider::ToolInputFormat::Json,
     };
     let lens = CompiledLens::compile(pin, &caps, vec![definition("read"), definition("write")])?;
-    let decoded = |tool: &str, arguments: Value| -> TestResult<WireDecodeResult> {
-        let (input, _) = extended_schemas()
-            .correct_parameters(tool, &call(&arguments)?, lens.vocabulary())
-            .ok_or("a correction")?;
+    let decoded = |tool: &str, raw: &str| -> TestResult<WireDecodeResult> {
+        let input = BoundedToolInput::new(raw.as_bytes().to_vec())?;
+        let (input, _) = extended_schemas().repair_wire(tool, input, lens.vocabulary());
         Ok(lens.vocabulary().decode_wire_input_checked(tool, input))
     };
-    // An inclusive last line, not a count of lines.
-    let read = serde_json::json!({"Path": "a", "StartLine": 3, "EndLin": 5});
-    let WireDecodeResult::Decoded(read) = decoded("read", read)? else {
+    let WireDecodeResult::Decoded(read) =
+        decoded("read", r#"{"Path":"a","StartLine":2.0,"EndLine":5.0,}"#)?
+    else {
         return Err("read".into());
     };
     assert_eq!(
         object(&read)?,
-        serde_json::json!({"path": "a", "offset": 3, "limit": 3})
+        serde_json::json!({"path":"a","offset":2,"limit":4})
     );
-    let write = serde_json::json!({"Path": "a", "Contents": "b"});
-    assert!(matches!(
-        decoded("write", write)?,
-        WireDecodeResult::CreateOnly(_)
-    ));
+    for raw in [
+        r#"{"Path":"a","Content":"b",}"#,
+        r#"{"Path":"a","Content":"b","Overwrit":true,}"#,
+    ] {
+        assert!(matches!(
+            decoded("write", raw)?,
+            WireDecodeResult::CreateOnly(_)
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn decimal_repair_uses_the_original_digits_and_only_integer_fields() -> TestResult {
+    let schemas = schemas();
+    let vocabulary = crate::tool_lens::LensVocabulary::canonical();
+    for (literal, number) in [
+        ("2.00", Some(2_u64)),
+        ("9007199254740992.0", Some(1 << 53)),
+        ("9007199254740993.0", None),
+        ("1.9999999999999999999", None),
+        ("2.0000000000000001", None),
+        ("2.5", None),
+    ] {
+        let raw = format!(r#"{{"offset":{literal},"path":"2.0"}}"#);
+        let input = BoundedToolInput::new(raw.as_bytes().to_vec())?;
+        let (output, repair) = schemas.repair_wire("read", input, &vocabulary);
+        assert_eq!(repair, number.map(|_| Repair::Coercion), "{literal}");
+        assert_eq!(object(&output)?["offset"].as_u64(), number);
+        if number.is_none() {
+            assert_eq!(output.as_bytes(), raw.as_bytes());
+        }
+    }
+    for (tool, raw) in [
+        ("mcp_example", "{\"offset\":2.0,\"path\":\"x\ny\",}"),
+        ("execute", r#"{"code":"x",}"#),
+        ("shell", r#"{"command":"ls","timeout_s":2.0}"#),
+        ("read", r#"{"offset":1,"offset":2.0}"#),
+    ] {
+        let input = BoundedToolInput::new(raw.as_bytes().to_vec())?;
+        let (output, repair) = schemas.repair_wire(tool, input, &vocabulary);
+        assert_eq!(repair, None);
+        assert_eq!(output.as_bytes(), raw.as_bytes());
+    }
     Ok(())
 }

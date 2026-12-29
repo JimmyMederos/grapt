@@ -416,11 +416,6 @@ struct ToolRunOptions {
     plugin_hooks: bool,
     hook: crate::hooks::HookResult,
     observation: Option<Arc<shadow::Dispatch>>,
-    /// What was corrected in the model's call, told to it in the result.
-    corrections: Vec<String>,
-    /// What a call that names a missing path or text may have meant, for its
-    /// refusal to show.
-    refusal_hint: Option<String>,
     /// A caller's stop signal for the effect; `None` for runs that stop only
     /// when their future is dropped.
     cancellation: Option<ToolCancellation>,
@@ -429,12 +424,11 @@ struct ToolRunOptions {
     typed_input: bool,
 }
 
-#[derive(Debug)]
 struct ProjectToolExecutor {
+    /// Consult the same policy as a direct read, only on a failed text edit.
+    edit_read: Option<Arc<PermissionToolRunner>>,
     observation: Option<Arc<shadow::Dispatch>>,
-    corrections: Vec<String>,
     pre_annotations: Vec<String>,
-    refusal_hint: Option<String>,
     machine_output: bool,
     /// A person typed this call: nothing waits for it as a turn does.
     typed_input: bool,
@@ -539,7 +533,7 @@ pub(crate) use executor::{annotate_failure_detail, annotate_success_output};
 mod runner;
 #[cfg(test)]
 use runner::settle_authorized_effect;
-pub(crate) use runner::{intended_tool, ToolRunnerContext, ToolRunnerServices};
+pub(crate) use runner::{ToolRunnerContext, ToolRunnerServices};
 
 mod agent_followup;
 mod agent_interrupt;
@@ -550,7 +544,6 @@ mod delegation;
 mod edit_miss;
 mod effects;
 mod memory;
-mod near_path;
 mod read_awareness;
 pub(crate) mod read_history;
 mod skill;

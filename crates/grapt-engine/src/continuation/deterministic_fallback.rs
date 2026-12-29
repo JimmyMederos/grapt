@@ -612,16 +612,7 @@ fn push_valid_path(paths: &mut Vec<String>, raw: &str) {
 
 fn paths_from_arguments(tool: &str, arguments: &str) -> Vec<String> {
     let mut paths = Vec::new();
-    let Ok(fields) = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(arguments)
-    else {
-        return paths;
-    };
-    let Some(object) = grapt_types::tool_lens::arguments::recorded_arguments(
-        None,
-        tool,
-        fields,
-        serde_json::Value::as_u64,
-    ) else {
+    let Some(object) = crate::call_repair::recorded_arguments(None, tool, arguments) else {
         return paths;
     };
     for key in ["path", "file_path", "filePath", "target", "file"] {
@@ -710,6 +701,17 @@ mod tests {
     use crate::continuation::retained_facts::tests::StubHost;
     use crate::test_clock::FixedClock;
     use grapt_types::{ArtifactId, ToolCallId};
+
+    #[test]
+    fn repaired_read_keeps_its_path_in_fallback() {
+        assert_eq!(
+            paths_from_arguments(
+                "read",
+                r#"{"Path":"big.rs","StartLine":500.0,"EndLine":559.0,}"#
+            ),
+            ["big.rs"]
+        );
+    }
 
     #[test]
     fn extracts_honest_file_roles_and_rejects_control_chars_in_patch_paths() -> Result<(), String> {

@@ -440,6 +440,11 @@ impl RecordedExchange<'_> {
             active_lens,
             lens_diagnostics,
         } = self;
+        let outcome = if output.error.is_some() {
+            "failed"
+        } else {
+            "completed"
+        };
         if call.execution == ToolExecution::ProviderHosted {
             if native_search_calls.contains(&call.call) {
                 return Ok(());
@@ -452,13 +457,8 @@ impl RecordedExchange<'_> {
                 CodexInputItem::Message(InputMessage {
                     role: MessageRole::Assistant,
                     content: format!(
-                        "[Provider-hosted tool {}. Outcome: {}.\nArguments: {}\nRecorded result: {}]",
+                        "[Provider-hosted tool {}. Outcome: {outcome}.\nArguments: {}\nRecorded result: {}]",
                         tool.as_str(),
-                        if output.error.is_some() {
-                            "failed"
-                        } else {
-                            "completed"
-                        },
                         call.arguments.as_str(),
                         output.output.as_str()
                     ),
@@ -505,11 +505,6 @@ impl RecordedExchange<'_> {
                     _ => output.output.as_str(),
                 };
                 let bounded_args = bounded_note_arguments(call.arguments.as_str());
-                let outcome = if output.error.is_some() {
-                    "failed"
-                } else {
-                    "completed"
-                };
                 conversation.recorded.insert(output.seq, call.seq);
                 let fence = record_fence(call.call.as_str(), [&bounded_args, recorded_result]);
                 return conversation.push(
@@ -527,7 +522,11 @@ impl RecordedExchange<'_> {
         let context_item = context_call(
             call.call.clone(),
             wire_tool,
-            call.arguments.clone(),
+            if host.builtin_tools().contains(&tool.as_str()) {
+                crate::call_repair::replay_arguments(&call.arguments)
+            } else {
+                call.arguments.clone()
+            },
             permission.map(|held| held.tool.as_str()),
         )
         .map_err(|error| ContextError::Failed(error.to_string()))?;

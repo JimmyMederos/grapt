@@ -1,35 +1,27 @@
 //! The part of a file nearest to an edit's `old_text` that it does not hold.
 
 use std::collections::HashMap;
-use std::path::Path;
-
-use grapt_runtime::BoundedToolInput;
-
-use super::{coding, decode_tool_input, EditArguments, FILE_EFFECT_MAX_BYTES};
 
 /// Starts the lines this adds to an edit's failure.
 pub(super) const NEAREST: &str = "; nearest text";
 
 const MAX_LINES: usize = 12;
 const MAX_LINE_CHARS: usize = 200;
-/// Approximate matching costs more per line than comparing whole lines.
-const MAX_SEARCHED_LINES: usize = 5000;
+// Bound the linear scans as well as the shared vote / edit-distance work.
+// Skip a hint when the search cannot finish within the budget.
+const MAX_SEARCHED_LINES: usize = 5_000;
+const MAX_WORK: usize = 512 * 1024;
 
-/// The lines of the file at `path` nearest the edit's `old_text`, numbered as
-/// a read shows them. `None` when the file holds the text, cannot be read as
-/// text, or has nothing like it.
-pub(super) fn nearest(root: &Path, path: &Path, input: &BoundedToolInput) -> Option<String> {
-    let arguments: EditArguments = decode_tool_input(input).ok()?;
-    let bytes = grapt_tools::local::read_below(root, path, FILE_EFFECT_MAX_BYTES).ok()?;
-    let file = String::from_utf8(bytes).ok()?;
-    let wanted = arguments.old_text.as_str();
-    let endings = coding::patch::FileEndings::of(&file);
-    if file.contains(endings.apply(wanted).as_ref()) {
+/// Search only the snapshot that failed the authorized edit.
+pub(super) fn nearest(file: &str, wanted: &str) -> Option<String> {
+    let mut remaining = MAX_WORK.checked_sub(file.len() + wanted.len())?;
+    let file: Vec<&str> = file.lines().take(MAX_SEARCHED_LINES).collect();
+    let wanted: Vec<&str> = wanted.lines().take(MAX_SEARCHED_LINES + 1).collect();
+    if wanted.len() > MAX_SEARCHED_LINES {
         return None;
     }
-    let file: Vec<&str> = file.lines().collect();
-    let wanted: Vec<&str> = wanted.lines().collect();
-    let start = aligned(&file, &wanted).or_else(|| alike(&file, &wanted))?;
+    let start = aligned(&file, &wanted, &mut remaining)
+        .or_else(|| alike(&file, &wanted, &mut remaining))?;
     let end = file.len().min(start + wanted.len().max(1));
     let shown = end.min(start + MAX_LINES);
     let same = |(left, right): (&&str, &&str)| left.trim() == right.trim();
@@ -55,7 +47,7 @@ pub(super) fn nearest(root: &Path, path: &Path, input: &BoundedToolInput) -> Opt
 
 /// The first file line of the placement of `wanted` that agrees on the most
 /// lines, ignoring indentation.
-fn aligned(file: &[&str], wanted: &[&str]) -> Option<usize> {
+fn aligned(file: &[&str], wanted: &[&str], remaining: &mut usize) -> Option<usize> {
     let mut places: HashMap<&str, Vec<usize>> = HashMap::new();
     for (at, line) in wanted.iter().enumerate() {
         // A brace or a blank line agrees with too much of any file.
@@ -66,6 +58,8 @@ fn aligned(file: &[&str], wanted: &[&str]) -> Option<usize> {
     let mut votes: HashMap<usize, usize> = HashMap::new();
     for (at, line) in file.iter().enumerate() {
         for place in places.get(line.trim()).into_iter().flatten() {
+            // Repeated lines can generate a vote at every pair of positions.
+            *remaining = remaining.checked_sub(8)?;
             if let Some(start) = at.checked_sub(*place) {
                 *votes.entry(start).or_default() += 1;
             }
@@ -79,19 +73,20 @@ fn aligned(file: &[&str], wanted: &[&str]) -> Option<usize> {
 
 /// The file line holding the text nearest the first substantial line of
 /// `wanted`, when at most a third of that line would have to change.
-fn alike(file: &[&str], wanted: &[&str]) -> Option<usize> {
+fn alike(file: &[&str], wanted: &[&str], remaining: &mut usize) -> Option<usize> {
     let (place, line) = wanted
         .iter()
         .enumerate()
         .find(|(_, line)| line.trim().len() > 3)?;
     let line: Vec<char> = line.trim().chars().take(MAX_LINE_CHARS).collect();
-    let (at, changes) = file
-        .iter()
-        .take(MAX_SEARCHED_LINES)
-        .enumerate()
-        .map(|(at, candidate)| (at, changes(&line, candidate)))
-        .min_by_key(|(at, changes)| (*changes, *at))?;
-    (changes * 3 <= line.len()).then(|| at.saturating_sub(place))
+    let mut best = (usize::MAX, 0);
+    for (at, candidate) in file.iter().enumerate() {
+        let width = candidate.len().min(2 * MAX_LINE_CHARS);
+        *remaining = remaining.checked_sub(width * line.len())?;
+        best = best.min((changes(&line, candidate), at));
+    }
+    let (changes, at) = best;
+    (changes <= line.len() / 3).then(|| at.saturating_sub(place))
 }
 
 /// The fewest letters to change in `wanted` for `line` to hold it.
@@ -110,4 +105,24 @@ fn changes(wanted: &[char], line: &str) -> usize {
         best = best.min(costs[wanted.len()]);
     }
     best
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn repeated_votes_and_distance_cells_share_a_hard_ceiling() {
+        let repeated = "anchor\n".repeat(MAX_SEARCHED_LINES - 1);
+        assert_eq!(nearest(&repeated, &format!("{repeated}different")), None);
+        let long = "x".repeat(MAX_LINE_CHARS);
+        assert_eq!(
+            nearest(&format!("{long}\n").repeat(100), &format!("{long}y")),
+            None
+        );
+        assert_eq!(
+            nearest("one\nprinted\n", "printer").as_deref(),
+            Some("; nearest text:\n2: printed")
+        );
+    }
 }

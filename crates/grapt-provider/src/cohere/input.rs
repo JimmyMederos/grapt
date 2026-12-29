@@ -80,13 +80,13 @@ pub(super) fn project(items: &[Item]) -> Result<Vec<Value>, &'static str> {
                 tool,
                 input: arguments,
             } => {
-                let args: Value = if matches!(item, Item::TextToolCall { .. }) {
-                    json!({"input":arguments.as_str()})
+                let args = if matches!(item, Item::TextToolCall { .. }) {
+                    json!({"input":arguments.as_str()}).to_string()
                 } else {
-                    arguments.object_value()
+                    arguments.object_text().to_owned()
                 };
                 let name = super::wire_name(tool.as_str());
-                let tool = function_call(call.as_str(), name, args.to_string());
+                let tool = function_call(call.as_str(), name, args);
                 let last = assistant(&mut messages, &mut boundary)?;
                 if let Some(text) = last
                     .as_object_mut()

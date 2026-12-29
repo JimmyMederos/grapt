@@ -50,8 +50,8 @@ mod prefix;
 /// its output is cut off mid-string. That call already failed as a tool error,
 /// and history keeps its text as emitted. Providers parse replayed arguments and
 /// refuse the whole request when they are not an object, so the routes project
-/// such arguments as a marker object instead. The marker tells the model why
-/// its earlier call failed, and the session can continue.
+/// unrecoverable arguments as a marker object instead. The marker tells the
+/// model why its earlier call failed, and the session can continue.
 mod tool_arguments {
     use super::data::CodexToolText;
     use serde_json::Value;
@@ -62,13 +62,13 @@ mod tool_arguments {
     impl CodexToolText {
         /// The arguments as a JSON object, or `None` when they are not one.
         pub(crate) fn object(&self) -> Option<Value> {
-            serde_json::from_str(self.as_str())
+            serde_json::from_str(self.recovered_object.as_deref().unwrap_or(self.as_str()))
                 .ok()
                 .filter(Value::is_object)
         }
 
-        /// The arguments as JSON object text: unchanged when they are one,
-        /// otherwise [`INVALID_ARGUMENTS`].
+        /// A string-valued route can echo the original spelling of a recovered
+        /// object. Incomplete calls still require the invalid-input marker.
         pub(crate) fn object_text(&self) -> &str {
             if self.object().is_some() {
                 self.as_str()

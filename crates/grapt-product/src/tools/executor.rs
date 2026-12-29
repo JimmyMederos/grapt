@@ -1,6 +1,5 @@
 use super::*;
 use crate::hooks::Event;
-use grapt_engine::continuation::tool_policies::{ResultNotes, CORRECTIONS, HOOKS};
 
 mod file_targets;
 mod formatted;
@@ -83,6 +82,7 @@ struct EffectRecords {
 
 /// The executor state one dispatch owns for the lifetime of its future.
 struct Dispatch {
+    edit_read: Option<Arc<PermissionToolRunner>>,
     workspace: runtime_context::ToolWorkspace,
     extensions: runtime_context::ToolExtensions,
     store: runtime_context::ToolStore,
@@ -95,15 +95,14 @@ struct Dispatch {
     machine_output: bool,
     typed_input: bool,
     hooks: Option<Arc<crate::hooks::HookRuntime>>,
-    corrections: Vec<String>,
     pre_annotations: Vec<String>,
-    refusal_hint: Option<String>,
     observation: Option<Arc<shadow::Dispatch>>,
 }
 
 impl Dispatch {
     fn snapshot(executor: &ProjectToolExecutor) -> Self {
         Self {
+            edit_read: executor.edit_read.clone(),
             workspace: executor.workspace.clone(),
             extensions: executor.extensions.clone(),
             store: executor.store.clone(),
@@ -116,9 +115,7 @@ impl Dispatch {
             machine_output: executor.machine_output,
             typed_input: executor.typed_input,
             hooks: executor.hooks.as_ref().map(Arc::clone),
-            corrections: executor.corrections.clone(),
             pre_annotations: executor.pre_annotations.clone(),
-            refusal_hint: executor.refusal_hint.clone(),
             observation: executor.observation.clone(),
         }
     }
@@ -185,8 +182,7 @@ impl Dispatch {
             }
             None => result,
         };
-        let result = annotate_result(result, &CORRECTIONS, &self.corrections, preserve_output);
-        let result = annotate_result(result, &HOOKS, &annotations, preserve_output);
+        let result = annotate_result(result, &annotations, preserve_output);
         // Enforcement belongs to the process owner, outside plugin result edits.
         let result = match records.receipt {
             Some(receipt) => result
@@ -512,15 +508,13 @@ pub(crate) fn annotate_success_output(
     annotations: &[String],
     preserve_output: bool,
 ) -> Result<Vec<u8>, String> {
-    annotate_result(Ok(output), &HOOKS, annotations, preserve_output)
-        .map_err(|failure| failure.detail)
+    annotate_result(Ok(output), annotations, preserve_output).map_err(|failure| failure.detail)
 }
 
 #[cfg(test)]
 pub(crate) fn annotate_failure_detail(detail: String, annotations: &[String]) -> String {
     match annotate_result(
         Err(mcp_call::EffectFailure::from(detail)),
-        &HOOKS,
         annotations,
         false,
     ) {
@@ -529,13 +523,12 @@ pub(crate) fn annotate_failure_detail(detail: String, annotations: &[String]) ->
     }
 }
 
-/// Model-facing outputs can carry corrections and hook context. Machine consumers must receive
+/// Model-facing outputs can carry hook context. Machine consumers must receive
 /// exactly the effect's bytes: in particular, do not add keys to CodeMode's
 /// nested JSON envelope or append text to plugin credential/interpolation data.
 /// Image receipts also have a strict schema and byte-prefix recognition.
 fn annotate_result(
     result: Result<Vec<u8>, mcp_call::EffectFailure>,
-    notes: &ResultNotes,
     annotations: &[String],
     preserve_output: bool,
 ) -> Result<Vec<u8>, mcp_call::EffectFailure> {
@@ -549,13 +542,13 @@ fn annotate_result(
                 usize::try_from(grapt_runtime::TOOL_ARTIFACT_MAX_BYTES).unwrap_or(usize::MAX);
             if let Ok(mut value) = serde_json::from_slice::<serde_json::Value>(&output) {
                 match value.as_object_mut() {
-                    Some(object) if !object.contains_key(notes.key) => {
-                        object.insert(notes.key.into(), serde_json::json!(annotations));
+                    Some(object) if !object.contains_key("hookAnnotations") => {
+                        object.insert("hookAnnotations".into(), serde_json::json!(annotations));
                     }
                     _ => {
                         value = serde_json::json!({
                             "output": value,
-                            notes.key: annotations,
+                            "hookAnnotations": annotations,
                         });
                     }
                 }
@@ -564,20 +557,20 @@ fn annotate_result(
                     return Ok(serialized);
                 }
             }
-            append_annotations(&mut output, notes, annotations);
+            append_annotations(&mut output, annotations);
             Ok(output)
         }
         Err(mut failure) => {
             let mut detail = failure.detail.into_bytes();
-            append_annotations(&mut detail, notes, annotations);
+            append_annotations(&mut detail, annotations);
             failure.detail = String::from_utf8_lossy(&detail).into_owned();
             Err(failure)
         }
     }
 }
 
-fn append_annotations(output: &mut Vec<u8>, notes: &ResultNotes, annotations: &[String]) {
-    output.extend_from_slice(notes.heading.as_bytes());
+fn append_annotations(output: &mut Vec<u8>, annotations: &[String]) {
+    output.extend_from_slice(b"\n\n[Lifecycle hook annotations]\n");
     output.extend_from_slice(serde_json::json!(annotations).to_string().as_bytes());
 }
 
@@ -655,7 +648,7 @@ mod lifecycle_output_tests {
             serde_json::json!({"hookAnnotations": ["original"], "sum": 7}),
         ] {
             let encoded = serde_json::to_vec(&value).map_err(|error| error.to_string())?;
-            let output = annotate_result(Ok(encoded), &HOOKS, &annotations, false)
+            let output = annotate_result(Ok(encoded), &annotations, false)
                 .map_err(|failure| failure.detail)?;
             let annotated: serde_json::Value =
                 serde_json::from_slice(&output).map_err(|error| error.to_string())?;
@@ -677,13 +670,9 @@ mod lifecycle_output_tests {
             b"secret credential\n".to_vec(),
             vec![0, 255, 1],
         ] {
-            let output = annotate_result(
-                Ok(original.clone()),
-                &HOOKS,
-                &["policy context".to_owned()],
-                true,
-            )
-            .map_err(|failure| failure.detail)?;
+            let output =
+                annotate_result(Ok(original.clone()), &["policy context".to_owned()], true)
+                    .map_err(|failure| failure.detail)?;
             assert_eq!(output, original);
         }
         Ok(())
@@ -697,7 +686,6 @@ mod lifecycle_output_tests {
         );
         let Err(failure) = annotate_result(
             Err(failure),
-            &HOOKS,
             &["PostToolUse hook failed after dispatch".to_owned()],
             true,
         ) else {
@@ -718,7 +706,6 @@ mod lifecycle_output_tests {
         let runtime = crate::plugin_runtime::PluginRuntimeError::from(error);
         let Err(failure) = annotate_result(
             Err(mcp_call::EffectFailure::from(runtime)),
-            &HOOKS,
             &["policy context".into()],
             false,
         ) else {
@@ -768,7 +755,6 @@ mod lifecycle_output_tests {
         let hook_note = "h".repeat(1024);
         let annotated = annotate_result(
             Ok(payload_str.as_bytes().to_vec()),
-            &HOOKS,
             std::slice::from_ref(&hook_note),
             false,
         )
@@ -864,9 +850,8 @@ mod lifecycle_output_tests {
             &mut notes,
         )
         .map_err(|f| f.detail)?;
-        let annotated =
-            annotate_result(Ok(after), &HOOKS, &["PreToolUse policy note".into()], true)
-                .map_err(|f| f.detail)?;
+        let annotated = annotate_result(Ok(after), &["PreToolUse policy note".into()], true)
+            .map_err(|f| f.detail)?;
         assert_eq!(annotated, receipt);
         let text = std::str::from_utf8(&annotated).map_err(|e| e.to_string())?;
         assert!(image::has_receipt(text));

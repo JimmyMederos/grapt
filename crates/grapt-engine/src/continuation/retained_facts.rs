@@ -31,6 +31,7 @@ const MAX_ARGUMENT_PREVIEW: usize = 256;
 const EXIT_CODE_PROBE_BYTES: u64 = 9 * 1024;
 const HEAD_PROBE_BYTES: usize = 512;
 const MAX_EXIT_CODE_CHUNK_BYTES: u64 = 256 * 1024;
+const HOOK_ANNOTATION_SEPARATOR: &str = "\n\n[Lifecycle hook annotations]\n";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ShellStatus {
@@ -449,9 +450,7 @@ fn probe_shell_status(
         if let Some(code) = parse_exit_code_json_head(&head_text) {
             return Some(ShellStatus::Exited(code));
         }
-        if let Some(decoded) = unwrap_json_output_tail(
-            crate::continuation::tool_policies::without_notes(&tail_text),
-        ) {
+        if let Some(decoded) = unwrap_json_output_tail(strip_valid_hook_annotations(&tail_text)) {
             if let Some(status) = parse_shell_status_footer(&decoded) {
                 return Some(status);
             }
@@ -462,7 +461,7 @@ fn probe_shell_status(
 
 fn probe_single_chunk_shell_status(bytes: &[u8], probe_len: usize) -> Option<ShellStatus> {
     let full_text = String::from_utf8_lossy(bytes);
-    let stripped = crate::continuation::tool_policies::without_notes(&full_text);
+    let stripped = strip_valid_hook_annotations(&full_text);
     if stripped.trim_start().starts_with('{') {
         if let Ok(serde_json::Value::Object(map)) =
             serde_json::from_str::<serde_json::Value>(stripped)
@@ -546,12 +545,26 @@ fn tail_utf8_slice(bytes: &[u8], max_bytes: usize) -> &[u8] {
     &bytes[start..]
 }
 
+/// Strip a trailing `\n\n[Lifecycle hook annotations]\n<json-string-array>`
+/// suffix ONLY when the suffix parses as a valid JSON `Vec<String>`, so stdout
+/// spoofing `[Lifecycle hook annotations]` cannot mask a real closing footer.
+fn strip_valid_hook_annotations(text: &str) -> &str {
+    let Some((before, after)) = text.rsplit_once(HOOK_ANNOTATION_SEPARATOR) else {
+        return text;
+    };
+    if serde_json::from_str::<Vec<String>>(after.trim()).is_ok() {
+        before
+    } else {
+        text
+    }
+}
+
 /// Inspect ONLY the authoritative closing status footer (after stripping any
-/// valid closing notes) so earlier
+/// valid trailing `[Lifecycle hook annotations]` JSON string array) so earlier
 /// stdout lines printing e.g. `Exit code: 0` cannot mask signal termination or
 /// nonzero exit.
 fn parse_shell_status_footer(text: &str) -> Option<ShellStatus> {
-    let body = crate::continuation::tool_policies::without_notes(text);
+    let body = strip_valid_hook_annotations(text);
     let last_line = body
         .lines()
         .rev()
@@ -797,7 +810,7 @@ pub(crate) mod tests {
         );
         assert_eq!(
             parse_shell_status_footer(
-                "Exit code: 0\nCommand exited with code 1.\n\n[Auto-corrected]\n[\"name\"]\n\n[Lifecycle hook annotations]\n[\"hook note\"]\n"
+                "Exit code: 0\nCommand exited with code 1.\n\n[Lifecycle hook annotations]\n[\"hook note\"]\n"
             ),
             Some(ShellStatus::Exited(1))
         );

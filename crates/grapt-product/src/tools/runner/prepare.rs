@@ -20,7 +20,7 @@ impl PermissionToolRunner {
         call: ToolCallId,
         tool: String,
         input: BoundedToolInput,
-        mut options: ToolRunOptions,
+        options: ToolRunOptions,
         nested: Option<grapt_runtime::NestedTools>,
     ) -> ToolTerminalOutcome {
         let vocabulary = self.vocabulary_for_call(options.canonical_vocabulary);
@@ -57,15 +57,8 @@ impl PermissionToolRunner {
         let (mut prepared, private) = match preparation {
             Ok(prepared) => prepared,
             Err(error) => {
-                let suggested = self.suggested_edit_path(&tool, &input).await;
                 return self
-                    .preparation_failure(
-                        &tool,
-                        options.hook.input.is_some(),
-                        error,
-                        suggested,
-                        &vocabulary,
-                    )
+                    .preparation_failure(&tool, options.hook.input.is_some(), error, &vocabulary)
                     .await;
             }
         };
@@ -82,9 +75,6 @@ impl PermissionToolRunner {
                 return refuse(ToolFailureReason::AuthorityUnavailable, error.to_string()).await;
             }
         }
-        if matches!(prepared.target, EffectTarget::Edit(_)) {
-            options.refusal_hint = self.nearest_lines(&prepared.target, &input).await;
-        }
         let call = PreparedCall {
             attempt,
             call,
@@ -96,7 +86,61 @@ impl PermissionToolRunner {
             .await
     }
 
-    pub(super) async fn prepare_tool_effect(
+    /// Called under the edit queue permit, after a miss. Preview the same
+    /// resolved file with all read policy layers, without running any hooks.
+    pub(in crate::tools) async fn may_show_edit_lines(
+        &self,
+        expected: &std::path::Path,
+        path: &str,
+    ) -> bool {
+        let read = crate::tools::READ_TOOL;
+        let vocabulary = self.vocabulary_for_call(false);
+        if !self.permits_hint_candidate(read)
+            || !vocabulary.allows_builtin(read)
+            || self
+                .extensions
+                .generation_hooking("hook.execute.before")
+                .is_some()
+            || self.hooks.as_ref().is_some_and(|hooks| {
+                hooks.gates_tool_read()
+                    || [
+                        crate::hooks::Event::PreToolUse,
+                        crate::hooks::Event::PermissionRequest,
+                    ]
+                    .into_iter()
+                    .any(|event| hooks.matches_tool(event, read, Some(vocabulary.name_for(read))))
+            })
+        {
+            return false;
+        }
+        let Ok(input) =
+            BoundedToolInput::new(serde_json::json!({"path": path}).to_string().into_bytes())
+        else {
+            return false;
+        };
+        let Ok((prepared, private)) = self.prepare_tool_effect(read, &input, None, false).await
+        else {
+            return false;
+        };
+        if !matches!(&prepared.target, EffectTarget::Read(target) if target == expected) {
+            return false;
+        }
+        let Ok(plan) = self.permission_plan(
+            &prepared,
+            &private,
+            &input,
+            crate::hooks::PermissionDecision::Default,
+            false,
+        ) else {
+            return false;
+        };
+        matches!(
+            self.preview_effect(&plan, &prepared).await,
+            Ok(grapt_permission::PermissionCreateEffect::Allow)
+        )
+    }
+
+    async fn prepare_tool_effect(
         &self,
         tool: &str,
         input: &BoundedToolInput,
@@ -245,7 +289,6 @@ impl PermissionToolRunner {
         tool: &str,
         hook_replaced_input: bool,
         error: PreparationError,
-        suggested: Option<String>,
         vocabulary: &grapt_engine::tool_lens::LensVocabulary,
     ) -> ToolTerminalOutcome {
         if matches!(&error, PreparationError::PlanMode) {
@@ -265,8 +308,7 @@ impl PermissionToolRunner {
         let detail = if sandbox::receipt(&error).is_some() {
             error
         } else {
-            let hint = suggested.map_or_else(String::new, |hint| format!(" ({hint})"));
-            format!("tool preparation failed: {error}{hint}")
+            format!("tool preparation failed: {error}")
         };
         self.early_failure_for_lens(tool, ToolFailureReason::EffectFailed, detail, vocabulary)
             .await

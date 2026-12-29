@@ -1,6 +1,4 @@
 mod authorize;
-mod autocorrect;
-pub(crate) use autocorrect::intended_tool;
 mod dispatch;
 mod prepare;
 

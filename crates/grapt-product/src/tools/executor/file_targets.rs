@@ -134,30 +134,53 @@ impl Dispatch {
         };
         let external = paths::is_outside_workspace(&self.workspace.root, expected);
         let path = expected.to_path_buf();
-        let nearest = self.refusal_hint.clone();
-        let prepared = self
-            .off_worker(&call.input, move |root, input| {
-                if notebook {
-                    documents::prepare_edit(root, &path, input)
-                        .map_err(mcp_call::EffectFailure::caused_by)
-                } else {
-                    effects::prepare_edit(root, &path, input).map_err(|error| {
-                        let missed =
-                            matches!(error, effects::EditEffectError::OldTextNotFound { .. });
-                        let mut failure = mcp_call::EffectFailure::caused_by(error);
-                        if let (true, Some(lines)) = (missed, nearest) {
-                            failure.detail.push_str(&lines);
-                        }
-                        failure
-                    })
-                }
+        let prepared = if notebook {
+            self.off_worker(&call.input, move |root, input| {
+                documents::prepare_edit(root, &path, input)
+                    .map_err(mcp_call::EffectFailure::caused_by)
             })
-            .await?;
+            .await?
+        } else {
+            match self
+                .off_worker(&call.input, move |root, input| {
+                    effects::prepare_edit(root, &path, input)
+                })
+                .await?
+            {
+                Ok(file) => Ok(file),
+                Err(error @ effects::EditEffectError::OldTextNotFound { .. }) => {
+                    let mut detail = error.to_string();
+                    if let Some(lines) = self.edit_hint(expected, error).await {
+                        detail.push_str(&lines);
+                    }
+                    return Err(detail.into());
+                }
+                Err(error) => return Err(mcp_call::EffectFailure::caused_by(error)),
+            }
+        };
         self.publish_file(prepared, external, call).await?.finish(
             &self.workspace.root,
             self.workspace.ephemeral,
             stale,
         )
+    }
+
+    async fn edit_hint(&self, expected: &Path, error: effects::EditEffectError) -> Option<String> {
+        let runner = self.edit_read.as_ref()?;
+        let effects::EditEffectError::OldTextNotFound {
+            path,
+            before,
+            wanted,
+        } = error
+        else {
+            return None;
+        };
+        if !runner.may_show_edit_lines(expected, &path).await {
+            return None;
+        }
+        tokio::task::spawn_blocking(move || edit_miss::nearest(&before, &wanted))
+            .await
+            .ok()?
     }
 
     pub(super) async fn coding(
@@ -213,15 +236,7 @@ impl Dispatch {
                     expected,
                     &call.input,
                 )
-                .await
-                .map_err(|mut failure| {
-                    let missing = matches!(expected, coding::CodingTarget::MissingRead { .. });
-                    if let (true, Some(hint)) = (missing, &self.refusal_hint) {
-                        // First, because a long listing is cut from its end.
-                        failure.detail.insert_str(0, &format!("{hint} "));
-                    }
-                    failure
-                });
+                .await;
             }
         }?;
         output.finish(&self.workspace.root, self.workspace.ephemeral, None)

@@ -2,11 +2,9 @@
 
 use std::sync::Arc;
 
-use grapt_engine::call_repair::Repair;
 use grapt_runtime::{BoundedToolInput, BoxFuture, ToolCancellation};
 use grapt_types::{ToolCallId, ToolFailureReason, ToolTerminalOutcome};
 
-use super::autocorrect::{self, Correcting};
 use crate::tools::{
     background, catalog, ephemeral, plan_mode, shadow, PermissionToolRunner, ToolRunOptions,
     INTEGRATION_COMMAND_TOOL, SHELL_TOOL,
@@ -117,8 +115,6 @@ impl PermissionToolRunner {
                 plugin_hooks: options.plugin_hooks,
                 hook: crate::hooks::HookResult::default(),
                 observation: observation.clone(),
-                corrections: Vec::new(),
-                refusal_hint: None,
                 cancellation: options.cancellation,
                 typed_input: matches!(options.origin, shadow::Origin::User),
             };
@@ -160,25 +156,6 @@ impl PermissionToolRunner {
         })
     }
 
-    /// The permitted tool a direct call's misspelled name can only have meant.
-    /// It answers to the same ownership check as if the model had sent it.
-    fn dispatch_intended(
-        &self,
-        tool: &str,
-        nested: bool,
-        vocabulary: &grapt_engine::tool_lens::LensVocabulary,
-    ) -> Result<Option<String>, BoxFuture<'static, ToolTerminalOutcome>> {
-        if nested {
-            return Ok(None);
-        }
-        let intended = super::intended_tool(&self.published, vocabulary, tool)
-            .filter(|name| self.permits_hint_candidate(name));
-        if let Some(name) = &intended {
-            self.dispatch_vocabulary(name, nested)?;
-        }
-        Ok(intended)
-    }
-
     pub(in crate::tools) fn run_for_output(
         &self,
         attempt: Option<grapt_types::PhysicalAttemptId>,
@@ -193,21 +170,41 @@ impl PermissionToolRunner {
             Ok(vocabulary) => vocabulary,
             Err(refusal) => return refusal,
         };
-        let intended = match self.dispatch_intended(&tool, nested_call, &vocabulary) {
-            Ok(intended) => intended,
-            Err(refusal) => return refusal,
-        };
-        let renamed = intended.is_some();
-        let tool = match intended {
-            Some(tool) => tool,
-            None if is_unadvertised_closed_builtin(nested_call, &vocabulary, &tool) => {
-                return self
-                    .refuse_unadvertised_closed_builtin(attempt, tool, input, origin, vocabulary);
+        if is_unadvertised_closed_builtin(nested_call, &vocabulary, &tool) {
+            return self
+                .refuse_unadvertised_closed_builtin(attempt, tool, input, origin, vocabulary);
+        }
+        let tool = canonicalize_direct_tool(nested_call, &vocabulary, tool);
+        if self.planning() && !plan_mode::allows_tool(&tool) {
+            return self.early_failure_for_lens(
+                &tool,
+                ToolFailureReason::PlanMode,
+                grapt_permission::session_mode::REFUSAL.into(),
+                &vocabulary,
+            );
+        }
+        // Refuse before callbacks, preparation, permissions, or external work.
+        // The integration-command effect runs only a plugin method's declared
+        // argv through `run_plugin_host_effect`; no model or CodeMode call can
+        // name it.
+        if tool == INTEGRATION_COMMAND_TOOL {
+            return self.early_failure_for_lens(
+                &tool,
+                ToolFailureReason::EffectFailed,
+                "plugin_integration_command is a product-internal effect, not a tool; no command ran"
+                    .into(),
+                &vocabulary,
+            );
+        }
+        if self.workspace.ephemeral {
+            if let Err(detail) = ephemeral::ensure_supported(&tool) {
+                return self.early_failure_for_lens(
+                    &tool,
+                    ToolFailureReason::EffectFailed,
+                    detail.to_string(),
+                    &vocabulary,
+                );
             }
-            None => canonicalize_direct_tool(nested_call, &vocabulary, tool),
-        };
-        if let Some(refused) = self.refused_by_name(&tool, &vocabulary) {
-            return refused;
         }
         let runner = self.clone();
         Box::pin(async move {
@@ -215,45 +212,15 @@ impl PermissionToolRunner {
                 runner
                     .shadow
                     .dispatch(&runner.scope.session, attempt.as_ref(), origin, &tool);
-            if let (true, Some(observation)) = (renamed, &observation) {
-                observation.repaired(Repair::Spelling);
-            }
-            let input = autocorrect::well_formed(input, observation.as_deref());
-            if let Some(refused) =
-                runner.repeated_key(&tool, &input, nested_call, observation.as_deref())
-            {
-                return finished(observation, refused.await);
-            }
-            // Before hooks, preparation and permissions: every later check
-            // sees the call that runs.
-            let corrected = runner
-                .corrected(
-                    &tool,
-                    input,
-                    renamed,
-                    nested_call,
-                    &vocabulary,
-                    observation.as_deref(),
-                )
-                .await;
-            let Correcting {
+            let (input, create_only) = match runner.checked_input(
+                &tool,
                 input,
-                create_only,
-                notes,
-                hint,
-            } = match corrected {
-                Ok(call) => call,
-                Err(detail) => {
-                    let outcome = runner
-                        .early_failure_for_lens(
-                            &tool,
-                            ToolFailureReason::EffectFailed,
-                            detail.into(),
-                            &vocabulary,
-                        )
-                        .await;
-                    return finished(observation, outcome);
-                }
+                nested_call,
+                &vocabulary,
+                observation.as_deref(),
+            ) {
+                Ok(decoded) => decoded,
+                Err(refused) => return finished(observation, refused.await),
             };
             if runner.refuses_background(&tool, &input, nested_call).await {
                 let outcome = runner
@@ -279,8 +246,6 @@ impl PermissionToolRunner {
                         plugin_hooks: true,
                         hook: crate::hooks::HookResult::default(),
                         observation: observation.clone(),
-                        corrections: notes,
-                        refusal_hint: hint,
                         cancellation: None,
                         typed_input: false,
                     },
@@ -291,44 +256,44 @@ impl PermissionToolRunner {
         })
     }
 
-    /// Refuse a tool this Session's mode never runs, whatever its arguments.
-    fn refused_by_name(
+    /// Before callbacks or permissions, repair direct builtin wire values,
+    /// check repeated keys, interpret lens-specific coordinates, then apply
+    /// canonical aliases. Count at most one repaired call in the ledger.
+    fn checked_input(
         &self,
         tool: &str,
+        input: BoundedToolInput,
+        nested: bool,
         vocabulary: &grapt_engine::tool_lens::LensVocabulary,
-    ) -> Option<BoxFuture<'static, ToolTerminalOutcome>> {
-        if self.planning() && !plan_mode::allows_tool(tool) {
-            return Some(self.early_failure_for_lens(
-                tool,
-                ToolFailureReason::PlanMode,
-                grapt_permission::session_mode::REFUSAL.into(),
-                vocabulary,
-            ));
+        observation: Option<&shadow::Dispatch>,
+    ) -> Result<(BoundedToolInput, bool), BoxFuture<'static, ToolTerminalOutcome>> {
+        let schemas = catalog::repair_schemas();
+        let direct = !nested && catalog::BUILTIN_TOOL_NAMES.contains(&tool);
+        let (input, wire_repair) = if direct {
+            schemas.repair_wire(tool, input, vocabulary)
+        } else {
+            (input, None)
+        };
+        if let Some(refused) = self.repeated_key(tool, &input, nested, observation) {
+            return Err(refused);
         }
-        // Refuse before callbacks, preparation, permissions, or external work.
-        // The integration-command effect runs only a plugin method's declared
-        // argv through `run_plugin_host_effect`; no model or CodeMode call can
-        // name it.
-        if tool == INTEGRATION_COMMAND_TOOL {
-            return Some(self.early_failure_for_lens(
-                tool,
-                ToolFailureReason::EffectFailed,
-                "plugin_integration_command is a product-internal effect, not a tool; no command ran"
-                    .into(),
-                vocabulary,
-            ));
+        if !direct {
+            return Ok((input, false));
         }
-        if self.workspace.ephemeral {
-            if let Err(detail) = ephemeral::ensure_supported(tool) {
-                return Some(self.early_failure_for_lens(
+        let (input, create_only) =
+            decode_direct_input(vocabulary, tool, input).map_err(|detail| {
+                self.early_failure_for_lens(
                     tool,
                     ToolFailureReason::EffectFailed,
-                    detail.to_string(),
+                    detail.into(),
                     vocabulary,
-                ));
-            }
+                )
+            })?;
+        let (input, repair) = schemas.repair(tool, input);
+        if let (Some(repair), Some(observation)) = (repair.or(wire_repair), observation) {
+            observation.repaired(repair);
         }
-        None
+        Ok((input, create_only))
     }
 
     /// Whether the call asks for a background its caller does not have, which
@@ -532,6 +497,25 @@ pub(super) fn canonicalize_direct_tool(
             .canonical_for(&tool)
             .map(str::to_owned)
             .unwrap_or(tool)
+    }
+}
+
+fn decode_direct_input(
+    vocabulary: &grapt_engine::tool_lens::LensVocabulary,
+    canonical_tool: &str,
+    input: BoundedToolInput,
+) -> Result<(BoundedToolInput, bool), &'static str> {
+    match vocabulary.decode_wire_input_checked(canonical_tool, input) {
+        grapt_engine::tool_lens::WireDecodeResult::Unchanged(decoded)
+        | grapt_engine::tool_lens::WireDecodeResult::Decoded(decoded) => Ok((decoded, false)),
+        grapt_engine::tool_lens::WireDecodeResult::CreateOnly(decoded) => Ok((decoded, true)),
+        grapt_engine::tool_lens::WireDecodeResult::Invalid(reason) => Err(reason),
+        grapt_engine::tool_lens::WireDecodeResult::Ambiguous(_) => Err(
+            "tool input is invalid: conflicting alias and canonical parameters; pass only the advertised parameter name",
+        ),
+        grapt_engine::tool_lens::WireDecodeResult::BoundExceeded(_) => {
+            Err("tool input exceeds the product size bound after decoding")
+        }
     }
 }
 

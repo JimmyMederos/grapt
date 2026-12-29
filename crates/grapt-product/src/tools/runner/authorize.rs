@@ -23,10 +23,10 @@ impl PermissionToolRunner {
         approvals: grapt_api::ApprovalWatch,
     ) -> ProjectToolExecutor {
         ProjectToolExecutor {
+            edit_read: (matches!(target, EffectTarget::Edit(_)) && !options.machine_output)
+                .then(|| Arc::new(self.clone())),
             observation: options.observation,
-            corrections: options.corrections,
             pre_annotations: options.hook.notes,
-            refusal_hint: options.refusal_hint,
             machine_output: options.machine_output,
             typed_input: options.typed_input,
             hooks: self.hooks.as_ref().map(Arc::clone),

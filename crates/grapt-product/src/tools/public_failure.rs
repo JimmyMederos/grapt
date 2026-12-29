@@ -3,13 +3,19 @@
 //! for causes containing paths, document data or parser diagnostics.
 use super::agent_spawn::{AgentSpawnError, SPAWN_AGENT_TOOL};
 use super::documents::{DocumentError, EDIT_NOTEBOOK_TOOL, READ_NOTEBOOK_TOOL, READ_PDF_TOOL};
-use super::edit_miss::NEAREST;
 use super::web::FETCH_TOOL;
 use super::{catalog, APPLY_PATCH_TOOL, EDIT_TOOL};
-use grapt_engine::continuation::tool_policies::CORRECTIONS;
 use grapt_tools::{notebook::NotebookError, pdf::PdfError, web::FetchError};
 
 pub(crate) fn detail<'a>(tool: &str, action: Option<&str>, detail: &'a str) -> Option<&'a str> {
+    // Model-only excerpts can exceed the public diagnostic budget.
+    let detail = if tool == EDIT_TOOL {
+        detail
+            .split_once(super::edit_miss::NEAREST)
+            .map_or(detail, |(cause, _)| cause)
+    } else {
+        detail
+    };
     if detail.len() > super::native_failure::MAX_BYTES {
         return None;
     }
@@ -24,13 +30,6 @@ pub(crate) fn detail<'a>(tool: &str, action: Option<&str>, detail: &'a str) -> O
         {
             return Some("Patch context did not match. Reread the file and copy the exact lines.");
         }
-    }
-    let mut detail = CORRECTIONS.strip(detail);
-    // The file lines after an edit's failure are for the model alone.
-    if tool == EDIT_TOOL {
-        detail = detail
-            .split_once(NEAREST)
-            .map_or(detail, |(failure, _)| failure);
     }
     if detail.chars().any(char::is_control) {
         return None;

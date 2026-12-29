@@ -210,3 +210,21 @@ fn gemini_replays_the_native_call_when_the_typed_arguments_were_replaced() -> Bu
     assert!(crate::gemini::body(&gemini_with_native(r#"{"new_text":"abc"}"#)?).is_ok());
     Ok(())
 }
+
+#[test]
+fn recovered_calls_preserve_raw_text_or_the_equivalent_wire_object() -> Built<()> {
+    let raw = "{\"old_str\":\"a\nb\",}";
+    let object = serde_json::json!({"old_str":"a\nb"});
+    let mut item = call(raw)?;
+    if let CodexInputItem::ToolCall { arguments, .. } = &mut item {
+        *arguments = arguments.clone().with_recovered_object(object.to_string());
+    }
+    for request in requests(item)? {
+        let wire = body(&request);
+        match projected(&wire).ok_or("missing call")? {
+            Value::String(text) => assert_eq!(text, raw),
+            value => assert_eq!(value, &object),
+        }
+    }
+    Ok(())
+}

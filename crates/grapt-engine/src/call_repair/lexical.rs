@@ -1,14 +1,22 @@
 //! Repair of tool input that is not quite JSON but has only one reading.
 
+use std::collections::BTreeMap;
+
 use grapt_runtime::BoundedToolInput;
+use grapt_types::tool_lens::{arguments, LensPin};
 use serde::de::IgnoredAny;
+use serde_json::{value::RawValue, Map, Value};
+
+use super::{repeats_key, Kind, Repair, ToolSchemas, ALIASES};
+use crate::tool_lens::LensVocabulary;
 
 /// `input` as valid JSON when all that is wrong with it is a comma before a
 /// closing bracket or a raw control character inside a string. Input that
 /// stops early is never completed: the rest of the call may be missing.
-pub fn well_formed(input: &BoundedToolInput) -> Option<BoundedToolInput> {
-    let bytes = input.as_bytes();
-    if serde_json::from_slice::<IgnoredAny>(bytes).is_ok() {
+pub(super) fn well_formed(bytes: &[u8]) -> Option<BoundedToolInput> {
+    if bytes.len() > grapt_runtime::TOOL_INPUT_MAX_BYTES
+        || serde_json::from_slice::<IgnoredAny>(bytes).is_ok()
+    {
         return None;
     }
     let mut repaired = Vec::with_capacity(bytes.len());
@@ -24,6 +32,12 @@ pub fn well_formed(input: &BoundedToolInput) -> Option<BoundedToolInput> {
         } else if byte == b'"' {
             in_string = true;
         } else if byte == b',' && closes_next(&bytes[at + 1..]) {
+            if matches!(
+                repaired.iter().rev().find(|b| !b.is_ascii_whitespace()),
+                Some(b'{' | b'[')
+            ) {
+                return None;
+            }
             continue;
         }
         repaired.push(byte);
@@ -35,4 +49,141 @@ pub fn well_formed(input: &BoundedToolInput) -> Option<BoundedToolInput> {
 fn closes_next(rest: &[u8]) -> bool {
     let next = rest.iter().find(|byte| !byte.is_ascii_whitespace());
     matches!(next, Some(b'}' | b']'))
+}
+
+/// Replay the original wire text on string routes. An object-only route
+/// needs just the syntax fix, never canonical names or decoded coordinates.
+pub(crate) fn replay_arguments(
+    raw: &grapt_provider::CodexToolText,
+) -> grapt_provider::CodexToolText {
+    let Some(fixed) = well_formed(raw.as_str().as_bytes()) else {
+        return raw.clone();
+    };
+    if repeats_key(fixed.as_bytes()) {
+        return raw.clone();
+    }
+    match std::str::from_utf8(fixed.as_bytes()) {
+        Ok(object) => raw.clone().with_recovered_object(object.to_owned()),
+        Err(_) => raw.clone(),
+    }
+}
+
+impl ToolSchemas {
+    /// Only direct builtin calls pass through here. Keep wire names until the
+    /// lens has interpreted them, including Google's inclusive EndLine.
+    pub fn repair_wire(
+        &self,
+        tool: &str,
+        input: BoundedToolInput,
+        vocabulary: &LensVocabulary,
+    ) -> (BoundedToolInput, Option<Repair>) {
+        let Some(fields) = self.builtin(tool) else {
+            return (input, None);
+        };
+        let (input, syntax) = match well_formed(input.as_bytes()) {
+            Some(fixed) => (fixed, Some(Repair::Syntax)),
+            None => (input, None),
+        };
+        let integer = |key: &str| {
+            let name = vocabulary.canonical_param_for(tool, key);
+            let declared = alias(tool, name).unwrap_or(name);
+            fields.kinds.get(declared) == Some(&Kind::Integer)
+        };
+        match whole_decimals(&input, integer) {
+            Some(fixed) => (fixed, Some(Repair::Coercion)),
+            None => (input, syntax),
+        }
+    }
+}
+
+fn alias(tool: &str, key: &str) -> Option<&'static str> {
+    ALIASES
+        .iter()
+        .find(|r| r.applies_to(tool) && r.alias == key)
+        .map(|r| r.declared)
+}
+
+/// Inspect the original tokens. Even a fractional number can round to 2.0
+/// when read as f64. Never serialize a map that would drop a repeated key.
+fn whole_decimals(
+    input: &BoundedToolInput,
+    integer: impl Fn(&str) -> bool,
+) -> Option<BoundedToolInput> {
+    let bytes = input.as_bytes();
+    if !bytes.windows(2).any(|pair| pair == b".0") || repeats_key(bytes) {
+        return None;
+    }
+    let mut object: BTreeMap<String, &RawValue> = serde_json::from_slice(bytes).ok()?;
+    let mut changed = false;
+    for (key, value) in &mut object {
+        let Some((digits, fraction)) = value.get().split_once('.') else {
+            continue;
+        };
+        if integer(key)
+            && fraction.bytes().all(|b| b == b'0')
+            && digits.parse::<u64>().is_ok_and(|n| n <= 1 << 53)
+        {
+            *value = serde_json::from_str(digits).ok()?;
+            changed = true;
+        }
+    }
+    if !changed {
+        return None;
+    }
+    BoundedToolInput::new(serde_json::to_vec(&object).ok()?).ok()
+}
+
+/// Recover the same read window from immutable wire history. A supplied
+/// coordinate we cannot recover must never masquerade as an omitted one.
+pub(crate) fn recorded_arguments(
+    pin: Option<LensPin>,
+    tool: &str,
+    text: &str,
+) -> Option<Map<String, Value>> {
+    let tool = arguments::recorded_tool(tool);
+    if !matches!(tool, "read" | "read_lines") {
+        return arguments::recorded_arguments(
+            pin,
+            tool,
+            serde_json::from_str(text).ok()?,
+            Value::as_u64,
+        );
+    }
+    let input = BoundedToolInput::new(text.as_bytes().to_vec()).ok()?;
+    let input = well_formed(input.as_bytes()).unwrap_or(input);
+    let coordinates: &[&str] = if tool == "read" {
+        &["offset", "limit"]
+    } else {
+        &["start_line", "start_column", "line_count"]
+    };
+    let integer = |key: &str| {
+        coordinates.contains(&alias(tool, key).unwrap_or(key))
+            || (tool == "read" && matches!(key, "StartLine" | "EndLine" | "endLine" | "end_line"))
+    };
+    let input = whole_decimals(&input, integer).unwrap_or(input);
+    let Value::Object(fields) = super::unique_value(input.as_bytes())? else {
+        return None;
+    };
+    let mut fields = arguments::recorded_arguments(pin, tool, fields, Value::as_u64)?;
+    for rule in ALIASES
+        .iter()
+        .filter(|r| r.applies_to(tool) && coordinates.contains(&r.declared))
+    {
+        if let Some(value) = fields.remove(rule.alias) {
+            if fields.insert(rule.declared.into(), value).is_some() {
+                return None;
+            }
+        }
+    }
+    for key in coordinates {
+        if let Some(value) = fields.get_mut(*key) {
+            if let Some(digits) = value.as_str() {
+                *value = Value::from(digits.parse::<u64>().ok()?);
+            }
+            if !value.is_null() {
+                value.as_u64()?;
+            }
+        }
+    }
+    Some(fields)
 }
