@@ -47,6 +47,24 @@ impl<'de> Deserialize<'de> for PatchOperations {
     }
 }
 
+impl PatchOperations {
+    pub(in crate::tools) fn into_paths(self) -> Vec<PathBuf> {
+        let mut paths = Vec::new();
+        for operation in self.0 {
+            match operation {
+                PatchOperation::Create { path, .. }
+                | PatchOperation::Update { path, .. }
+                | PatchOperation::Delete { path, .. } => paths.push(path.into()),
+                PatchOperation::Rename { from, to, .. } => {
+                    paths.push(from.into());
+                    paths.push(to.into());
+                }
+            }
+        }
+        paths
+    }
+}
+
 impl ProviderFieldSchema for PatchOperations {
     fn provider_schema() -> serde_json::Value {
         serde_json::json!({
@@ -239,23 +257,9 @@ fn prepare_plan(root: &Path, plan: PatchPlan) -> PreparedEffect {
         .map(|path| path_text(path))
         .collect::<Vec<_>>()
         .join(", ");
-    let resolved = ResolvedCapability::new(
-        EffectClass::FilesystemWrite,
-        None,
-        FilesystemAuthority::new(
-            Vec::new(),
-            paths
-                .iter()
-                .map(|path| PathIdentity::canonical(path_text(path)))
-                .collect(),
-            protected_paths(root),
-        ),
-        EgressAuthority::default(),
-        RealizedEnforcement::HarnessOnly,
-    );
     PreparedEffect {
         target: EffectTarget::Coding(CodingTarget::Patch(plan)),
-        capability: CapabilityId::derive(&resolved),
+        capability: paths::planned_write_capability(root, paths.iter()),
         action: PATCH_TOOL.to_owned(),
         resource,
     }
@@ -411,6 +415,28 @@ impl PatchStep {
     }
 }
 
+/// Shared workspace directory creation. A concurrent creator is harmless
+/// only if the resulting component is itself a real directory. Return true
+/// only for a directory created by this call, for partial-effect reporting.
+pub(super) fn create_parent(root: &Path, path: &Path) -> Result<bool, PatchError> {
+    recheck_parent(root, path)?;
+    match std::fs::create_dir(path) {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            let meta = std::fs::symlink_metadata(path)?;
+            if meta.is_dir() && !is_link(&meta) {
+                Ok(false)
+            } else {
+                Err(PatchError::Changed {
+                    what: "parent directory",
+                    when: "after authorization",
+                })
+            }
+        }
+        Err(error) => Err(PatchError::io("parent directory creation refused")(error)),
+    }
+}
+
 fn destination(root: &Path, requested: &str) -> Result<PathBuf, PatchError> {
     if requested.len() > 256 {
         return Err(PatchError::Exceeds {
@@ -418,7 +444,15 @@ fn destination(root: &Path, requested: &str) -> Result<PathBuf, PatchError> {
             bound: "256 bytes",
         });
     }
-    create_target(root, requested, false).map_err(PatchError::from)
+    // Operations-based patches cannot plan new parent directories. This
+    // is a preflight requirement, distinct from a stale write approval.
+    match write_target(root, requested)? {
+        WriteTarget::New(path, missing) => match missing.into_iter().next() {
+            Some(parent) => Err(PatchError::MissingParent(parent)),
+            None => Ok(path),
+        },
+        WriteTarget::Existing(_) => Err(WriteError::TargetExists.into()),
+    }
 }
 
 pub(super) fn source(root: &Path, requested: &str, expected: &str) -> Result<PathBuf, PatchError> {

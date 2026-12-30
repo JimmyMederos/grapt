@@ -844,6 +844,7 @@ fn repeated_with_policy_and_suggestion_cap_never_leak_or_starve_permitted_tools(
     for (retired, replacement) in [
         ("edit", "`apply_patch`"),
         ("write", "`apply_patch`"),
+        ("patch", "`apply_patch`"),
         ("shell", "`exec_command`"),
         ("view_image", "`read`"),
     ] {

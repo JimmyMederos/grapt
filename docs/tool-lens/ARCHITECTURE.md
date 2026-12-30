@@ -82,10 +82,13 @@ When differentiated lenses activate (PR 3+), wire `LensVocabulary` collision res
 
 ## 4. Model-Family Lenses & Runtime Considerations
 
+Where offered, `apply_patch` takes grammar-constrained text on freeform routes and a single JSON `input` string elsewhere. Both reach the same governed executor. Reduced lenses retain their native editing tools and can omit patch tools when those tools and the shell cover all operations. When a policy excludes `apply_patch`, reduced lenses can fall back to the operations-based `patch`.
+
 | Lens Pin | Target Family | Patch / Edit Style | Shell Surface | Key Runtime Notes |
 |---|---|---|---|---|
-| `canonical@1` / `canonical@2` | Control / Unknown | `apply_patch` (Responses/Codex) or `patch` + `edit` | `shell` / `exec_command` | Exact pre-ToolLens baseline (`canonical@2` retires `read_lines`, `subagent`). |
-| `openai@1` (`openai-shell@1` POSIX A/B) | GPT / Codex / o3 / o4 | Freeform `apply_patch` | `exec_command` + `write_stdin` (POSIX) / `shell` (`+cmd`) | Keep `read` by default on POSIX; benchmark shell-only `openai-shell@1` against `openai@1` and `canonical@2`. |
+| `canonical@1` | Historical pins | `apply_patch` on freeform routes, legacy `patch` elsewhere | `shell` / `exec_command` | Retains `read_lines` and `subagent`. |
+| `canonical@2` | Control / Unknown | `apply_patch`, `edit`, `write` | `shell` / `exec_command` | Retires `read_lines`, `subagent` and the operations-based `patch` catalog entry. |
+| `openai@1` (`openai-shell@1` POSIX A/B) | GPT / Codex / o3 / o4 | `apply_patch` | `exec_command` + `write_stdin` (POSIX) / `shell` (`+cmd`) | Keep `read` by default on POSIX; benchmark shell-only `openai-shell@1` against `openai@1` and `canonical@2`. |
 | `anthropic@1` | Claude (Anthropic, Vertex, Bedrock, compatible) | `Edit` / `Write` / `Read` / `Glob` / `Grep` | `Bash` (POSIX) / `shell` (`+cmd`) / `PowerShell` (`+pwsh`) | Preserve Anthropic prompt-cache breakpoints and blocking `Agent` tool shape. |
 | `google@2` | New Gemini and explicit `google` sessions | `edit_file` / `write_file` / `read_file` | `run_command` (POSIX) / `shell` (Windows) | Inclusive `StartLine` and `EndLine`. `Target` must be unique unless `ReplaceAll=true`. Existing files require `Overwrite=true` and normal `fs.overwrite` authorization. |
 | `google@1` | Historical Gemini pins | `replace` / `write_file` / `read_file` | `run_shell_command` (POSIX) / `shell` (`+cmd`) | Raw-byte duplicate-key guard on `functionCall.args`; preserve `thoughtSignature` exact replay; Gemini `RequestFingerprint` tracking. |

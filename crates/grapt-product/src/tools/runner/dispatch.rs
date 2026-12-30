@@ -517,7 +517,7 @@ fn repair_input(
     }
 }
 
-fn decode_direct_input(
+pub(super) fn decode_direct_input(
     vocabulary: &grapt_engine::tool_lens::LensVocabulary,
     canonical_tool: &str,
     input: BoundedToolInput,

@@ -565,10 +565,19 @@ fn assert_patch_catalog(
             .and_then(|tool| tool.description.as_deref()),
         Some("Available shells: fixture-shell-list.")
     );
-    let (offered, withheld) = match planned.request.family() {
-        ProtocolFamily::OpenAiResponses | ProtocolFamily::ChatGptCodex => ("apply_patch", "patch"),
-        _ => ("patch", "apply_patch"),
-    };
+    use grapt_provider::ToolInputFormat;
+    let (offered, withheld) = ("apply_patch", "patch");
+    let patch = tools.iter().find(|t| t.name == offered).ok_or("patch")?;
+    let native = matches!(
+        planned.request.family(),
+        ProtocolFamily::OpenAiResponses | ProtocolFamily::ChatGptCodex
+    );
+    let text = matches!(patch.input_format, ToolInputFormat::Text { .. });
+    assert_eq!(text, native);
+    if !native {
+        let description = patch.description.as_deref().ok_or("missing instructions")?;
+        assert!(description.contains("input field") && !description.contains("FREEFORM"));
+    }
     assert_eq!(tools.iter().filter(|tool| tool.name == offered).count(), 1);
     assert!(!tools.iter().any(|tool| tool.name == withheld));
     for (name, visible) in [(offered, true), (withheld, false)] {

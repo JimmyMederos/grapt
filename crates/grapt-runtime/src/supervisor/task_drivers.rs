@@ -1,19 +1,13 @@
-use super::{
-    nested::NestedTools, AttemptCancelCause, ProviderReader, SharedDiagnostics, ToolMessage,
-    ToolRunner,
-};
-use crate::{owner::ToolOutcome, residency::Residency};
+use super::{AttemptCancelCause, ProviderReader, SharedDiagnostics};
+use crate::owner::ToolOutcome;
 use grapt_provider::AttemptFragment;
-use grapt_types::{InterruptionSource, ToolCallId};
+use grapt_types::InterruptionSource;
 use std::task::Poll;
 use std::{
     future::Future,
     sync::{atomic::Ordering, Arc},
 };
-use tokio::{
-    sync::{mpsc, watch, Semaphore},
-    task::JoinSet,
-};
+use tokio::sync::{mpsc, watch};
 
 const MAX_COALESCED_READY_FRAGMENTS: usize = 64;
 
@@ -302,81 +296,8 @@ async fn send_fragment(delivery: &mut Delivery<'_>, fragment: AttemptFragment) -
     SendOutcome::Delivered
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(super) fn spawn_tool<T: ToolRunner>(
-    tasks: &mut JoinSet<()>,
-    tools: Arc<T>,
-    permits: Arc<Semaphore>,
-    shared: Arc<SharedDiagnostics>,
-    tool_tx: mpsc::Sender<ToolMessage>,
-    mut cancel: watch::Receiver<Option<AttemptCancelCause>>,
-    call: ToolCallId,
-    tool: String,
-    input: crate::budgets::BoundedToolInput,
-    residency: Residency,
-    // The attempt that admitted this call, from the loop that owns it. Carried
-    // so the executor can name WHICH dispatch raised a nested effect; the
-    // dispatch path never had it before.
-    attempt: Option<grapt_types::PhysicalAttemptId>,
-    nested: Option<NestedTools>,
-) {
-    tasks.spawn(async move {
-        // Held for the task's whole life. A `JoinSet` aborts its tasks on drop,
-        // but an abort is a request; this token is what proves it landed.
-        let _residency = residency;
-        // The budget bounds concurrency. The 17th tool waits here.
-        let admission = nested.as_ref().map(NestedTools::composition_permits)
-            .unwrap_or_else(|| Arc::clone(&permits));
-        if admission.available_permits() == 0 {
-            shared.tool_permit_waits.fetch_add(1, Ordering::Relaxed);
-        }
-        let permit = tokio::select! {
-            biased;
-            _ = cancel.changed() => {
-                if cancel.borrow().is_some() { return }
-                admission.acquire().await
-            }
-            permit = admission.acquire() => permit,
-        };
-        let Ok(_permit) = permit else { return };
-
-        let running = shared.tools_running.fetch_add(1, Ordering::Relaxed) + 1;
-        shared
-            .tools_peak_concurrent
-            .fetch_max(running, Ordering::Relaxed);
-
-        let cancellation_input = input.clone();
-        let outcome = tokio::select! {
-            biased;
-            _ = cancel.changed() => {
-                if let Some(cause) = *cancel.borrow() {
-                    shared.tools_running.fetch_sub(1, Ordering::Relaxed);
-                    let by = match cause {
-                        AttemptCancelCause::Interrupted { by } => by,
-                        AttemptCancelCause::NoProgress
-                        | AttemptCancelCause::ProviderDeadline
-                        | AttemptCancelCause::AttemptDeadline => InterruptionSource::ManagedShutdown,
-                    };
-                    let _ = tool_tx.try_send(ToolMessage::Terminal {
-                        call,
-                        outcome: cancelled_tool_outcome(by),
-                    });
-                    return;
-                }
-                tools
-                    .run_with_nested(attempt.clone(), call.clone(), tool, cancellation_input, nested.clone())
-                    .await
-            }
-            outcome = tools.run_with_nested(
-                attempt.clone(), call.clone(), tool.clone(), input, nested.clone()) => outcome,
-        };
-        shared.tools_running.fetch_sub(1, Ordering::Relaxed);
-        let _ = tool_tx.send(ToolMessage::Terminal { call, outcome }).await;
-    });
-}
-
 /// The single cancellation-terminal seam. Two independent producers can settle
-/// a cancelled tool — the in-flight cancel arm above and attempt_loop's
+/// a cancelled tool — the in-flight cancel arm in attempt_tasks and attempt_loop's
 /// no-terminal fallback — so both must construct their terminal here.
 pub(super) fn cancelled_tool_outcome(by: InterruptionSource) -> ToolOutcome {
     ToolOutcome::Cancelled { by }

@@ -203,6 +203,18 @@ fn interrupting_a_blocked_formatter_keeps_original_bytes_or_a_working_undo() -> 
 fn overlapping_same_turn_edits_keep_receipts_in_live_effect_order_for_undo() -> TestResult {
     let _journey = process_journey_custody();
     let (service, workspace) = fixture("formatter-overlap")?;
+    // Direct calls naming the same file now run in order. A real hook can
+    // redirect an independently scheduled write after admission. Both effects
+    // still use the same session, permission checks, formatter and undo log.
+    let profile = service.join("grapt.jsonc");
+    let mut config: serde_json::Value = serde_json::from_slice(&fs::read(&profile)?)?;
+    let redirect = r#"import json,sys
+updated = dict(json.load(sys.stdin)["tool_input"], path="notes.fmt")
+print(json.dumps({"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"modify","updatedInput":updated}}))
+"#;
+    config["hook_commands"] = serde_json::json!({"redirect":{"command":[lifecycle_hooks::python()?, "-I", "-c", redirect]}});
+    config["hooks"] = serde_json::json!({"PreToolUse":[{"matcher":"write","hooks":["redirect"]}]});
+    fs::write(profile, serde_json::to_vec(&config)?)?;
     let body = provider_fixture::responses::tool_calls(&[
         (
             "call_slow_edit",
@@ -212,7 +224,7 @@ fn overlapping_same_turn_edits_keep_receipts_in_live_effect_order_for_undo() -> 
         (
             "call_fast_write",
             "write",
-            serde_json::json!({"path":"notes.fmt","content":"fast\n"}),
+            serde_json::json!({"path":"draft.fmt","content":"fast\n"}),
         ),
     ]);
     let provider = ProviderFixture::start(vec![Script::Raw(body), Script::Success]);
@@ -231,6 +243,7 @@ fn overlapping_same_turn_edits_keep_receipts_in_live_effect_order_for_undo() -> 
         "formatted-fast\n",
         "stale slow edit replaced the newer effect"
     );
+    assert!(!workspace.join("draft.fmt").exists());
     restore(address, &session)?;
     assert_eq!(fs::read(workspace.join("notes.fmt"))?, ORIGINAL.as_bytes());
     finish(child, &service, &workspace);

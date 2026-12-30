@@ -109,9 +109,6 @@
     "crates/grapt-runtime/src/supervisor/attempt_loop.rs": {
       "clippy::too_many_arguments": 1
     },
-    "crates/grapt-runtime/src/supervisor/task_drivers.rs": {
-      "clippy::too_many_arguments": 1
-    },
     "crates/grapt-session/src/list/query.rs": {
       "clippy::disallowed_methods": 1
     },

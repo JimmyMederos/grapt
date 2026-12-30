@@ -117,7 +117,7 @@ fn configure_family(root: &Path, family: &str) -> Result<(), Box<dyn std::error:
 }
 
 /// A streamed Responses turn whose custom `apply_patch` call carries `patch`.
-fn custom_patch_stream(patch: &str, hosted: bool) -> String {
+pub(super) fn custom_patch_stream(patch: &str, hosted: bool) -> String {
     let frames = [
         serde_json::json!({"type":"response.output_item.added","item":{"type":"custom_tool_call","id":"patch_item","call_id":"call_apply_patch_native","name":"apply_patch"}}),
         serde_json::json!({"type":"response.custom_tool_call_input.delta","item_id":"patch_item","delta":patch}),

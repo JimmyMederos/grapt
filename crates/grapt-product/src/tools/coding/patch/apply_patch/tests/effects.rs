@@ -138,6 +138,8 @@ fn protected_paths_and_file_parents_refuse_before_any_effect() -> Result<(), Str
     std::fs::write(root.0.join("AGENTS.md"), "original authority\n").map_err(|e| e.to_string())?;
     for requested in [
         ".git/config",
+        "sub/.git/config",
+        "sub/.codex/config",
         ".grapt/grapt.jsonc",
         "nested/.grapt/provider.credential",
         ".stateengine/config",
@@ -174,6 +176,10 @@ fn a_parent_or_overwrite_changed_during_permission_refuses_the_whole_patch() -> 
     assert!(super::super::super::run(&root.0, &expected, &input)
         .is_err_and(|e| e.to_string().contains("changed after authorization")));
     assert!(!root.0.join("deep/file").exists());
+    // After the final plan comparison a concurrent mkdir is harmless.
+    let step = expected.0.first().ok_or("missing directory step")?;
+    assert!(matches!(step, PatchStep::MakeDirectory { .. }));
+    filesystem::apply(&root.0, step, 0, &mut Progress::default())?;
     Ok(())
 }
 

@@ -7,7 +7,7 @@ use grapt_tools::local::patch::{parse_patch, updated, Hunk};
 
 pub(super) mod filesystem;
 
-pub(in crate::tools) const DESCRIPTION: &str = "Apply *** Begin Patch ... *** End Patch text with Add/Update/Delete File, optional Move to and @@ contexts. FREEFORM, not JSON; function-only providers use input. Workspace only; ≤ 16 hunks/64 new directories/256 KiB. Adds overwrite; moves may replace destinations. Snapshots rechecked after permission.";
+pub(in crate::tools) const DESCRIPTION: &str = "Apply *** Begin Patch ... *** End Patch text with Add/Update/Delete File, optional Move to and @@ contexts. Workspace only; ≤ 16 hunks/64 new directories/256 KiB. Adds overwrite; moves may replace destinations. Snapshots rechecked after permission.";
 
 #[derive(Debug, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -34,6 +34,28 @@ pub(in crate::tools) fn prepare(
     input: &BoundedToolInput,
 ) -> Result<PreparedEffect, PatchError> {
     Ok(prepare_plan(root, plan(root, input)?))
+}
+
+/// Use the executor's bounded parser, without reading any file contents.
+pub(in crate::tools) fn requested_paths(input: &BoundedToolInput) -> Option<Vec<PathBuf>> {
+    let args: Arguments = decode(input).ok()?;
+    let parsed = parse_patch(args.input.as_str()).ok()?;
+    if parsed.environment_id.is_some() || parsed.hunks.is_empty() {
+        return None;
+    }
+    let mut paths = Vec::new();
+    for hunk in parsed.hunks {
+        match hunk {
+            Hunk::Add { path, .. } | Hunk::Delete { path } => paths.push(path),
+            Hunk::Update {
+                path, move_path, ..
+            } => {
+                paths.push(path);
+                paths.extend(move_path);
+            }
+        }
+    }
+    Some(paths)
 }
 
 pub(super) fn plan(root: &Path, input: &BoundedToolInput) -> Result<PatchPlan, PatchError> {

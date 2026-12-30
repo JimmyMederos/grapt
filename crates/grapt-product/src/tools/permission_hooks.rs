@@ -267,6 +267,20 @@ impl PermissionToolRunner {
                 EffectTarget::Coding(coding::CodingTarget::Patch(plan)) => {
                     Some(plan.consequences())
                 }
+                EffectTarget::Coding(coding::CodingTarget::Write { path, parents, .. })
+                    if !parents.is_empty() =>
+                {
+                    Some(
+                        parents
+                            .iter()
+                            .chain([path])
+                            .map(|item| PermissionConsequence {
+                                action: prepared.action.clone(),
+                                resource: path_text(item),
+                            })
+                            .collect(),
+                    )
+                }
                 EffectTarget::TerminalExec(spec) => sandbox_access::consequences(spec),
                 EffectTarget::Subagent { .. } => Some(vec![
                     PermissionConsequence {
