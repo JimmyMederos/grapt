@@ -556,7 +556,7 @@ impl ProductPlan {
                 .is_some_and(crate::hooks::LifecyclePlan::stop_continuation_started);
         let updates = instructions
             .filter(|_| *epochs)
-            .map_or_else(Vec::new, |instructions| instructions.updates.clone());
+            .map_or_else(Vec::new, |instructions| instructions.update_items());
         let diagnosis = self.admission.diagnosis.clone();
         let read = continuation.read_for_plan(move |continuation| {
             if let Some(structural) = continuation

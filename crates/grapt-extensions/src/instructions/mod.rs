@@ -23,7 +23,6 @@ pub mod tool_epoch;
 mod workspace;
 
 pub use builtin_epoch::{BuiltinEpoch, StateEngine};
-pub use epoch::update as epoch_update;
 pub use layout::{PrefixLayout, PrefixShape};
 pub use lens_epoch::{LensChoice, LensEpoch};
 pub use refresh_error::{InstructionsError, RefreshError};
@@ -232,6 +231,7 @@ pub struct PreparedInstructions {
     pub initial: Vec<CodexInputItem>,
     pub updates: Vec<grapt_session::instruction::InstructionUpdate>,
     pub notices: Vec<CodexInputItem>,
+    layout: PrefixLayout,
     initial_marks: layout::Marks,
     current_marks: layout::Marks,
     standalone_child_context: Option<String>,

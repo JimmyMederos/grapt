@@ -671,6 +671,41 @@ async fn a_baseline_recorded_before_the_layout_keeps_no_warm_prefix() -> Result<
     Ok(())
 }
 
+/// A Grapt without the layout committed a warm prefix, and this one opened the
+/// Session before anything else was sent. The epoch it begins there rearranges
+/// the instructions that prefix, signed thinking included, was produced under.
+#[tokio::test]
+async fn a_warm_prefix_ends_when_the_upgrade_after_it_rearranges_the_instructions(
+) -> Result<(), String> {
+    for (promoted, kept) in [(true, true), (false, false)] {
+        let fixture = Fixture::new("wp-upgrade")?;
+        fixture.record_exchange().await?;
+        let mut owner = fixture.elect(2, CountingIds(AtomicU64::new(300))).await?;
+        commit_text(&mut owner, "att_upgrade", &"Middle work. ".repeat(1_800)).await?;
+        drop(owner);
+        let user = promote_with_delivery(&fixture, "msg_upgrade", "NOW", DeliveryMode::Queue)?;
+        let compaction = CompactionId::new("cmp-upgrade").ok_or("cmp")?;
+        // Selected before any baseline is held, as a Grapt that did not ask
+        // for the layout selected it.
+        let summary =
+            (fixture.continuation(user.clone())?).prepare_summary("NOW", &compaction, 128_000)?;
+        let items = summary.preserved_prefix.len();
+        assert!(items > 0 && summary.selection.preserved_prefix_until.is_some());
+        record_instruction_baseline(&fixture, "evt_inst_before", "v1", promoted)?;
+        commit_selection_with_policy(&fixture, &summary, compaction, RETENTION_POLICY)?;
+        // Until the layout is recorded, the prefix still follows its baseline.
+        let (_, indices) = request_recovery(&fixture, &user, "NOW")?;
+        assert_eq!(indices.preserved_prefix_items, items);
+        record_instruction_baseline(&fixture, "evt_inst_after", "v1", true)?;
+        for _ in 0..2 {
+            let (input, indices) = request_recovery(&fixture, &user, "NOW")?;
+            assert_eq!(indices.preserved_prefix_items, if kept { items } else { 0 });
+            assert_eq!(input.starts_with(&summary.preserved_prefix), kept);
+        }
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn over_16_unknown_effects_and_rewind_keep_prefix_byte_identical() -> Result<(), String> {
     let fixture = Fixture::new("wp-over16-unk")?;

@@ -466,8 +466,8 @@ fn fresh_sessions_share_the_developer_block(
     process_fixture::cleanup(&root);
     assert_eq!(bodies.len(), 2, "one request per Session");
     let mut shared = Vec::new();
-    for (body, (session, directory)) in bodies.iter().zip(&opened) {
-        let body: serde_json::Value = serde_json::from_str(body)?;
+    for (sent, (session, directory)) in bodies.iter().zip(&opened) {
+        let body: serde_json::Value = serde_json::from_str(sent)?;
         let input = body["input"].as_array().ok_or("no input")?;
         let (block, rest) = input.split_at(
             (input.iter())
@@ -479,15 +479,22 @@ fn fresh_sessions_share_the_developer_block(
             rest[1],
             serde_json::json!({"role":"user","content":"hello"})
         );
-        let (block, facts) = (serde_json::to_string(block)?, rest[0].to_string());
+        // Compared decoded: a Windows path is escaped in the serialized body.
+        let says = |items: &[serde_json::Value], text: &str| {
+            let mut contents = items.iter().filter_map(|item| item["content"].as_str());
+            contents.any(|content| content.contains(text))
+        };
         for own in [session, directory, "Working directory: ", "UTC date: "] {
-            assert!(facts.contains(own) && !block.contains(own), "{own}: {body}");
+            assert!(says(&rest[..1], own) && !says(block, own), "{own}: {body}");
         }
         for common in ["XSESSION-USER-RULES", "use the skill tool to discover it"] {
-            assert!(block.contains(common), "{common} must be shared: {block}");
+            assert!(says(block, common), "{common} must be shared: {body}");
         }
-        assert!(!body.to_string().contains(r#""role":"system""#), "{body}");
-        shared.push((body["tools"].to_string(), block));
+        assert!(!input.iter().any(|item| item["role"] == "system"), "{body}");
+        let (tools, block) = (body["tools"].to_string(), serde_json::to_string(block)?);
+        let opening = block.trim_end_matches(']');
+        assert!(sent.contains(&tools) && sent.contains(opening), "{sent}");
+        shared.push((tools, block));
     }
     assert_eq!(shared[0], shared[1]);
     Ok(())

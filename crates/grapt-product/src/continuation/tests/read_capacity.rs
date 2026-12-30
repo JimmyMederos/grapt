@@ -137,12 +137,7 @@ fn read_capacity_invalid_instruction_epoch_stays_terminal() -> Result<(), String
         "inspect",
     )?;
     let continuation = fixture.continuation(fixture.input.clone())?;
-    let update = grapt_session::instruction::InstructionUpdate {
-        seq: grapt_types::EventSeq::new(2),
-        changes: vec![grapt_session::instruction::InstructionChange::Removed {
-            key: grapt_types::InstructionKey::new("project/rules").ok_or("key")?,
-        }],
-    };
+    let update = (grapt_types::EventSeq::new(2), system_text("new rules"));
     let refused = continuation
         .read_projection(move |reader| {
             reader

@@ -426,10 +426,10 @@ async fn a_native_epoch_request_drops_its_updates_only_for_a_legacy_signature() 
             state: AdapterState::retain(state.to_string()).map_err(|e| e.to_string())?,
         };
         respond(&fixture, 2, vec![opened, closed]).await?;
-        let updates = [grapt_session::instruction::InstructionUpdate {
-            seq: grapt_types::EventSeq::new(super::sustained_defects::head(&fixture)? + 1),
-            changes: Vec::new(),
-        }];
+        let updates = [(
+            grapt_types::EventSeq::new(super::sustained_defects::head(&fixture)? + 1),
+            system_text("new rules"),
+        )];
         let (native, with, without) = fixture
             .continuation(fixture.input.clone())?
             .read_projection(move |reader| {

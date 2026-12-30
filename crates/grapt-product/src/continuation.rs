@@ -746,7 +746,7 @@ impl DurableContinuation {
         &self,
         prompt: &str,
         continuation_required: bool,
-        updates: &[grapt_session::instruction::InstructionUpdate],
+        updates: &[(grapt_types::EventSeq, CodexInputItem)],
     ) -> Result<
         (
             Vec<CodexInputItem>,
@@ -908,24 +908,20 @@ impl ContinuationRead<'_, '_> {
         &self,
         prompt: &str,
         continuation_required: bool,
-        updates: &[grapt_session::instruction::InstructionUpdate],
+        updates: &[(grapt_types::EventSeq, CodexInputItem)],
     ) -> Result<request_context::PlannedRecoveryContext, ContextError> {
         let redeemer = lock(&self.continuation.redeemer).clone();
         let active_lens = lock(&self.continuation.selected).lens.clone();
         let config = self
             .continuation
             .context_config(redeemer.as_ref(), active_lens.as_ref());
-        let rendered_updates: Vec<_> = updates
-            .iter()
-            .map(|update| (update.seq, crate::instructions::epoch_update(update)))
-            .collect();
         request_context::request_with_instructions_recovery(
             &config,
             &ProductContinuationHost,
             self.inbox,
             prompt,
             continuation_required,
-            &rendered_updates,
+            updates,
         )
     }
 
@@ -933,7 +929,7 @@ impl ContinuationRead<'_, '_> {
         &self,
         prompt: &str,
         continuation_required: bool,
-        updates: &[grapt_session::instruction::InstructionUpdate],
+        updates: &[(grapt_types::EventSeq, CodexInputItem)],
     ) -> Result<
         (
             Vec<CodexInputItem>,

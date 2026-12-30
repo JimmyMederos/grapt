@@ -24,11 +24,11 @@ use grapt_extensions::instructions::{
     ambient_observation, bounded_reason, epoch, key, render_skills, AmbientObservation,
     StateEngine, MAX_INSTRUCTION_BYTES, SURFACE,
 };
-pub(super) use grapt_extensions::instructions::{epoch_update, PreparedInstructions, RefreshError};
 pub(crate) use grapt_extensions::instructions::{
     scoped_for_read, warn_skipped, BuiltinEpoch, LensChoice, LensEpoch, PrefixLayout, PrefixShape,
     INSTRUCTION_FILES, SCOPED_PRECEDENCE,
 };
+pub(super) use grapt_extensions::instructions::{PreparedInstructions, RefreshError};
 use grapt_provider::{CodexInputItem, InputMessage, MessageRole};
 use grapt_session::inbox::{ExposedStore, Inbox, InboxGateway};
 use grapt_session::instruction::{

@@ -41,6 +41,30 @@ fn typed_updates_preserve_the_prior_input_prefix_and_refuse_duplicate_positions(
             .is_err(),
         "duplicate instruction coordinates must be refused"
     );
+    // One update's instructions and runtime facts share its position, in that
+    // order; the same update twice does not.
+    let text = |role| {
+        CodexInputItem::Message(InputMessage {
+            role,
+            content: "one update".into(),
+        })
+    };
+    let (rules, facts) = (text(MessageRole::System), text(MessageRole::RuntimeContext));
+    let at = |items: &[&CodexInputItem]| {
+        let seq = grapt_types::EventSeq::new(2);
+        let updates: Vec<_> = items.iter().map(|item| (seq, (*item).clone())).collect();
+        continuation.request_with_rendered("inspect", false, updates)
+    };
+    let (mixed, _, _) = at(&[&rules, &facts])?;
+    assert_eq!(mixed[..baseline.len()], baseline);
+    assert_eq!(mixed[baseline.len()..], [rules.clone(), facts.clone()]);
+    for repeated in [
+        &[&rules, &facts, &rules, &facts][..],
+        &[&facts, &facts],
+        &[&facts, &rules],
+    ] {
+        assert!(at(repeated).is_err(), "{repeated:?}");
+    }
     let next: MessageId = "msg_epoch_next"
         .parse()
         .map_err(|error| format!("{error}"))?;

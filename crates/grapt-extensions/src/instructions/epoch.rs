@@ -1,10 +1,11 @@
 //! Model context uses the owner's immutable epoch baseline and ordered deltas.
 //! Copyright 2025 OpenAI (Apache-2.0).
 //! Modified: typed durable instruction keys and sequences replace text matching.
-use super::layout::{message, Marks, PrefixLayout, PrefixShape, SESSION};
+use super::layout::{entry, message, runtime_context, Marks, PrefixLayout, PrefixShape, SESSION};
 use super::tool_epoch::{CURRENT, FROZEN, STATEENGINE};
 use super::*;
 use grapt_session::instruction::{InstructionChange, InstructionHistory, InstructionUpdate};
+use grapt_types::EventSeq;
 use std::collections::BTreeMap;
 
 /// What the next instruction epoch adds to a request this one sends, as each
@@ -15,19 +16,26 @@ pub(super) struct NextEpoch {
     update: Vec<CodexInputItem>,
     /// By how much each value outgrows the one it replaces in the prefix.
     growth: Vec<CodexInputItem>,
+    /// Whether it is the first to arrange its prefix in layers.
+    layers: bool,
 }
 
 impl NextEpoch {
-    fn new(held_back: &[InstructionChange], current: &BTreeMap<InstructionKey, String>) -> Self {
+    fn new(
+        held_back: &[InstructionChange],
+        current: &BTreeMap<InstructionKey, String>,
+        open: PrefixLayout,
+    ) -> Self {
+        // The record itself says nothing to the model, so look before the
+        // filter below drops it.
+        let layout = open.after(held_back);
+        let layers = layout != open && layout == PrefixLayout::Layered;
         let keep = visible(held_back, current);
         let held_back: Vec<_> = held_back
             .iter()
             .filter(|change| keep(change))
             .cloned()
             .collect();
-        if held_back.is_empty() {
-            return Self::default();
-        }
         let growth = held_back.iter().filter_map(|change| match change {
             InstructionChange::Value(next) => {
                 let held = current.get(&next.key).map_or(0, String::len);
@@ -41,8 +49,9 @@ impl NextEpoch {
             InstructionChange::Removed { .. } => None,
         });
         Self {
-            update: vec![changes(&held_back)],
             growth: growth.collect(),
+            update: changes(&held_back, layout),
+            layers,
         }
     }
 }
@@ -77,8 +86,8 @@ pub fn prepare(
             updates.push(update);
         }
     }
-    let next_epoch = NextEpoch::new(held_back, &current);
     let layout = PrefixLayout::recorded(&current);
+    let next_epoch = NextEpoch::new(held_back, &current, layout);
     let (initial, initial_marks) = initial_messages(&baseline, layout);
     let frozen = current
         .iter()
@@ -129,6 +138,7 @@ pub fn prepare(
         .collect::<Result<Vec<_>, InstructionsError>>()?;
     let (current, current_marks) = layout.arrange(sources, tool_update);
     Ok(PreparedInstructions {
+        layout,
         initial_marks,
         current_marks,
         standalone_child_context: None,
@@ -182,12 +192,6 @@ fn visible(
     changes: &[InstructionChange],
     current: &BTreeMap<InstructionKey, String>,
 ) -> impl Fn(&InstructionChange) -> bool {
-    fn entry(change: &InstructionChange) -> (&str, Option<&str>) {
-        match change {
-            InstructionChange::Value(value) => (value.key.as_str(), Some(&value.value)),
-            InstructionChange::Removed { key } => (key.as_str(), None),
-        }
-    }
     let changed = |name| changes.iter().map(entry).find(|(key, _)| *key == name);
     let prior = |name| {
         current
@@ -207,11 +211,19 @@ fn visible(
     }
 }
 
-pub fn update(update: &InstructionUpdate) -> CodexInputItem {
-    changes(&update.changes)
+/// One update as an epoch of `layout` sends it. A layered epoch keeps changed
+/// runtime facts out of its instructions, as its prefix does, and sends them
+/// after; an older one keeps the single System item it was cached under.
+fn changes(changes: &[InstructionChange], layout: PrefixLayout) -> Vec<CodexInputItem> {
+    let (facts, instructions): (Vec<_>, Vec<_>) = changes
+        .iter()
+        .partition(|change| layout.sends_apart(entry(change).0));
+    let instructions = (!instructions.is_empty()).then(|| message(describe(&instructions)));
+    let facts = (!facts.is_empty()).then(|| runtime_context(&describe(&facts)));
+    instructions.into_iter().chain(facts).collect()
 }
 
-fn changes(changes: &[InstructionChange]) -> CodexInputItem {
+fn describe(changes: &[&InstructionChange]) -> String {
     let mut text = String::new();
     for change in changes {
         match change {
@@ -232,7 +244,7 @@ fn changes(changes: &[InstructionChange]) -> CodexInputItem {
             }
         }
     }
-    message(text)
+    text
 }
 
 impl PreparedInstructions {
@@ -247,12 +259,29 @@ impl PreparedInstructions {
     /// What a request whose prefix is [`Self::prefix`] of `epochs` gains once
     /// a compaction begins the next epoch, for sizing the request it leaves:
     /// the update beside its history, then what its prefix grows by.
-    pub fn next_epoch(&self, epochs: bool) -> (&[CodexInputItem], &[CodexInputItem]) {
+    /// A first layered prefix also grows by its `shape`'s framing.
+    pub fn next_epoch(
+        &self,
+        epochs: bool,
+        shape: PrefixShape,
+    ) -> (&[CodexInputItem], Vec<CodexInputItem>) {
+        let next = &self.next_epoch;
+        let framing = shape.layered_framing().filter(|_| next.layers);
         if epochs {
-            (&self.next_epoch.update, &[])
+            (&next.update, framing.into_iter().collect())
         } else {
-            (&[], &self.next_epoch.growth)
+            (&[], next.growth.iter().cloned().chain(framing).collect())
         }
+    }
+
+    /// The open epoch's updates, each item at its update's durable position.
+    pub fn update_items(&self) -> Vec<(EventSeq, CodexInputItem)> {
+        let at = |update: &InstructionUpdate| {
+            let seq = update.seq;
+            let items = changes(&update.changes, self.layout);
+            items.into_iter().map(move |item| (seq, item))
+        };
+        self.updates.iter().flat_map(at).collect()
     }
 
     /// The ancestor's initial identity is part of the inherited wire prefix.

@@ -9,16 +9,32 @@ use std::collections::BTreeMap;
 
 use grapt_provider::{CodexInputItem, InputMessage, MessageRole, ProtocolFamily};
 use grapt_session::instruction::{
-    InstructionValue, SourceObservation, LAYERED_PREFIX, PREFIX_LAYOUT_KEY,
+    InstructionChange, InstructionValue, SourceObservation, LAYERED_PREFIX, PREFIX_LAYOUT_KEY,
 };
 use grapt_types::InstructionKey;
 
 use super::InstructionsError;
 
+/// The key a change names, and the value it leaves there.
+pub(super) fn entry(change: &InstructionChange) -> (&str, Option<&str>) {
+    match change {
+        InstructionChange::Value(value) => (value.key.as_str(), Some(&value.value)),
+        InstructionChange::Removed { key } => (key.as_str(), None),
+    }
+}
+
 pub(super) fn message(content: String) -> CodexInputItem {
     CodexInputItem::Message(InputMessage {
         role: MessageRole::System,
         content,
+    })
+}
+
+/// Runtime facts, named as such: some routes send them in the user's role.
+pub(super) fn runtime_context(facts: &str) -> CodexInputItem {
+    CodexInputItem::Message(InputMessage {
+        role: MessageRole::RuntimeContext,
+        content: format!("{RUNTIME_LABEL}\n\n{facts}"),
     })
 }
 
@@ -92,10 +108,28 @@ impl PrefixLayout {
         let held = current
             .iter()
             .find(|(key, _)| key.as_str() == PREFIX_LAYOUT_KEY);
-        match held {
-            Some((_, value)) if value == LAYERED_PREFIX => Self::Layered,
+        Self::named(held.map(|(_, value)| value.as_str()))
+    }
+
+    fn named(record: Option<&str>) -> Self {
+        match record {
+            Some(LAYERED_PREFIX) => Self::Layered,
             _ => Self::Legacy,
         }
+    }
+
+    /// The layout once `changes` are taken.
+    pub(super) fn after(self, changes: &[InstructionChange]) -> Self {
+        let mut records = changes.iter().map(entry);
+        records
+            .find(|(key, _)| *key == PREFIX_LAYOUT_KEY)
+            .map_or(self, |(_, record)| Self::named(record))
+    }
+
+    /// Whether the source `key` is a runtime fact this layout keeps out of
+    /// its instructions.
+    pub(super) fn sends_apart(self, key: &str) -> bool {
+        self == Self::Layered && Tier::of(key) >= Tier::Runtime(0)
     }
 
     /// Arrange `sources`, given in key order, as one System message each.
@@ -163,22 +197,25 @@ impl PrefixShape {
         }
     }
 
+    /// What a prefix gains when it is first arranged in layers, for sizing:
+    /// the runtime item's own framing, whose role also has every instruction
+    /// beside it sized as `developer`. The other shapes only reorder.
+    pub(super) fn layered_framing(self) -> Option<CodexInputItem> {
+        (self == Self::RuntimeContext).then(|| runtime_context(""))
+    }
+
     pub(super) fn project(self, items: &[CodexInputItem], marks: Marks) -> Vec<CodexInputItem> {
         match (self, marks.runtime) {
             (Self::RuntimeContext, Some(start)) => {
                 let (instructions, facts) = items.split_at(start.min(items.len()));
-                let mut text = RUNTIME_LABEL.to_owned();
-                for fact in facts {
-                    if let CodexInputItem::Message(fact) = fact {
-                        text.push_str("\n\n");
-                        text.push_str(&fact.content);
-                    }
-                }
+                let facts: Vec<_> = (facts.iter())
+                    .filter_map(|fact| match fact {
+                        CodexInputItem::Message(fact) => Some(fact.content.as_str()),
+                        _ => None,
+                    })
+                    .collect();
                 let mut prefix = instructions.to_vec();
-                prefix.push(CodexInputItem::Message(InputMessage {
-                    role: MessageRole::RuntimeContext,
-                    content: text,
-                }));
+                prefix.push(runtime_context(&facts.join("\n\n")));
                 prefix
             }
             (Self::RuntimeContext, None) | (Self::Whole, _) => items.to_vec(),
@@ -228,10 +265,16 @@ mod tests {
         })
     }
 
-    /// Each source holding its own name, with the records beside them.
-    fn prepared(
+    fn value(key: &str, value: &str) -> Result<InstructionChange, InstructionsError> {
+        Ok(InstructionChange::Value(held(key, value)?))
+    }
+
+    /// Each source holding its own name, with the records beside them, then
+    /// one update's `changes`, and what the epoch holds back.
+    fn epoch_of(
         baseline_layout: Option<&str>,
-        update: Option<&str>,
+        changes: Vec<InstructionChange>,
+        held_back: &[InstructionChange],
     ) -> Result<PreparedInstructions, InstructionsError> {
         let mut initial = LAYERED
             .iter()
@@ -243,21 +286,40 @@ mod tests {
             initial.push(held(PREFIX_LAYOUT_KEY, layout)?);
         }
         initial.sort_by(|a, b| a.key.cmp(&b.key));
-        let updates = match update {
-            Some(layout) => vec![InstructionUpdate {
-                seq: EventSeq::new(9),
-                changes: vec![InstructionChange::Value(held(PREFIX_LAYOUT_KEY, layout)?)],
-            }],
-            None => Vec::new(),
+        let update = InstructionUpdate {
+            seq: EventSeq::new(9),
+            changes,
         };
         let history = InstructionHistory {
             epoch: InstructionEpoch::FIRST,
             through: EventSeq::FIRST,
             initial,
-            updates,
+            updates: vec![update],
             skipped: Vec::new(),
         };
-        epoch::prepare(history, [None, None, None], &[])
+        epoch::prepare(history, [None, None, None], held_back)
+    }
+
+    fn prepared(
+        baseline_layout: Option<&str>,
+        update: Option<&str>,
+    ) -> Result<PreparedInstructions, InstructionsError> {
+        let layout = update.map(|layout| value(PREFIX_LAYOUT_KEY, layout));
+        epoch_of(
+            baseline_layout,
+            layout.into_iter().collect::<Result<_, _>>()?,
+            &[],
+        )
+    }
+
+    /// The role and text of each item, in order.
+    fn sent(items: &[CodexInputItem]) -> Vec<(MessageRole, &str)> {
+        (items.iter())
+            .filter_map(|item| match item {
+                CodexInputItem::Message(message) => Some((message.role, message.content.as_str())),
+                _ => None,
+            })
+            .collect()
     }
 
     /// The name each System item of `prefix` ends with.
@@ -344,6 +406,92 @@ mod tests {
         let prefix = prepared.prefix(true, PrefixShape::Whole);
         assert_eq!(sources(&prefix), LAYERED);
         assert!(prepared.updates.is_empty());
+        Ok(())
+    }
+
+    /// A new date or directory is no instruction, so a layered epoch sends it
+    /// apart, after any instruction the same update changed.
+    #[test]
+    fn a_layered_epoch_sends_changed_runtime_facts_apart_from_instructions() -> TestResult {
+        use MessageRole::{RuntimeContext, System};
+        let date = || value("core/date", "tomorrow");
+        let rules = || value("core/instructions", "new rules");
+        let gone = InstructionChange::Removed {
+            key: super::super::key("core/environment")?,
+        };
+        for (changes, instructions, facts) in [
+            (
+                vec![date()?, gone.clone()],
+                vec![],
+                vec!["tomorrow", "core/environment was removed"],
+            ),
+            (vec![rules()?], vec!["new rules"], vec![]),
+            (
+                vec![date()?, gone, rules()?],
+                vec!["new rules"],
+                vec!["tomorrow", "core/environment was removed"],
+            ),
+        ] {
+            let layered = epoch_of(Some(LAYERED_PREFIX), changes.clone(), &[])?.update_items();
+            assert!(layered.iter().all(|(seq, _)| *seq == EventSeq::new(9)));
+            let layered: Vec<_> = layered.into_iter().map(|(_, item)| item).collect();
+            let expected: Vec<_> = [(System, &instructions), (RuntimeContext, &facts)]
+                .into_iter()
+                .filter(|(_, texts)| !texts.is_empty())
+                .collect();
+            let layered = sent(&layered);
+            assert_eq!(layered.len(), expected.len(), "{layered:?}");
+            for ((role, text), (as_role, texts)) in layered.iter().zip(expected) {
+                assert_eq!(*role, as_role);
+                assert_eq!(text.starts_with(RUNTIME_LABEL), as_role == RuntimeContext);
+                assert!(texts.iter().all(|own| text.contains(own)), "{text}");
+            }
+            // An older epoch keeps the one System item it already sent.
+            let older = epoch_of(None, changes, &[])?.update_items();
+            let [(_, older)] = older.as_slice() else {
+                return Err("an older epoch split its update".into());
+            };
+            let older = sent(std::slice::from_ref(older));
+            let every = instructions.iter().chain(&facts);
+            assert!(older[0].0 == System && !older[0].1.contains(RUNTIME_LABEL));
+            assert!(
+                every.clone().all(|own| older[0].1.contains(own)),
+                "{older:?}"
+            );
+        }
+        Ok(())
+    }
+
+    /// The first layered epoch of an older Session is sized with the framing
+    /// its prefix gains, though the record itself is never shown.
+    #[test]
+    fn the_first_layered_epoch_is_sized_with_its_framing() -> TestResult {
+        use PrefixShape::{RuntimeContext, Whole, WithoutSession};
+        let held_back = [value(PREFIX_LAYOUT_KEY, LAYERED_PREFIX)?];
+        for epochs in [true, false] {
+            let older = epoch_of(None, Vec::new(), &held_back)?;
+            let (update, growth) = older.next_epoch(epochs, RuntimeContext);
+            assert!(update.is_empty(), "{update:?}");
+            let growth = sent(&growth);
+            assert!(
+                matches!(growth[..], [(MessageRole::RuntimeContext, text)]
+                    if text.starts_with(RUNTIME_LABEL)),
+                "{growth:?}"
+            );
+            for shape in [Whole, WithoutSession] {
+                assert_eq!(older.next_epoch(epochs, shape), (&[][..], Vec::new()));
+            }
+            let layered = epoch_of(Some(LAYERED_PREFIX), Vec::new(), &held_back)?;
+            assert_eq!(layered.next_epoch(epochs, RuntimeContext).1, []);
+        }
+        // What the new epoch takes beside the record is rendered as it sends it.
+        let held_back = [held_back[0].clone(), value("core/date", "tomorrow")?];
+        let older = epoch_of(None, Vec::new(), &held_back)?;
+        let (update, _) = older.next_epoch(true, RuntimeContext);
+        assert!(matches!(
+            sent(update)[..],
+            [(MessageRole::RuntimeContext, _)]
+        ));
         Ok(())
     }
 }

@@ -113,6 +113,35 @@ fn a_later_turn_extends_a_layered_request() -> TestResult {
     Ok(())
 }
 
+/// Runtime facts that change later keep the user's role they had, and never
+/// make a developer block of a request that did not open with one.
+#[test]
+fn a_later_runtime_update_carries_no_instruction_authority() -> TestResult {
+    let update = [
+        system("new rules").into(),
+        message(MessageRole::RuntimeContext, "new date".into()),
+    ];
+    let mut layered = conversation("one");
+    layered.extend(update.clone());
+    let mut older = vec![system("base").into(), user("first").into()];
+    older.extend(update);
+    for (input, expected) in [
+        (layered, ["developer", "user"]),
+        (older, ["system", "system"]),
+    ] {
+        for request in responses(input.clone())? {
+            let sent = body(&request);
+            assert_eq!(roles(&sent)[input.len() - 2..], expected, "{sent}");
+            assert_eq!(sent["input"][input.len() - 1]["content"], "new date");
+            assert_eq!(
+                sent.to_string().contains("developer"),
+                expected[0] == "developer"
+            );
+        }
+    }
+    Ok(())
+}
+
 /// An epoch begun before the layout has no runtime item, and its requests
 /// keep the bytes they were cached under.
 #[test]

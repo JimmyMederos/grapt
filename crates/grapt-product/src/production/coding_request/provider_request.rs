@@ -365,11 +365,11 @@ impl ProductPlan {
         force_reasoning_content: bool,
         epochs: bool,
     ) -> &'a [grapt_provider::CodexInputItem] {
-        let (epoch_update, growth) =
-            instructions.map_or((&[][..], &[][..]), |prepared| prepared.next_epoch(epochs));
-        self.admission
-            .diagnosis
-            .record_prefix_growth(growth.to_vec());
+        let shape = PrefixShape::for_family(self.route.family);
+        let (epoch_update, growth) = instructions.map_or((&[][..], Vec::new()), |prepared| {
+            prepared.next_epoch(epochs, shape)
+        });
+        self.admission.diagnosis.record_prefix_growth(growth);
         self.record_next_tools(
             instructions,
             catalog,
