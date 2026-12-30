@@ -80,6 +80,10 @@ impl ContextAdmission {
         self.diagnosis.record_encoding(encoding);
     }
 
+    pub(super) fn untrimmed(&self) -> bool {
+        self.trimmed.is_none() && self.window_floor.is_none()
+    }
+
     pub(super) fn begin_plan(&mut self, step: grapt_types::StepNumber) {
         self.defer_ceiling = self.diagnosis.policy_deferred(step);
         self.diagnosis.clear();
@@ -468,7 +472,7 @@ impl ContextAdmission {
         } else {
             limit
         };
-        let window_floor = self.window_floor.take();
+        let window_floor = self.window_floor;
         if before <= limit && window_floor.is_none() {
             return Ok(false);
         }

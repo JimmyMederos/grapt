@@ -180,11 +180,20 @@ fn plan_candidates<S: ExposedStore>(
     } else {
         Vec::new()
     };
-    let positioned = args
+    let mut positioned = args
         .context
         .emit_leading_positioned_with_notices(extra_notices);
+    let (cap, annotations) = crate::continuation::request_context::turn_context::warm_prefix(
+        inbox.store().connection(),
+        config.session,
+        &mut positioned,
+        args.context.preserved.until,
+        args.context.ceiling,
+    )?;
+    let prior_prefix_cap = prior_prefix_cap.into_iter().chain(cap).min();
     let mut plan = prefix_preservation::plan_preserved_prefix(&PrefixPlanInput {
         positioned: &positioned,
+        turn_annotations: &annotations,
         messages: &prefix_messages,
         compaction_cut: args.from,
         total_removable_bytes: args.base_removed_bytes,

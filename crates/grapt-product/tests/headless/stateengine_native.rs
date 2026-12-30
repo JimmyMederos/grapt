@@ -455,3 +455,36 @@ fn native_full_mail_read_and_reply_use_the_existing_bound_permission_path() {
 
 #[path = "stateengine_native/start_recovery.rs"]
 mod start_recovery;
+
+#[test]
+fn continuity_stays_at_its_prompt_only_while_authorized() {
+    let _journey = process_journey_custody();
+    let root = root("native-context-anchors");
+    let _cleanup = terminal_coordination::RootCleanup(root.clone());
+    prepare(&root, 90_000);
+    configure(&root, "ready");
+    let provider = ProviderFixture::start(vec![Script::Success, Script::Success, Script::Success]);
+    let mut child = spawn(&root, provider.address);
+    let address = await_ready(&root, &mut child);
+    let session = create_native(address, &root);
+    bind(address, &session, true);
+    for id in ["msg_bound", "msg_bound_again", "msg_unbound"] {
+        if id == "msg_unbound" {
+            put_no_content(
+                address,
+                &format!("/api/session/{session}/instructions/entries/stateengine-identity"),
+                r#"{"value":{"scope":"incognito"}}"#,
+            );
+        }
+        prompt(address, &session, id, id);
+        permission_residuals::wait_session_idle(address, &session);
+    }
+    let bodies = locked(&provider.bodies);
+    assert_eq!(bodies.len(), 3);
+    prompt_cache::assert_extends(&bodies[0], &bodies[1], "authorized continuity");
+    let marker = "StateEngine external continuity (context only";
+    assert_eq!(bodies[0].matches(marker).count(), 1);
+    assert_eq!(bodies[1].matches(marker).count(), 1);
+    assert!(!bodies[2].contains(marker));
+    child.stop_after_witness(&root);
+}

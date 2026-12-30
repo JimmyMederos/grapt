@@ -7,7 +7,7 @@ use super::*;
 const MARKER: &str = r#""cache_control":{"type":"ephemeral"}"#;
 
 /// One compatible stream that calls `read` on `path`.
-fn compatible_read(call: &str, path: &str) -> Script {
+pub(super) fn compatible_read(call: &str, path: &str) -> Script {
     let arguments = serde_json::json!({"path": path}).to_string();
     let delta = serde_json::json!({"choices": [{"index": 0, "delta": {"tool_calls": [{
         "index": 0, "id": call, "type": "function",
@@ -65,7 +65,7 @@ pub(super) fn configure_openrouter(root: &Path, model: &str) {
 }
 
 /// Select OpenRouter's `model` for `session`; the product must accept it.
-fn select_openrouter(address: SocketAddr, session: &str, model: &str) {
+pub(super) fn select_openrouter(address: SocketAddr, session: &str, model: &str) {
     let (status, response) = request(
         address,
         "POST",

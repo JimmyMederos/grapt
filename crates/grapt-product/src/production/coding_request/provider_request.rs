@@ -363,8 +363,9 @@ impl ProductPlan {
         ),
         web_search: &Option<grapt_provider::WebSearchSpec>,
         force_reasoning_content: bool,
-        epochs: bool,
+        live: Option<&super::Live>,
     ) -> &'a [grapt_provider::CodexInputItem] {
+        let epochs = live.is_some();
         let shape = PrefixShape::for_family(self.route.family);
         let (epoch_update, prefix) = instructions
             .map(|prepared| {
@@ -386,7 +387,7 @@ impl ProductPlan {
         );
         let mut input = prefix.next.clone();
         self.admission.diagnosis.record_next_prefix(prefix);
-        if let Some(prepared) = instructions {
+        if let Some(prepared) = instructions.filter(|_| !epochs) {
             input.extend(prepared.notices.iter().cloned());
         }
         let start = input.len();
@@ -403,7 +404,9 @@ impl ProductPlan {
                 reason,
             ));
         }
-        if let Some(hooks) = &self.lifecycle {
+        if let Some(live) = live {
+            overlay.extend(live.items());
+        } else if let Some(hooks) = &self.lifecycle {
             if let Ok(note) = hooks.request_context() {
                 overlay.extend(note);
             }

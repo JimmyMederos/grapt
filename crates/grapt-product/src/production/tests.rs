@@ -311,6 +311,47 @@ fn swr_c5_h1_description_bytes_drive_exact_product_admission_boundary() -> Resul
     Ok(())
 }
 
+#[test]
+fn window_floor_discards_pending_annotations_even_on_admission() -> Result<(), String> {
+    let (mut plan, _scratch) =
+        ceiling_test_plan(ProtocolFamily::OpenAiResponses, "floor", 120_000, 4096)?;
+    let planned = plan
+        .plan(
+            StepNumber::new(1).ok_or("step")?,
+            1,
+            HistoryGeneration::new(1),
+        )
+        .map_err(|e| e.detail)?;
+    let floor = grapt_types::EventSeq::new(1);
+    plan.admission.window_floor = Some(floor);
+    plan.prompt_context.pending = Some((
+        floor,
+        grapt_session::notice::turn_context::TurnDelta {
+            session_start: Some("already anchored before floor".into()),
+            ..Default::default()
+        },
+    ));
+    // This plan has no instruction owner, so a durable write would fail.
+    assert_eq!(plan.context_admission(&planned), Ok(None));
+    assert!(plan.prompt_context.pending.is_none());
+    Ok(())
+}
+
+#[test]
+fn prompt_cache_freezes_new_warnings_between_tool_steps() {
+    let mut context = InstructionContext::new();
+    let warning = [grapt_provider::CodexInputItem::Message(
+        grapt_provider::InputMessage {
+            role: grapt_provider::MessageRole::System,
+            content: "AGENTS.md changed".into(),
+        },
+    )];
+    assert!(context.standing_notices(&[]).is_empty());
+    assert!(context.standing_notices(&warning).is_empty());
+    context.promoted();
+    assert_eq!(context.standing_notices(&warning), warning);
+}
+
 fn ceiling_test_plan(
     family: ProtocolFamily,
     label: &str,

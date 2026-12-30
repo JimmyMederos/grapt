@@ -7,6 +7,16 @@ use grapt_session::inbox::operation_mail::OperationMailBatch;
 
 pub(super) mod mail;
 pub(super) mod provider_request;
+mod turn_context;
+use turn_context::Live;
+
+struct CodingInput {
+    input: Vec<grapt_provider::CodexInputItem>,
+    boundary: RequestBoundary,
+    context: Option<grapt_types::RequestContextIdentity>,
+    epochs: bool,
+    pending: Option<Pending>,
+}
 
 struct PreparedRequest {
     authority: grapt_config::policy::SnapshotBuilder,
@@ -38,6 +48,7 @@ impl ProductPlan {
         step: StepNumber,
         recovery: Result<Option<DurableRecovery>, PlanRefusal>,
     ) -> Result<PlannedAttempt, PlanRefusal> {
+        self.prompt_context.pending = None;
         let target = self.route.issue_target()?;
         self.admission.diagnosis.retarget(&target);
         match self.prepare_coding_request(step, &target, recovery) {
@@ -121,34 +132,29 @@ impl ProductPlan {
             self.request_tools(lens, instructions, catalog, &mut excluded)?;
         let muse_reasoning = self.sync_active_lens(&compiled_lens, target, &tools);
         let web_search = self.offered_web_search();
-        let mut epochs = matches!(&self.context, PlanContext::Durable(_))
+        let epochs = self.prompt_context.instructions.is_some()
+            && matches!(&self.context, PlanContext::Durable(_))
             && (!self.route.family.is_anthropic()
                 || grapt_provider::supports_anthropic_system_updates(target.model_ref()));
-        let native_epoch_candidate = epochs && self.route.family.is_anthropic();
+        let live = epochs
+            .then(|| self.live_turn_context(instructions))
+            .transpose()?;
         let epoch_update = self.record_envelope(
             target,
             instructions,
             (&compiled_lens, &tools, catalog),
             &web_search,
             muse_reasoning,
-            epochs,
+            live.as_ref(),
         );
         self.set_trim_floor()?;
-        let (history, context, protected_from, indices, overlay) = self.planned_history(
-            step,
-            target,
-            instructions,
-            &mut epochs,
-            native_epoch_candidate,
-        )?;
-        let (mut input, mut boundary) = self.assemble_coding_input(
-            (history, overlay),
-            protected_from,
-            indices,
-            instructions,
+        let CodingInput {
+            mut input,
+            mut boundary,
+            context,
             epochs,
-            native_epoch_candidate && !epochs,
-        )?;
+            pending,
+        } = self.assemble_coding_input(step, target, instructions, live)?;
         let trailing_effort = matches!(
             input.last(),
             Some(grapt_provider::CodexInputItem::EffortUpdate(_))
@@ -177,7 +183,7 @@ impl ProductPlan {
         }
         let authority = tool_authority(&tools, web_search.is_some())?;
         self.announce_exclusions(&excluded);
-        if let Some(hooks) = &self.lifecycle {
+        if let Some(hooks) = self.lifecycle.as_ref().filter(|_| !epochs) {
             let note = hooks.request_context().map_err(PlanRefusal::from_source)?;
             boundary.overlay.extend(note.iter().cloned());
             boundary.splice_turn_end(&mut input, note.into_iter().collect());
@@ -202,45 +208,57 @@ impl ProductPlan {
             epochs,
             force_reasoning_content,
         })?;
-        self.finalize_coding_request(
+        // A fresh session has no compaction identity. Losing an existing
+        // identity during finalization, however, means history is partial.
+        let had_identity = context.is_some();
+        let prepared = self.finalize_coding_request(
             step,
             target,
             authority,
             (request, boundary),
             context,
             trailing_effort,
-        )
+        )?;
+        if !had_identity || prepared.context.is_some() {
+            self.prompt_context.pending = pending;
+        }
+        Ok(prepared)
     }
 
     fn assemble_coding_input(
         &mut self,
-        (mut history, mut overlay): (
-            Vec<grapt_provider::CodexInputItem>,
-            Vec<grapt_provider::CodexInputItem>,
-        ),
-        protected_from: usize,
-        indices: grapt_engine::continuation::request_context::PlannedHistoryIndices,
+        step: StepNumber,
+        target: &ResolvedModelTarget,
         instructions: Option<&crate::instructions::PreparedInstructions>,
-        epochs: bool,
-        legacy: bool,
-    ) -> Result<(Vec<grapt_provider::CodexInputItem>, RequestBoundary), PlanRefusal> {
+        live: Option<Live>,
+    ) -> Result<CodingInput, PlanRefusal> {
+        let mut epochs = live.is_some();
+        let native_epoch_candidate = epochs && self.route.family.is_anthropic();
+        let ((mut history, context, protected_from, indices, mut overlay), pending) = self
+            .planned_history(
+                step,
+                target,
+                instructions,
+                &mut epochs,
+                native_epoch_candidate,
+                live,
+            )?;
+        let legacy = native_epoch_candidate && !epochs;
         let mut input = self.instruction_prefix(instructions, epochs);
-        let notices = self.prompt_context.notices.get_or_insert_with(|| {
-            instructions.map_or_else(Vec::new, |prepared| prepared.notices.clone())
-        });
-        let mut turn_context = if epochs {
-            notices.clone()
-        } else {
-            // Current-prefix routes and legacy signatures use leading
-            // System instructions, including the notices that accompanied them.
-            input.extend(notices.iter().cloned());
-            Vec::new()
-        };
         let continuity = self.continuity_input()?;
-        if legacy {
-            input.extend(continuity);
-        } else {
-            turn_context.extend(continuity);
+        let mut turn_context = Vec::new();
+        if !epochs {
+            // Current-prefix routes and legacy signatures never read or
+            // write epoch annotations. Keep their original placement.
+            let notices = self
+                .prompt_context
+                .standing_notices(instructions.map_or(&[], |prepared| prepared.notices.as_slice()));
+            input.extend(notices.iter().cloned());
+            if legacy {
+                input.extend(continuity);
+            } else {
+                turn_context.extend(continuity);
+            }
         }
         // Anchor annotations after the promoted user item and before any
         // response or tool exchange. An effort update may precede the prompt.
@@ -270,6 +288,7 @@ impl ProductPlan {
             turn_end: offset + turn_end + turn_context.len(),
             shortened_retained_users: shift(indices.shortened_retained_users),
             provenance: crate::context_projection::Provenance {
+                turn_annotations: shift_past_turn(indices.turn_annotations),
                 failed: shift(indices.trimmable_failed_users),
                 retained: shift(indices.retained_users),
                 mail: shift_past_turn(indices.mail),
@@ -290,7 +309,13 @@ impl ProductPlan {
         };
         history.splice(turn_end..turn_end, turn_context);
         input.extend(history);
-        Ok((input, boundary))
+        Ok(CodingInput {
+            input,
+            boundary,
+            context,
+            epochs,
+            pending,
+        })
     }
 
     /// Refresh the Session's instructions against the offered catalog. A
@@ -542,10 +567,13 @@ impl ProductPlan {
         instructions: Option<&crate::instructions::PreparedInstructions>,
         epochs: &mut bool,
         native_epoch_candidate: bool,
-    ) -> Result<PlannedHistory, PlanRefusal> {
+        live: Option<Live>,
+    ) -> Result<(PlannedHistory, Option<Pending>), PlanRefusal> {
         let continuation = match &self.context {
             PlanContext::Durable(continuation) => continuation,
-            PlanContext::Transient(history) => return Ok(self.transient_history(history, target)),
+            PlanContext::Transient(history) => {
+                return Ok((self.transient_history(history, target), None))
+            }
         };
         let prompt = self.prompt.clone();
         let required = step.value() > self.initial_step.value()
@@ -574,31 +602,40 @@ impl ProductPlan {
                     .request_with_instructions_recovery(&prompt, required, &updates)
                     .map(|history| (history, false))
             };
-            requested.map(Ok).map_err(|error| {
-                // SC-REL-07a: compaction answers a capacity refusal, decided
-                // by its type; the diagnosis is what that producer observed,
-                // in its own unit, as the structural probes record theirs.
-                let compaction = error.compaction_trigger();
-                if let (Some(trigger), Some(capacity)) = (compaction, error.capacity_bound()) {
-                    diagnosis.record(structural_window(
-                        trigger,
-                        capacity.observed,
-                        capacity.limit,
-                    ));
-                }
-                if compaction == Some(grapt_types::CompactionTrigger::StructuralBound) {
-                    diagnosis.reuse_previous_request();
-                }
-                PlanRefusal::new(error.to_string(), compaction)
-            })
+            requested
+                .and_then(|(mut history, legacy)| {
+                    let pending = match live.filter(|_| !legacy) {
+                        Some(live) => continuation.anchor_turns(&live, &mut history)?,
+                        None => None,
+                    };
+                    Ok(Ok((history, legacy, pending)))
+                })
+                .map_err(|error| {
+                    // SC-REL-07a: compaction answers a capacity refusal, decided
+                    // by its type; the diagnosis is what that producer observed,
+                    // in its own unit, as the structural probes record theirs.
+                    let compaction = error.compaction_trigger();
+                    if let (Some(trigger), Some(capacity)) = (compaction, error.capacity_bound()) {
+                        diagnosis.record(structural_window(
+                            trigger,
+                            capacity.observed,
+                            capacity.limit,
+                        ));
+                    }
+                    if compaction == Some(grapt_types::CompactionTrigger::StructuralBound) {
+                        diagnosis.reuse_previous_request();
+                    }
+                    PlanRefusal::new(error.to_string(), compaction)
+                })
         })?;
-        let (planned, legacy) = read.map_err(|structural| self.structural_refusal(&structural))?;
+        let (planned, legacy, pending) =
+            read.map_err(|structural| self.structural_refusal(&structural))?;
         if legacy {
             *epochs = false;
             let open = self.instruction_prefix(instructions, false);
             self.admission.diagnosis.record_open_prefix(open);
         }
-        Ok(planned)
+        Ok((planned, pending))
     }
 
     /// A transient history with this turn's effort update and prompt, the
@@ -654,13 +691,7 @@ impl ProductPlan {
 /// The history a request carries, its context identity, the index its
 /// protected tail begins at, proven failed historical user indices, and the
 /// items in it that are not durable conversation rows.
-type PlannedHistory = (
-    Vec<grapt_provider::CodexInputItem>,
-    Option<grapt_types::RequestContextIdentity>,
-    usize,
-    grapt_engine::continuation::request_context::PlannedHistoryIndices,
-    Vec<grapt_provider::CodexInputItem>,
-);
+type PlannedHistory = grapt_engine::continuation::request_context::PlannedRecoveryContext;
 
 /// What a structural window probe observed, in its own unit.
 fn structural_window(
