@@ -161,6 +161,14 @@ fn plan_candidates<S: ExposedStore>(
     let prior_prefix_cap = args
         .loaded
         .map(|prior| prior.preserved_prefix_until.map_or(0, EventSeq::value));
+    // The next epoch re-establishes active context at the current prompt.
+    // Do not promise a verbatim region spanning a retired annotation.
+    let first = grapt_session::notice::turn_context::first_prompt(
+        inbox.store().connection(),
+        config.session,
+    )
+    .map_err(crate::continuation::context_error::ContextError::from)?;
+    let prior_prefix_cap = prior_prefix_cap.into_iter().chain(first).min();
     let chained_messages = match args.loaded.and_then(|prior| prior.preserved_prefix_until) {
         Some(until) => Some(summary_messages(inbox, config.session, None, Some(until))?),
         None => None,

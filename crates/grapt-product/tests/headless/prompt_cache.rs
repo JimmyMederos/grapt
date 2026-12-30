@@ -15,14 +15,20 @@ pub(super) fn assert_extends(earlier: &str, later: &str, label: &str) {
             .unwrap_or_else(|error| panic!("{label}: body is not JSON: {error}"))
     };
     let (mut first, mut second) = (parse(earlier), parse(later));
+    let field = if first.get("input").is_some() {
+        "input"
+    } else {
+        "messages"
+    };
     let items = |body: &mut serde_json::Value| -> Vec<serde_json::Value> {
         body.as_object_mut()
-            .and_then(|object| object.remove("input"))
+            .and_then(|object| object.remove(field))
             .and_then(|input| input.as_array().cloned())
             .unwrap_or_else(|| panic!("{label}: body has no input array"))
     };
     let (before, after) = (items(&mut first), items(&mut second));
     assert_eq!(first, second, "{label}: a field outside input changed");
+    assert!(after.len() > before.len(), "{label}: no new items");
     for (index, item) in before.iter().enumerate() {
         assert_eq!(
             Some(item),
@@ -33,9 +39,9 @@ pub(super) fn assert_extends(earlier: &str, later: &str, label: &str) {
     let serialized = serde_json::to_string(&before)
         .unwrap_or_else(|error| panic!("{label}: input is not serializable: {error}"));
     let start = earlier
-        .find(&format!("\"input\":{serialized}"))
+        .find(&format!("\"{field}\":{serialized}"))
         .unwrap_or_else(|| panic!("{label}: no exact serialized input array"));
-    let close = start + "\"input\":".len() + serialized.len() - 1;
+    let close = start + field.len() + 3 + serialized.len() - 1;
     assert!(
         later.as_bytes().starts_with(&earlier.as_bytes()[..close]),
         "{label}: the later body does not start with the earlier body's bytes"
@@ -497,5 +503,202 @@ fn fresh_sessions_share_the_developer_block(
         shared.push((tools, block));
     }
     assert_eq!(shared[0], shared[1]);
+    Ok(())
+}
+
+#[test]
+fn dynamic_annotations_survive_turns_steer_and_restart() -> Result<(), Box<dyn std::error::Error>> {
+    let _journey = process_journey_custody();
+    for family in [
+        "openai-responses",
+        "openai-compatible",
+        "anthropic",
+        "chatgpt-codex",
+    ] {
+        annotation_journey(family)?;
+    }
+    Ok(())
+}
+
+fn annotation_journey(family: &str) -> Result<(), Box<dyn std::error::Error>> {
+    use serde_json::json as value;
+    const MODEL: &str = "claude-opus-5-5";
+    const ROUTER: &str = "openai/gpt-6-luna";
+    const CALL: &str = "call_anchored";
+    let root = root(&format!("prompt-cache-annotations-{family}"));
+    let _cleanup = terminal_coordination::RootCleanup(root.clone());
+    configure_annotations(&root, family, MODEL, ROUTER)?;
+    let text = || match family {
+        "anthropic" => context_quality::anthropic_text("answered", value!({"input_tokens":20})),
+        "openai-compatible" => Script::CompatibleSuccess,
+        _ => Script::SuccessText("answered"),
+    };
+    let Script::Raw(body) = (match family {
+        "anthropic" => context_quality::anthropic_read(CALL, "a.txt", value!({"input_tokens":20})),
+        "openai-compatible" => compatible_cache::compatible_read(CALL, "a.txt"),
+        _ => Script::Raw(provider_fixture::responses::tool_calls(&[(
+            CALL,
+            "read",
+            value!({"path":"a.txt"}),
+        )])),
+    }) else {
+        return Err("expected a raw tool stream".into());
+    };
+    let entered = Arc::new(Barrier::new(2));
+    let release = Arc::new(Barrier::new(2));
+    let held = Script::HeldRaw {
+        body,
+        entered: entered.clone(),
+        release: release.clone(),
+    };
+    // Provide enough removable assistant history for a productive manual compaction.
+    let first = if family == "openai-responses" {
+        Script::text_unmetered(&"earlier findings ".repeat(800))
+    } else {
+        text()
+    };
+    let provider = ProviderFixture::start(vec![first, held, text(), text()]);
+    let mut child = process_fixture::spawn_controlled(&root, provider.address);
+    let address = await_ready(&root, &mut child);
+    let session = create(address);
+    if family == "anthropic" {
+        context_quality::select_anthropic_model(address, &session, MODEL);
+    } else if family == "openai-compatible" {
+        compatible_cache::select_openrouter(address, &session, ROUTER);
+    }
+    prompt(address, &session, "msg_anchor_first", "initial question");
+    permission_residuals::wait_session_idle(address, &session);
+    prompt(address, &session, "msg_anchor_second", "read a.txt");
+    entered.wait();
+    json(
+        address,
+        "POST",
+        &format!("/api/session/{session}/prompt"),
+        r#"{"id":"msg_anchor_steer","text":"steer now","delivery":"steer","resume":true}"#,
+    );
+    release.wait();
+    permission_residuals::wait_session_idle(address, &session);
+    child.stop_cleanly(&root)?;
+    let mut child = process_fixture::spawn_controlled(&root, provider.address);
+    let address = await_ready(&root, &mut child);
+    prompt(address, &session, "msg_anchor_restart", "after restart");
+    permission_residuals::wait_session_idle(address, &session);
+    assert_anchored_fingerprints(&root, &session)?;
+    assert_anchored_bodies(&mut locked(&provider.bodies).clone(), family, CALL)?;
+    if family == "openai-responses" {
+        provider.append(vec![
+            Script::SuccessText("## Objective\n- Keep the file notes. EPOCH_SUMMARY"),
+            text(),
+            text(),
+        ]);
+        json(
+            address,
+            "POST",
+            &format!("/api/session/{session}/compact"),
+            "{}",
+        );
+        for id in ["msg_anchor_compact", "msg_anchor_next"] {
+            prompt(address, &session, id, id);
+            permission_residuals::wait_session_idle(address, &session);
+        }
+        let bodies = locked(&provider.bodies);
+        assert_eq!(bodies.len(), 7);
+        assert!(bodies[5].contains("EPOCH_SUMMARY"));
+        assert!(!bodies[5].contains("submit-marker-1"));
+        assert_eq!(bodies[5].matches("submit-marker-").count(), 1);
+        assert_eq!(bodies[6].matches("session-marker").count(), 1);
+        assert_extends(&bodies[5], &bodies[6], family);
+    }
+    child.stop_cleanly(&root)?;
+    Ok(())
+}
+
+fn configure_annotations(
+    root: &Path,
+    family: &str,
+    model: &str,
+    router: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use serde_json::{json as value, Value};
+    if family == "anthropic" {
+        anthropic_epochs::prepare_epoch_root(root, model)?;
+    } else {
+        prepare(root, 120_000);
+        if family == "openai-compatible" {
+            compatible_cache::configure_openrouter(root, router);
+        } else {
+            configure_provider_route(root, family)?;
+        }
+    }
+    fs::write(root.join("a.txt"), "anchor data ".repeat(500))?;
+    let broken = root.join(".agents/skills/broken");
+    fs::create_dir_all(&broken)?;
+    fs::write(broken.join("SKILL.md"), "---\ndescription: [broken\n---\n")?;
+    let profile = root.join("grapt.jsonc");
+    let mut config: Value = serde_json::from_slice(&fs::read(&profile)?)?;
+    let script = r#"import json, sys, pathlib
+note = 'session-marker'
+if json.load(sys.stdin)['hook_event_name'] == 'UserPromptSubmit':
+    p = pathlib.Path(sys.argv[1])
+    p.write_text((p.read_text() if p.exists() else '') + 'x')
+    note = 'submit-marker-' + str(len(p.read_text()))
+print(json.dumps({'hookSpecificOutput': {'additionalContext':note}}))"#;
+    config["hook_commands"] = value!({"note":{"command":[lifecycle_hooks::python()?, "-I", "-c", script, root.join("count")]}});
+    config["hooks"] = value!({"SessionStart":["note"], "UserPromptSubmit":["note"]});
+    fs::write(profile, config.to_string())?;
+    Ok(())
+}
+
+fn assert_anchored_bodies(
+    bodies: &mut [String],
+    family: &str,
+    call: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    assert_eq!(bodies.len(), 4, "{family}");
+    for (index, body) in bodies.iter_mut().enumerate() {
+        for marker in [
+            "session-marker",
+            "core/skill-guidance is temporarily unavailable",
+            &format!("submit-marker-{}", index + 1),
+        ] {
+            assert_eq!(body.matches(marker).count(), 1, "{family} {index} {marker}");
+        }
+        if family == "anthropic" {
+            // Breakpoints follow the growing tail. Compare every content byte.
+            *body = context_quality::unmarked(serde_json::from_str(body)?).to_string();
+        }
+    }
+    assert!(bodies[2].contains("steer now") && bodies[2].contains(call));
+    for pair in bodies.windows(2) {
+        assert_extends(&pair[0], &pair[1], family);
+    }
+    Ok(())
+}
+
+// Live diagnostics reset on restart. Compare the provider's durable input
+// fingerprints across that boundary, including Anthropic's rolling markers.
+fn assert_anchored_fingerprints(
+    root: &Path,
+    session: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use rusqlite::{Connection, OpenFlags};
+    let db = Connection::open_with_flags(
+        root.join("database.sqlite3"),
+        OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )?;
+    let mut query = db.prepare("SELECT data FROM event WHERE aggregate_id=?1 AND type='session.request.cache.2' ORDER BY seq")?;
+    let mut fingerprints = Vec::new();
+    for raw in query.query_map([session], |row| row.get::<_, String>(0))? {
+        let fact = grapt_store::event::request_cache::decode_v2(&serde_json::from_str(&raw?)?)?;
+        fingerprints.push(fact.fact.fingerprint.ok_or("missing fingerprint")?);
+    }
+    assert_eq!(fingerprints.len(), 4);
+    for pair in fingerprints.windows(2) {
+        let delta = pair[1].compare(&pair[0]);
+        assert!(
+            delta.append_only && delta.changed_components.is_empty(),
+            "{delta:?}"
+        );
+    }
     Ok(())
 }

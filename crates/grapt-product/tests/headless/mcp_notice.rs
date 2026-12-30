@@ -178,16 +178,18 @@ fn create_in(address: SocketAddr, directory: &Path) -> String {
         .to_owned()
 }
 
-fn notice_rows(root: &Path, session: &str) -> i64 {
+fn notice_rows(root: &Path, session: &str) -> (i64, i64) {
     let store = EventStore::open(&root.join("database.sqlite3"), "mcp-notice-evidence")
         .unwrap_or_else(|error| panic!("evidence store is unreadable: {error}"));
     store
         .connection()
         .query_row(
-            "SELECT COUNT(*) FROM event WHERE aggregate_family = 'session' AND aggregate_id = ?1
+            "SELECT COUNT(*) FILTER (WHERE json_extract(data, '$.kind') = 'mcp-unavailable'),
+                    COUNT(*) FILTER (WHERE json_extract(data, '$.kind') = 'turn-context')
+             FROM event WHERE aggregate_family = 'session' AND aggregate_id = ?1
              AND type = 'session.notice.recorded.1'",
             [session],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .unwrap_or_else(|error| panic!("evidence query failed: {error}"))
 }
@@ -235,7 +237,7 @@ fn a_refused_mcp_config_is_announced_once_kept_from_the_model_and_cleared_once()
 
     child.stop_after_witness(&root);
     drop(child);
-    let recorded = notice_rows(&root, &session);
+    let (recorded, anchors) = notice_rows(&root, &session);
     process_fixture::cleanup(&root);
     let _ = fs::remove_dir_all(&directory);
 
@@ -267,6 +269,7 @@ fn a_refused_mcp_config_is_announced_once_kept_from_the_model_and_cleared_once()
         "the cleared notice was repeated: {}",
         after_fix.stderr
     );
+    assert_eq!(anchors, 1, "one private discovery warning across all turns");
     assert_eq!(recorded, 2, "one notice for the breakage, one for its fix");
     let notices: Vec<&str> = history["data"]
         .as_array()

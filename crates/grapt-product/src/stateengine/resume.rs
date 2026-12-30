@@ -191,6 +191,15 @@ impl ResumeContext {
         self
     }
 
+    /// Borrow only the current preparation for sizing and reader admission.
+    /// A busy reader must leave the one-shot input available to the retry.
+    pub(crate) fn prepared_input(&self) -> Result<Option<&CodexInputItem>, ContinuityUnavailable> {
+        if !self.prepared {
+            return Err(ContinuityUnavailable::Incomplete);
+        }
+        Ok(self.input.as_ref())
+    }
+
     pub(crate) fn take_input(&mut self) -> Result<Option<CodexInputItem>, ContinuityUnavailable> {
         if !std::mem::take(&mut self.prepared) {
             return Err(ContinuityUnavailable::Incomplete);

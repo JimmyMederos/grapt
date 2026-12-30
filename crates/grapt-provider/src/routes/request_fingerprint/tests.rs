@@ -595,12 +595,18 @@ fn multi_turn_anthropic_and_compatible_breakpoints_report_append_only() -> TestR
 #[test]
 fn mid_session_system_updates_stay_append_only_on_gemini_gemma_and_bedrock() -> TestResult {
     use crate::{BedrockConverseRequest, GoogleGeminiRequest, MaxOutputTokens, MessageRole as R};
-    let t1 = vec![text_item(R::System, "base"), text_item(R::User, "u1")];
+    let t1 = vec![
+        text_item(R::System, "base"),
+        text_item(R::User, "u1"),
+        text_item(R::System, "standing notice"),
+        text_item(R::User, "start hook"),
+    ];
     let mut t2 = t1.clone();
     t2.extend([
         text_item(R::Assistant, "a1"),
         text_item(R::System, "AGENTS.md updated"),
         text_item(R::User, "u2"),
+        text_item(R::User, "submit hook"),
     ]);
     fn roles_of(arr: &Value) -> Vec<&str> {
         arr.as_array()
@@ -639,6 +645,20 @@ fn mid_session_system_updates_stay_append_only_on_gemini_gemma_and_bedrock() -> 
             tool_choice: None,
         })?)
     };
+    let cohere = |messages| -> TestResult<_> {
+        Ok(crate::cohere::body(&crate::CohereChatRequest {
+            model: test_model("cohere", "command-a")?,
+            messages,
+            max_tokens: None,
+            tools: Vec::new(),
+            tool_choice: None,
+        })?)
+    };
+    let prior = fingerprint(&cohere(t1.clone())?)?;
+    assert_eq!(
+        fingerprint(&cohere(t2.clone())?)?.compare(&prior),
+        RequestDelta::AppendOnly
+    );
     let (br1, br2) = (mk_br(t1)?, mk_br(t2)?);
     assert_eq!(br1["system"], br2["system"]);
     assert_eq!(

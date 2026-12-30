@@ -189,6 +189,7 @@ pub struct RequestContext {
 /// retained-notice withdrawal.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct PlannedHistoryIndices {
+    pub(super) turns: super::turn_context::Positions,
     pub trimmable_failed_users: std::collections::BTreeSet<usize>,
     /// Users a generated notice shortened or replaced, which names
     /// `read_history` until the request as sent withdraws it.
