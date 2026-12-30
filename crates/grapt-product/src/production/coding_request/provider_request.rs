@@ -294,6 +294,7 @@ impl ProductPlan {
                 target,
                 self.route.family,
                 self.route.targets.effort_policy(),
+                self.route.targets.replay_endpoint(),
             );
             continuation.select_context_tokens(self.route.targets.context_tokens());
         }

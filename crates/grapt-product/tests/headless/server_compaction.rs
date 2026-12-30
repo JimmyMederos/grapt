@@ -926,28 +926,58 @@ fn a_dropped_connection_does_not_compact_a_reasoning_heavy_request() {
     }
 }
 
-/// Past the 1 MiB replay bound the newest reasoning would be left out. The
-/// session compacts for that, says so, and goes on with room for more.
+/// Encrypted reasoning costs few tokens for its bytes. Over 1 MiB of it at 58%
+/// of the window is replayed whole; past the replay bound the newest is left
+/// out, and said so. Neither compacts a session below its token budget.
 #[test]
-fn reasoning_past_its_replay_bound_compacts_and_is_reported() {
-    let journey = journey_with_window(
-        "sc-saturated",
-        serde_json::json!({"server_side": true}),
-        vec![
-            Script::ReasonedReads {
-                calls: READS.to_vec(),
-                reasoning: 20,
-                input: 9_000,
-            },
-            compaction_stream(),
-            Script::SuccessText("answered after compaction"),
-        ],
-        Some(1_000_000),
-    );
-    assert_eq!(journey.bodies.len(), 3, "{}", journey.history);
-    assert!(journey.bodies[1].contains("compaction_trigger"));
-    assert_eq!(journey.compactions.len(), 1);
-    for line in ["reasoning_replay_saturated=3 items/", "count=1; compacting"] {
-        assert!(journey.log.contains(line), "{line}: {}", journey.log);
+fn reasoning_never_compacts_a_session_below_its_token_budget() {
+    let reasoned = |round: [(&'static str, &'static str); 2], reasoning, input| {
+        let calls = round.to_vec();
+        Script::ReasonedReads {
+            calls,
+            reasoning,
+            input,
+        }
+    };
+    let [second, third, _] = MORE_ROUNDS;
+    let whole = vec![
+        reasoned(READS, 10, 9_000),
+        reasoned(second, 10, 90_000),
+        reasoned(third, 0, 150_000),
+    ];
+    for (label, window, rounds, replayed) in [
+        ("sc-reasoned", 258_400, whole, 20),
+        (
+            "sc-saturated",
+            1_000_000,
+            vec![reasoned(READS, 37, 9_000)],
+            34,
+        ),
+    ] {
+        let requests = rounds.len() + 1;
+        let answer = Script::SuccessText("answered with its reasoning");
+        let scripts = rounds.into_iter().chain([answer]).collect();
+        let server_side = serde_json::json!({"server_side": true});
+        let journey = journey_with_window(label, server_side, scripts, Some(window));
+        let (bodies, log) = (&journey.bodies, &journey.log);
+        assert_eq!(bodies.len(), requests, "{label}: {}", journey.history);
+        assert!(
+            journey.compactions.is_empty(),
+            "{label}: {}",
+            journey.history
+        );
+        let last = &bodies[requests - 1];
+        assert_eq!(
+            last.matches("encrypted_content\":").count(),
+            replayed,
+            "{label}"
+        );
+        let saturated = replayed == 34;
+        for line in [
+            "reasoning_replay_saturated=3 items/",
+            "count=1; sending without it",
+        ] {
+            assert_eq!(log.contains(line), saturated, "{label} {line}: {log}");
+        }
     }
 }

@@ -397,7 +397,33 @@ impl LiveProviders {
     }
 }
 
-pub(crate) struct PlatformTargets(pub(crate) grapt_platform::ProviderTargetAuthority);
+/// The issuing authority, and where each provider's opener sends its attempts.
+pub(crate) struct PlatformTargets(
+    pub(crate) grapt_platform::ProviderTargetAuthority,
+    BTreeMap<ProviderId, grapt_provider::ProviderEndpoint>,
+);
+
+impl PlatformTargets {
+    pub(crate) fn new(authority: grapt_platform::ProviderTargetAuthority) -> Self {
+        Self(authority, BTreeMap::new())
+    }
+
+    /// These targets, served by `openers`.
+    pub(crate) fn served_by(mut self, openers: &BTreeMap<ProviderId, Arc<AttemptOpener>>) -> Self {
+        let endpoints = openers.iter();
+        self.1 = endpoints
+            .filter_map(|(provider, opener)| Some((provider.clone(), opener.endpoint()?)))
+            .collect();
+        self
+    }
+
+    pub(crate) fn endpoint_of(
+        &self,
+        provider: &ProviderId,
+    ) -> Option<grapt_provider::ProviderEndpoint> {
+        self.1.get(provider).cloned()
+    }
+}
 
 impl std::fmt::Debug for PlatformTargets {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

@@ -33,7 +33,7 @@ impl LiveExecutor {
         )
         .map_err(ProviderGenerationError::Catalog)?;
         let (bound, unbound) = parts.secondary_credentials.into_parts();
-        let targets = Arc::new(PlatformTargets(parts.targets));
+        let targets = PlatformTargets::new(parts.targets);
         targets.require_context()?;
         let mut histories = self
             .location
@@ -67,7 +67,7 @@ impl LiveExecutor {
             catalog,
             live: Some(Arc::new(LiveProviders::new(
                 first,
-                targets,
+                Arc::new(targets.served_by(&openers)),
                 openers,
                 unbound,
                 histories,

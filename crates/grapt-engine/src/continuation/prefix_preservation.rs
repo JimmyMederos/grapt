@@ -35,9 +35,9 @@ pub const MAX_PRESERVED_PREFIX_BYTES: usize = MAX_CONTEXT_BYTES / 2;
 pub const MAX_PRESERVED_PREFIX_IMAGE_BYTES: usize = MAX_CONTEXT_IMAGE_BYTES / 2;
 
 /// Hard ceiling on the Responses reasoning a preserved prefix carries. A
-/// request replays a bounded amount, oldest first, and compacts when the
-/// newest no longer fits: a prefix holding most of it would leave the next
-/// steps no room and compact again at once.
+/// request replays a bounded amount, oldest first, and leaves out the newest
+/// once that is full: a prefix holding most of it would leave the reasoning
+/// of the next steps no room.
 pub const MAX_PRESERVED_REASONING_BYTES: usize = MAX_REASONING_REPLAY_BYTES / 2;
 
 /// Minimum compacted middle bytes `[prefix_end..from)` required so preserving

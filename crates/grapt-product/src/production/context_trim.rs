@@ -304,16 +304,6 @@ impl ContextAdmission {
         if !compactable? {
             return Ok((!admission::fits(judged, reserve, budget)).then_some(trigger));
         }
-        // The replay bound keeps the oldest reasoning, so the prefix stays
-        // the one the provider cached; only a new epoch makes room for more.
-        if self.reasoning_omitted.is_some()
-            && self.compaction.auto
-            && !self.defer_ceiling
-            && self.trimmed.is_none()
-            && self.compactable_items > 0
-        {
-            return Ok(Some(trigger));
-        }
         // `compaction.auto: false` turns off the proactive ceiling above; a
         // request that cannot fit the window still compacts, as the provider's
         // own overflow would make it, and so do a structural bound and a
@@ -329,8 +319,9 @@ impl ContextAdmission {
     }
 
     /// Say that this request could not carry its newest reasoning, and whether
-    /// it compacts for it, goes out without it or was refused. A refused one
-    /// never ran without its reasoning, so it is not counted.
+    /// it compacts, goes out without it or was refused. That alone decides
+    /// nothing: only the token budget compacts. A refused request never ran
+    /// without its reasoning, so it is not counted.
     fn report_reasoning_omission(
         &self,
         decided: &Result<Option<grapt_types::CompactionTrigger>, ContextAdmissionRefusal>,

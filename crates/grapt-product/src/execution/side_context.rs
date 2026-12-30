@@ -70,6 +70,7 @@ impl LiveExecutor {
             target,
             targets.protocol_family(),
             targets.effort_policy(),
+            targets.replay_endpoint(),
         );
         let (history, _, _) = continuation.request_with_instructions(&input.text, false, &[])?;
         let owner = session.clone();

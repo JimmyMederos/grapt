@@ -112,6 +112,9 @@ impl ProductTargetAuthority for SelectedTargets {
             })
         })
     }
+    fn replay_endpoint(&self) -> Option<grapt_provider::ProviderEndpoint> {
+        self.platform.endpoint_of(&self.provider)
+    }
     fn context_tokens(&self) -> Option<u64> {
         self.platform
             .0
@@ -318,6 +321,9 @@ impl ProductTargetAuthority for PlatformTargets {
                     && row.original_image_detail()
             })
         })
+    }
+    fn replay_endpoint(&self) -> Option<grapt_provider::ProviderEndpoint> {
+        self.endpoint_of(self.0.provider())
     }
     fn context_tokens(&self) -> Option<u64> {
         self.0

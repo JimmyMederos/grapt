@@ -291,8 +291,9 @@ impl ReplayAdmission<'_> {
             if !in_preserved_prefix && self.scope.summarized.is_some_and(|head| seq <= head) {
                 return Ok(None);
             }
-            // Another protocol, model or effort drops the item before it is
-            // sent, so it neither takes room here nor is missed.
+            // Send drops an item this target did not produce (another account,
+            // protocol, endpoint, model or effort), so it neither takes room
+            // here nor is missed.
             if self
                 .target
                 .is_some_and(|target| !replay.reasoning_replays_to(target))

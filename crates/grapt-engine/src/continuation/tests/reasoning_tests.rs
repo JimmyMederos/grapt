@@ -217,7 +217,7 @@ async fn rr_reasoning_replays_in_place_before_its_call() -> Result<(), String> {
 async fn rr_reasoning_past_the_request_bound_is_not_replayed_and_the_oldest_stays(
 ) -> Result<(), String> {
     let fixture = Fixture::new("rr-bound")?;
-    // 60 KiB items: seventeen fit the 1 MiB bound, the eighteenth does not.
+    // 60 KiB items: 34 fit the 2 MiB bound, the 35th does not.
     let each = 60 * 1024;
     let fit = MAX_REASONING_REPLAY_BYTES / (each + "rs_rr_00".len());
     let items: Vec<String> = (0..=fit)
@@ -274,9 +274,9 @@ async fn rr_reasoning_a_summary_covers_is_not_replayed() -> Result<(), String> {
     Ok(())
 }
 
-/// A session whose reasoning saturates compacts in text, keeping a warm
-/// prefix. Every such compaction frees at least half the allowance, so the
-/// next is several turns away rather than on the next one.
+/// A text compaction of a session whose reasoning is at its bound keeps a warm
+/// prefix, and still frees at least half the allowance: the reasoning of many
+/// more turns is replayed before any is left out again.
 #[tokio::test]
 async fn rr_a_text_compaction_leaves_room_for_the_next_turns_reasoning() -> Result<(), String> {
     let fixture = Fixture::new("rr-churn")?;
@@ -287,7 +287,7 @@ async fn rr_a_text_compaction_leaves_room_for_the_next_turns_reasoning() -> Resu
         "objective",
     )?;
     let mut compacted = Vec::new();
-    for turn in 1..=24 {
+    for turn in 1..=36 {
         let input = reasoning_turn(&fixture, turn, &turn_items(turn)).await?;
         let continuation = fixture.continuation(input)?;
         if planned(&continuation)?.reasoning_omitted.is_none() {
@@ -302,7 +302,7 @@ async fn rr_a_text_compaction_leaves_room_for_the_next_turns_reasoning() -> Resu
     }
     assert!(compacted.len() >= 2, "{compacted:?}");
     assert!(
-        compacted.windows(2).all(|pair| pair[1] - pair[0] >= 4),
+        compacted.windows(2).all(|pair| pair[1] - pair[0] >= 8),
         "compactions churn: {compacted:?}"
     );
     Ok(())
@@ -323,7 +323,7 @@ async fn rr_only_a_target_that_replays_reasoning_is_charged_or_misses_it() -> Re
         "objective",
     )?;
     let mut input = fixture.input.clone();
-    for turn in 1..=11 {
+    for turn in 1..=20 {
         input = reasoning_turn(&fixture, turn, &turn_items(turn)).await?;
     }
     let continuation = fixture.continuation(input)?;
@@ -355,5 +355,70 @@ async fn rr_only_a_target_that_replays_reasoning_is_charged_or_misses_it() -> Re
     let prefix = context.preserved.reasoning_omitted;
     assert!(prefix.is_some_and(|omitted| omitted.items > 0));
     assert_eq!(context.reasoning_omitted, prefix);
+    Ok(())
+}
+
+/// Reasoning is bound to the protocol, endpoint and account that produced it.
+/// After a switch between them on one model, more than the whole allowance of
+/// the old reasoning neither takes room from the new nor counts as missing.
+#[tokio::test]
+async fn rr_reasoning_of_another_binding_leaves_the_allowance_to_the_newest() -> Result<(), String>
+{
+    use grapt_provider::ProtocolFamily::{ChatGptCodex, OpenAiResponses};
+    let target = |family, account: &str, base: &str| {
+        let endpoint = grapt_provider::EndpointConfig::new()
+            .with_attempt_override(base)
+            .resolve(family)
+            .map_err(|error| error.to_string())?
+            .bind(
+                family,
+                grapt_types::ModelRouteId::new("route").ok_or("route")?,
+            );
+        super::warm_prefix::target_on(family, "rr-model", account)
+            .map(|target| target.with_endpoint(Some(endpoint)))
+    };
+    const BASE: &str = "https://one.example/v1";
+    let bound = |turn, target: &grapt_provider::CompactionTarget| {
+        let binding = target.reasoning_binding().ok_or("binding")?;
+        let mut items = turn_items(turn);
+        for item in &mut items {
+            let mut state: serde_json::Value =
+                serde_json::from_str(item).map_err(|error| error.to_string())?;
+            state["binding"] = serde_json::json!(binding);
+            *item = state.to_string();
+        }
+        Ok::<_, String>(items)
+    };
+    let fixture = Fixture::new("rr-binding")?;
+    promote_test_input(
+        fixture.inbox()?,
+        &fixture.session,
+        &fixture.input,
+        "objective",
+    )?;
+    let first = target(OpenAiResponses, "acc", BASE)?;
+    for turn in 1..=18 {
+        reasoning_turn(&fixture, turn, &bound(turn, &first)?).await?;
+    }
+    for (turn, switched) in [
+        (19, target(OpenAiResponses, "another", BASE)?),
+        (20, target(ChatGptCodex, "acc", BASE)?),
+        (
+            21,
+            target(OpenAiResponses, "acc", "https://two.example/v1")?,
+        ),
+    ] {
+        let items = bound(turn, &switched)?;
+        let input = reasoning_turn(&fixture, turn, &items).await?;
+        let continuation = fixture.continuation(input)?;
+        *super::lock(&continuation.redeemer) = Some(switched);
+        let context = planned(&continuation)?;
+        assert_eq!(context.reasoning_omitted, None, "{turn}");
+        let kept = reasoning_bytes(&context);
+        assert!((120 * 1024..125 * 1024).contains(&kept), "{turn}: {kept}");
+        // The producer still replays its own up to the bound, and misses the rest.
+        *super::lock(&continuation.redeemer) = Some(first.clone());
+        assert!(planned(&continuation)?.reasoning_omitted.is_some());
+    }
     Ok(())
 }

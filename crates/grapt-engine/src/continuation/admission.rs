@@ -488,8 +488,7 @@ impl Accounting {
         self.session.as_ref().map(|(_, session)| session)
     }
 
-    /// Count one more request that compacts for its newest reasoning or goes
-    /// out without it, and how many this Session has had in this process.
+    /// Count one more request planned without its newest reasoning, and how many this Session has had in this process.
     pub fn count_reasoning_omission(&self) -> u64 {
         let mut count = 1;
         if let Some((sessions, session)) = &self.session {

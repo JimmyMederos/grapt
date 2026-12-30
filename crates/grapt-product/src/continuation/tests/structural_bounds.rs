@@ -970,6 +970,7 @@ fn deterministic_server_compactor(
         &issued,
         grapt_provider::ProtocolFamily::ChatGptCodex,
         grapt_provider::EffortPolicy::default(),
+        None,
     );
     let hub_id = grapt_api::wire::WireId::<EventId>::parse("evt_server_cut_hub".to_owned())
         .ok_or("hub id")?;

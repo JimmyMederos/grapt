@@ -474,6 +474,32 @@ fn provider_confirmed_usage_sizes_mail_on_the_confirmed_prefix() -> Result<(), S
     Ok(())
 }
 
+/// A reported total too small for the request it answers does not stand in for
+/// the ceiling: mail that would compact the turn is refused, as by admission.
+#[test]
+fn an_under_reported_total_lets_no_mail_past_the_ceiling() -> Result<(), String> {
+    let target = codex_target()?;
+    let error = |error| format!("{error:?}");
+    let prior = codex_request(&target, vec![user("h".repeat(100_000))]);
+    let mut gate = crate::production::context_trim::ContextAdmission::default();
+    gate.compaction.model_auto_compact_token_limit = Some(40_000);
+    (gate.accounting.estimate(&prior, &target, None)).map_err(error)?;
+    gate.accounting
+        .admitted(&grapt_types::PhysicalAttemptId::new("attempt_under").ok_or("attempt")?);
+    let mail = vec!["m".repeat(100_000)];
+    for (total, admitted) in [(1, false), (25_100, true)] {
+        let confirmed = ConfirmedUsage {
+            input: Some(25_000),
+            context: Some(total),
+        };
+        let fit = gate.mail_fit(&prior, &target, None, Some(confirmed), 200_000);
+        let fit = fit.map_err(error)?.ok_or("mail sizing")?;
+        assert!(fit.admits(&[]));
+        assert_eq!(fit.admits(&mail), admitted, "{total}");
+    }
+    Ok(())
+}
+
 /// A request admission compacts anyway carries only the mail that keeps it
 /// within the history read bound: past it admission refuses the request as a
 /// failed compaction, and the turn stops where it should have compacted.

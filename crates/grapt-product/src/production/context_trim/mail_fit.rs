@@ -15,6 +15,8 @@ impl ContextAdmission {
         confirmed: Option<admission::ConfirmedUsage>,
         budget: u64,
     ) -> Result<Option<MailFit<'a>>, grapt_types::ContextFailure> {
+        // The counts final admission reads, and no others.
+        let confirmed = confirmed.map(|usage| self.accounting.credible_usage(usage));
         let input = confirmed.and_then(|usage| usage.input);
         let Some(sizing) = self.accounting.suffix_sizing(request, target, input)? else {
             return Ok(None);

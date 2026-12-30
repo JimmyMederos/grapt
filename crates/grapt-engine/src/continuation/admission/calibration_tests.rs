@@ -1630,6 +1630,6 @@ fn a_diagnosis_states_its_estimate_basis_confirmed_count_and_budget() {
     assert_eq!(
         diagnosis.to_string(),
         "estimate=268000 basis=calibrated budget=258400 confirmed_input=164802 \
-         reasoning_replay_saturated=3 items/180000 bytes past 1048576"
+         reasoning_replay_saturated=3 items/180000 bytes past 2097152"
     );
 }

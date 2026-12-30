@@ -260,6 +260,22 @@ fn replays(input: &AttemptInput) -> usize {
         .count()
 }
 
+/// Whether planning on `input`'s own coordinates keeps its reasoning item.
+fn planned(input: &AttemptInput) -> bool {
+    let target = CompactionTarget {
+        model: input.request.model().clone(),
+        route: input.endpoint.route().clone(),
+        account: input.lease.account().clone(),
+        credential: input.lease.credential_version().clone(),
+        family: input.request.family(),
+        effort: crate::EffortPolicy::default(),
+        endpoint: Some(input.endpoint.clone()),
+    };
+    input.request.items().iter().any(|item| {
+        matches!(item, CodexInputItem::ProviderReplay(replay) if replay.reasoning_replays_to(&target))
+    })
+}
+
 /// `reasoning_input` after one switch away from the item's own binding.
 fn switched(changed: &str) -> Result<AttemptInput, Box<dyn std::error::Error>> {
     switched_from(reasoning_input()?, changed)
@@ -353,6 +369,7 @@ fn switched_from(
 fn pc_reasoning_replay_is_kept_on_its_binding_and_dropped_after_any_switch(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut kept = reasoning_input()?;
+    assert!(planned(&kept), "planning keeps what send keeps");
     kept.drop_unreplayable_reasoning();
     assert_eq!(
         replays(&kept),
@@ -369,6 +386,7 @@ fn pc_reasoning_replay_is_kept_on_its_binding_and_dropped_after_any_switch(
         "compatible",
     ] {
         let mut dropped = switched(changed)?;
+        assert!(!planned(&dropped), "{changed} is dropped at send");
         dropped.drop_unreplayable_reasoning();
         assert_eq!(
             replays(&dropped),

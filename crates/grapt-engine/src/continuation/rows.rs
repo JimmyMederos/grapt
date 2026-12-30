@@ -20,9 +20,10 @@ pub const MAX_CONTEXT_IMAGE_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_REQUEST_IMAGES: usize = grapt_provider::MAX_REQUEST_IMAGES;
 /// The most Responses reasoning one request carries back. Items are kept
 /// oldest first, so a request's reasoning prefix never changes; past the
-/// bound a newer item is not replayed, which [`ReasoningOmission`] reports so
-/// admission compacts instead of sending the model on without it.
-pub const MAX_REASONING_REPLAY_BYTES: usize = 1024 * 1024;
+/// bound a newer item is not replayed, which [`ReasoningOmission`] reports.
+/// It bounds bytes, not tokens, and never asks for a compaction: encrypted
+/// reasoning costs few tokens for its size, so the token budget does that.
+pub const MAX_REASONING_REPLAY_BYTES: usize = 2 * 1024 * 1024;
 
 /// The newest reasoning a request left out past
 /// [`MAX_REASONING_REPLAY_BYTES`]: how many items and their bytes.

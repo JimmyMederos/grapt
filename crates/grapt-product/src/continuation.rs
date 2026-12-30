@@ -471,9 +471,10 @@ impl DurableContinuation {
         target: &grapt_types::ResolvedModelTarget,
         family: grapt_provider::ProtocolFamily,
         effort: grapt_provider::EffortPolicy,
+        endpoint: Option<grapt_provider::ProviderEndpoint>,
     ) {
-        *lock(&self.redeemer) =
-            Some(grapt_provider::CompactionTarget::of(target, family).with_effort_policy(effort));
+        let redeemer = grapt_provider::CompactionTarget::of(target, family);
+        *lock(&self.redeemer) = Some(redeemer.with_effort_policy(effort).with_endpoint(endpoint));
         let serving = compaction_recovery::BodyTarget::of(target);
         if let Some(limits) = &self.live_body_limits {
             if let Ok(mut limits) = limits.lock() {

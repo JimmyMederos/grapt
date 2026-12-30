@@ -65,9 +65,26 @@ pub struct CompactionTarget {
     credential: grapt_types::CredentialVersion,
     family: ProtocolFamily,
     effort: crate::EffortPolicy,
+    endpoint: Option<crate::ProviderEndpoint>,
 }
 
 impl CompactionTarget {
+    /// Where attempts on this target are sent, which reasoning is bound to.
+    pub fn with_endpoint(mut self, endpoint: Option<crate::ProviderEndpoint>) -> Self {
+        self.endpoint = endpoint;
+        self
+    }
+    /// The binding a Responses reasoning item needs to be sent on this target.
+    /// `None` without an endpoint, or where no reasoning item can be sent.
+    pub fn reasoning_binding(&self) -> Option<[u8; 32]> {
+        let binding = ReplayBinding::for_reasoning(&ReplayCoordinates {
+            family: self.family,
+            endpoint: self.endpoint.as_ref()?,
+            account: &self.account,
+            credential: &self.credential,
+        })?;
+        Some(*binding.bytes())
+    }
     /// Request-only generation compatibility. Does not change the target's
     /// provider, model, route, account or credential binding.
     pub fn with_effort_policy(mut self, effort: crate::EffortPolicy) -> Self {
@@ -92,6 +109,7 @@ impl CompactionTarget {
             credential: target.credential_version().clone(),
             family,
             effort: crate::EffortPolicy::default(),
+            endpoint: None,
         }
     }
 }
@@ -437,16 +455,20 @@ impl ProviderReplay {
     pub fn is_responses_reasoning(&self) -> bool {
         matches!(self.payload, ReplayPayload::ResponsesReasoning { .. })
     }
-    /// Whether a request to `target` can carry this reasoning item: over a
-    /// Responses protocol, to the model that produced it, at an effort the
-    /// target's policy lets it follow.
+    /// Whether send keeps this reasoning item in a request to `target`: to the
+    /// model that produced it, at an effort the target's policy lets it follow,
+    /// over the same protocol, endpoint, route, account and credential. A
+    /// target whose endpoint is unknown is judged by its protocol instead.
     pub fn reasoning_replays_to(&self, target: &CompactionTarget) -> bool {
         self.is_responses_reasoning()
-            && matches!(
-                target.family,
-                ProtocolFamily::OpenAiResponses | ProtocolFamily::ChatGptCodex
-            )
             && self.matches_effort(&target.model, target.effort)
+            && match target.endpoint {
+                Some(_) => target.reasoning_binding() == Some(self.binding.0),
+                None => matches!(
+                    target.family,
+                    ProtocolFamily::OpenAiResponses | ProtocolFamily::ChatGptCodex
+                ),
+            }
     }
     pub(crate) fn responses_item(&self) -> Option<&serde_json::Value> {
         match &self.payload {

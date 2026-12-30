@@ -98,6 +98,11 @@ pub(crate) trait ProductTargetAuthority: Send + Sync + 'static {
     fn effort_policy(&self) -> grapt_provider::EffortPolicy {
         Default::default()
     }
+    /// Where this target's attempts are sent, which decides the reasoning they
+    /// can replay. `None` where no opener is known.
+    fn replay_endpoint(&self) -> Option<grapt_provider::ProviderEndpoint> {
+        None
+    }
     /// The selected model's advertised total output ceiling, including
     /// thinking tokens, from the catalog's `/limit/output` row. Callers that
     /// copy this value into a provider request's output bound (capped at a

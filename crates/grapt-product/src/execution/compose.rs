@@ -165,7 +165,7 @@ impl Owners<'_> {
         targets: ProviderTargetAuthority,
         seed: ProviderSeed,
     ) -> Result<Composed, ExecutionRefusal> {
-        let targets = PlatformTargets(targets);
+        let targets = PlatformTargets::new(targets);
         targets
             .require_context()
             .map_err(ExecutionRefusal::compose_source)?;
@@ -205,7 +205,7 @@ impl Owners<'_> {
             catalog,
             Some(Arc::new(LiveProviders::new(
                 first_target,
-                Arc::new(targets),
+                Arc::new(targets.served_by(&openers)),
                 openers,
                 unbound,
                 histories,
