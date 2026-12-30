@@ -15,6 +15,7 @@ use grapt_types::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Rejection {
     ToolEffect,
+    /// More than [`retained::MAX_COMPACTION_ITEMS`] compaction items.
     TooManyItems,
     TextBound,
 }
@@ -33,6 +34,8 @@ pub struct SummaryOwner {
     /// The provider compaction states a compaction_trigger call returned, as
     /// retained, in order. Never displayed.
     compaction_states: Vec<String>,
+    /// How many compaction items arrived, those past the bound included.
+    compaction_items: usize,
     /// The call's provider-reported input and output tokens, at its end.
     tokens: Option<(Option<u64>, Option<u64>)>,
     /// Output items other than a compaction state (a reasoning item, a
@@ -89,6 +92,7 @@ impl SummaryOwner {
             text: String::new(),
             coordinates: None,
             compaction_states: Vec::new(),
+            compaction_items: 0,
             tokens: None,
             other_items: 0,
             rejection: None,
@@ -138,6 +142,10 @@ impl SummaryOwner {
         &self.compaction_states
     }
 
+    pub fn compaction_items(&self) -> usize {
+        self.compaction_items
+    }
+
     pub fn other_items(&self) -> usize {
         self.other_items
     }
@@ -153,7 +161,7 @@ impl SummaryOwner {
     pub fn rejection_reason(&self) -> &'static str {
         match self.rejection {
             Some(Rejection::ToolEffect) => "tool call",
-            Some(Rejection::TooManyItems) => "oversize",
+            Some(Rejection::TooManyItems) => "too many items",
             Some(Rejection::TextBound) | None => "rejected",
         }
     }
@@ -266,6 +274,9 @@ impl SummaryOwner {
                 self.alive();
             }
         }
+        if compaction_state(&fragment).is_some() {
+            self.compaction_items = self.compaction_items.saturating_add(1);
+        }
         if self.rejection.is_some()
             && !matches!(
                 &*fragment,
@@ -292,11 +303,7 @@ impl SummaryOwner {
                 Ok(())
             }
             AttemptFragment::ReasoningClosed { state, .. } => {
-                if let Some(text) = state
-                    .capture_bytes()
-                    .and_then(|bytes| std::str::from_utf8(bytes).ok())
-                    .filter(|text| text.contains("\"openai-compaction-v1\""))
-                {
+                if let Some(text) = compaction_text(&state) {
                     if self.compaction_states.len() >= retained::MAX_COMPACTION_ITEMS {
                         self.reject(Rejection::TooManyItems);
                         return Ok(());
@@ -334,6 +341,21 @@ impl SummaryOwner {
             _ => Ok(()),
         }
     }
+}
+
+/// The provider compaction `fragment` closes, if it closes one.
+fn compaction_state(fragment: &AttemptFragment) -> Option<&str> {
+    match fragment {
+        AttemptFragment::ReasoningClosed { state, .. } => compaction_text(state),
+        _ => None,
+    }
+}
+
+fn compaction_text(state: &grapt_provider::AdapterState) -> Option<&str> {
+    state
+        .capture_bytes()
+        .and_then(|bytes| std::str::from_utf8(bytes).ok())
+        .filter(|text| text.contains("\"openai-compaction-v1\""))
 }
 
 fn owner_error(error: impl std::fmt::Display) -> OwnerError {

@@ -6,11 +6,13 @@ use grapt_provider::{CodexInputItem, CodexToolText, InputMessage, MessageRole, P
 use grapt_session::{AssistantMessage, CapturedContentItem};
 use grapt_types::{EventSeq, ToolCallId};
 
-use super::{Conversation, RequestContextConfig, MAX_REASONING_REPLAY_BYTES};
+use super::{Conversation, RequestContextConfig};
 use crate::continuation::artifact_reads;
 use crate::continuation::compatible_reasoning;
 use crate::continuation::context_error::ContextError;
-use crate::continuation::rows::{StoredCall, StoredToolProjection};
+use crate::continuation::rows::{
+    ReasoningOmission, StoredCall, StoredToolProjection, MAX_REASONING_REPLAY_BYTES,
+};
 
 /// What bounds the assistant items one request replays.
 pub(super) struct AssistantScope {
@@ -28,18 +30,19 @@ pub(super) struct AssistantScope {
 /// Provider replay admission across every message of one request.
 struct ReplayAdmission<'a> {
     scope: &'a AssistantScope,
+    target: Option<&'a grapt_provider::CompactionTarget>,
     calls: HashMap<u64, &'a StoredCall>,
     projections: &'a HashMap<ToolCallId, StoredToolProjection>,
     builtin_tools: &'a [&'static str],
     reasoning_bytes: &'a mut usize,
-    reasoning_capped: bool,
+    reasoning_omitted: Option<ReasoningOmission>,
     native_search_calls: HashSet<ToolCallId>,
 }
 
 /// Result of projecting assistant content across one segment.
 pub(super) struct AssistantProjection {
     pub(super) native_search_calls: HashSet<ToolCallId>,
-    pub(super) reasoning_capped: bool,
+    pub(super) reasoning_omitted: Option<ReasoningOmission>,
 }
 
 /// Push each message's replayable items below the ceiling, sharing a single
@@ -54,11 +57,12 @@ pub(super) fn push_assistant_content(
 ) -> Result<AssistantProjection, ContextError> {
     let mut replays = ReplayAdmission {
         scope,
+        target: config.redeemer,
         calls: history.calls.iter().map(|call| (call.seq, call)).collect(),
         projections: &history.projections,
         builtin_tools,
         reasoning_bytes,
-        reasoning_capped: false,
+        reasoning_omitted: None,
         native_search_calls: HashSet::new(),
     };
     for message in &history.messages {
@@ -81,7 +85,7 @@ pub(super) fn push_assistant_content(
     }
     Ok(AssistantProjection {
         native_search_calls: replays.native_search_calls,
-        reasoning_capped: replays.reasoning_capped,
+        reasoning_omitted: replays.reasoning_omitted,
     })
 }
 
@@ -287,12 +291,21 @@ impl ReplayAdmission<'_> {
             if !in_preserved_prefix && self.scope.summarized.is_some_and(|head| seq <= head) {
                 return Ok(None);
             }
+            // Send drops an item this target did not produce (another account,
+            // protocol, endpoint, model or effort), so it neither takes room
+            // here nor is missed.
+            if self
+                .target
+                .is_some_and(|target| !replay.reasoning_replays_to(target))
+            {
+                return Ok(None);
+            }
             match self.reasoning_bytes.checked_add(replay.byte_len()) {
                 Some(next) if next <= MAX_REASONING_REPLAY_BYTES => {
                     *self.reasoning_bytes = next;
                 }
                 _ => {
-                    self.reasoning_capped = true;
+                    ReasoningOmission::add(&mut self.reasoning_omitted, replay.byte_len());
                     return Ok(None);
                 }
             }

@@ -1,7 +1,9 @@
-//! A Session's calibration across processes: restored once per process from
-//! its durable notice, and written back only when it moved enough to matter.
-use super::{Calibration, SessionCalibrations, TargetKey};
-use grapt_session::notice::{CalibrationTarget, TokenCalibration};
+//! A Session's calibration and the confirmed request it was measured on across
+//! processes: restored once per process from its durable notice, and written
+//! back only when a new request was confirmed or the ratio moved enough to
+//! matter. The notice holds digests and counts, never content.
+use super::{Anchor, Calibration, Prior, SessionCalibrations, TargetKey, Units};
+use grapt_session::notice::{CalibrationAnchor, CalibrationTarget, TokenCalibration};
 use grapt_types::{ResolvedModelTarget, SessionId};
 
 /// A ratio that moved by no more than one part in this many is not written
@@ -26,22 +28,57 @@ impl TargetKey {
 }
 
 impl Calibration {
-    fn durable(&self) -> Option<TokenCalibration> {
+    /// The notice this calibration is written as, naming the request `anchor`
+    /// when that is the one it was measured on.
+    fn durable(&self, anchor: Option<&Anchor>) -> Option<TokenCalibration> {
         if self.provisional {
             return None;
         }
+        let measured = anchor.filter(|anchor| {
+            let Units { text, opaque } = anchor.prior.units;
+            (anchor.calibration.confirmed, text, Some(opaque))
+                == (self.confirmed, self.estimated, self.opaque)
+                && anchor.prior.target.digest() == self.target.digest()
+        });
         Some(TokenCalibration {
             target: self.target.digest()?,
             confirmed: self.confirmed,
             estimated: self.estimated,
+            anchor: measured.and_then(|Anchor { prior, .. }| {
+                let items = u64::try_from(prior.items).ok()?;
+                Some(CalibrationAnchor::new(
+                    prior.digest,
+                    items,
+                    prior.units.opaque,
+                ))
+            }),
         })
     }
 }
 
-/// Whether `next` is a different target than `written`, or its ratio moved by
-/// more than one part in [`MOVED_PARTS`].
+/// The confirmed request `durable` names, as a process that reads `key` for
+/// its target sizes later requests from it.
+fn restored_anchor(durable: &TokenCalibration, key: TargetKey) -> Option<Anchor> {
+    let named = durable.anchor.as_ref()?;
+    let prior = Prior {
+        attempt: None,
+        target: key,
+        items: usize::try_from(named.items).ok()?,
+        digest: named.prefix()?,
+        units: Units {
+            text: durable.estimated,
+            opaque: named.opaque,
+        },
+        context: None,
+    };
+    Anchor::new(prior, durable.confirmed)
+}
+
+/// Whether `next` is a different target than `written`, names another
+/// confirmed request, or its ratio moved by more than one part in
+/// [`MOVED_PARTS`].
 fn moved(written: &TokenCalibration, next: &TokenCalibration) -> bool {
-    if written.target != next.target {
+    if written.target != next.target || (next.anchor.is_some() && written.anchor != next.anchor) {
         return true;
     }
     let before = u128::from(written.confirmed) * u128::from(next.estimated);
@@ -84,17 +121,22 @@ impl SessionCalibrations {
         else {
             return;
         };
+        let measured = match &durable.anchor {
+            Some(anchor) => measured.beside(anchor.opaque),
+            None => measured,
+        };
+        let anchor = exact
+            .then(|| restored_anchor(&durable, key.clone()))
+            .flatten();
         let calibration = if exact {
             measured
         } else {
-            let Some(provisional) = measured.provisional(key) else {
-                return;
-            };
-            provisional
+            measured.provisional(key)
         };
         self.update(session, |held| {
             if held.calibration.is_none() {
                 held.calibration = Some(calibration);
+                held.anchor = held.anchor.take().or(anchor);
                 held.written = exact.then_some(durable);
             }
         });
@@ -103,7 +145,9 @@ impl SessionCalibrations {
     /// Fold the last admitted request's confirmed input into `session`'s
     /// calibration. Admission folds it only when it plans the next request,
     /// so without this an execution's final measured call never calibrates
-    /// anything a restart could keep. `confirmed` reads that attempt's input.
+    /// anything a restart could keep. `confirmed` reads that attempt's input;
+    /// without one, or with one too small to be all of it, the last confirmed
+    /// request stands.
     pub fn fold_last(
         &self,
         session: &SessionId,
@@ -118,15 +162,16 @@ impl SessionCalibrations {
         let Some(attempt) = &prior.attempt else {
             return;
         };
-        let Some(calibration) = confirmed(attempt).and_then(|input| prior.calibration(input))
+        let Some(anchor) = confirmed(attempt).and_then(|input| Anchor::new(prior.clone(), input))
         else {
             return;
         };
-        self.update(session, |held| held.calibration = Some(calibration));
+        self.update(session, |held| held.confirm(anchor));
     }
 
     /// Write `session`'s calibration through `write` when it is new, its target
-    /// changed, or its ratio moved; nothing is written otherwise.
+    /// or confirmed request changed, or its ratio moved; nothing is written
+    /// otherwise.
     pub fn persist<E>(
         &self,
         session: &SessionId,
@@ -137,7 +182,10 @@ impl SessionCalibrations {
             let Some(held) = sessions.get(session) else {
                 return Ok(());
             };
-            let Some(next) = held.calibration.as_ref().and_then(Calibration::durable) else {
+            let calibration = held.calibration.as_ref();
+            let Some(next) =
+                calibration.and_then(|held_ratio| held_ratio.durable(held.anchor.as_ref()))
+            else {
                 return Ok(());
             };
             if held
@@ -168,6 +216,7 @@ mod tests {
             target: CalibrationTarget::new(target.to_string().repeat(64)).ok_or("target")?,
             confirmed,
             estimated,
+            anchor: None,
         })
     }
 
@@ -249,8 +298,10 @@ mod tests {
                 target: TargetKey::new(&target),
                 items: 1,
                 digest: [0; 32],
-                estimated: 4_000,
-                calibrating: 4_000,
+                units: Units {
+                    text: 4_000,
+                    opaque: 0,
+                },
                 context: None,
             });
         });

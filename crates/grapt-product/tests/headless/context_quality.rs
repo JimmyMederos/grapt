@@ -837,6 +837,11 @@ fn cq_identical_reread_that_still_fits_goes_out_uncompacted(
 ) -> Result<(), Box<dyn std::error::Error>> {
     const READS: [(&str, &str); 2] = [("call_cq_fit_a", "a.txt"), ("call_cq_fit_b", "b.txt")];
     const REREADS: [(&str, &str); 2] = [("call_cq_fit_c", "a.txt"), ("call_cq_fit_d", "b.txt")];
+    // Only plausible usage says that twice the reads still fit.
+    let measured = |calls: [(&'static str, &'static str); 2]| Script::ToolReadsMeasured {
+        calls: calls.to_vec(),
+        bytes_per_token: 4,
+    };
     let _journey = process_journey_custody();
     let (root, provider, child, address, session) = start_session(
         "cq-reread-fits",
@@ -847,12 +852,8 @@ fn cq_identical_reread_that_still_fits_goes_out_uncompacted(
             ("b.txt", text_lines(b'f', LARGE_READ)),
         ],
         vec![
-            Script::ToolReads {
-                calls: READS.to_vec(),
-            },
-            Script::ToolReads {
-                calls: REREADS.to_vec(),
-            },
+            measured(READS),
+            measured(REREADS),
             Script::SuccessText("answered from the repeated reads"),
         ],
     )?;

@@ -47,6 +47,12 @@ pub(super) struct ContextAdmission {
     /// Where this request's history starts when a trimmed retry reads from
     /// the newest window the read bounds serve; what lies before is omitted.
     pub(super) window_floor: Option<grapt_types::EventSeq>,
+    /// The newest reasoning this plan's history left out for the replay
+    /// bound. Its session compacts for that alone, so the next epoch starts
+    /// with the whole allowance, instead of the model losing its latest
+    /// thinking on every request from here on.
+    pub(super) reasoning_omitted:
+        Option<grapt_engine::continuation::request_context::ReasoningOmission>,
     /// The Session's `compaction` config: threshold on/off and headroom.
     pub(super) compaction: grapt_extensions::compaction_config::CompactionSettings,
     /// The smallest encoded body the serving target refused for its size,
@@ -86,6 +92,7 @@ impl ContextAdmission {
 
     pub(super) fn begin_plan(&mut self, step: grapt_types::StepNumber) {
         self.defer_ceiling = self.diagnosis.policy_deferred(step);
+        self.reasoning_omitted = None;
         self.diagnosis.clear();
     }
 
@@ -209,9 +216,12 @@ impl ContextAdmission {
     ) -> Result<Option<grapt_types::CompactionTrigger>, ContextAdmissionRefusal> {
         use crate::continuation::admission;
         let budget = budget.ok_or(ContextFailure::CompactionFailed)?;
+        // A count too small to be the request it reports sizes nothing here:
+        // neither the next request, the ceiling nor a compaction's own call.
         let confirmed = durable
             .confirmed
-            .map_err(ContextAdmissionRefusal::confirmed_usage_unavailable)?;
+            .map_err(ContextAdmissionRefusal::confirmed_usage_unavailable)?
+            .map(|usage| self.accounting.credible_usage(usage));
         // A compacted/rebuilt context no longer contains the old request;
         // its pre-compaction usage must not trigger another compaction.
         let context_usage = confirmed
@@ -255,8 +265,26 @@ impl ContextAdmission {
             // The number the threshold was judged on.
             estimate: judged,
             budget,
+            confirmed: self.accounting.confirmed_input(planned.authority.model()),
+            reasoning_omitted: self.reasoning_omitted,
         });
         let reserve = admission::output_reserve(&planned.request, budget);
+        let decided = self.decide(judged, context_usage, durable.compactable, reserve, budget);
+        self.report_reasoning_omission(&decided);
+        decided
+    }
+
+    /// Whether a request `judged` at that size compacts, is sent, or is
+    /// refused because nothing in it could be compacted.
+    fn decide(
+        &self,
+        judged: u64,
+        context_usage: Option<u64>,
+        compactable: Result<bool, ContextFailure>,
+        reserve: u32,
+        budget: u64,
+    ) -> Result<Option<grapt_types::CompactionTrigger>, ContextAdmissionRefusal> {
+        let trigger = grapt_types::CompactionTrigger::PolicyThreshold;
         if self.compactable_items == 0 && !admission::fits(judged, reserve, budget) {
             return Err(ContextFailure::ContextUnfittable.into());
         }
@@ -277,7 +305,7 @@ impl ContextAdmission {
         // when to compact, as the oracle's is: the request goes out while it
         // fits the model's window, and only a request that does not still
         // asks to compact, which then fails as no progress.
-        if !durable.compactable? {
+        if !compactable? {
             return Ok((!admission::fits(judged, reserve, budget)).then_some(trigger));
         }
         // `compaction.auto: false` turns off the proactive ceiling above; a
@@ -292,6 +320,38 @@ impl ContextAdmission {
         // provider's own overflow classification, which the Step recovers with
         // its single bounded rebuild.
         Ok((!admission::fits(judged, reserve, budget)).then_some(trigger))
+    }
+
+    /// Say that this request could not carry its newest reasoning, and whether
+    /// it compacts, goes out without it or was refused. That alone decides
+    /// nothing: only the token budget compacts. A refused request never ran
+    /// without its reasoning, so it is not counted.
+    fn report_reasoning_omission(
+        &self,
+        decided: &Result<Option<grapt_types::CompactionTrigger>, ContextAdmissionRefusal>,
+    ) {
+        let Some(omitted) = self.reasoning_omitted else {
+            return;
+        };
+        let outcome = match decided {
+            Ok(Some(_)) => "compacting",
+            Ok(None) => "sending without it",
+            Err(_) => "refused",
+        };
+        let count = (decided.is_ok()).then(|| self.accounting.count_reasoning_omission());
+        let session = self.accounting.session().map_or("none", |id| id.as_str());
+        tracing::warn!(
+            session,
+            items = omitted.items,
+            bytes = omitted.bytes,
+            count,
+            outcome,
+            "reasoning replay saturated"
+        );
+        crate::diagnostics::report(format!(
+            "session {session}: reasoning_replay_saturated={omitted}{}; {outcome}",
+            count.map_or_else(String::new, |count| format!(" count={count}"))
+        ));
     }
 
     /// Compaction cannot shrink a request with nothing compactable, so

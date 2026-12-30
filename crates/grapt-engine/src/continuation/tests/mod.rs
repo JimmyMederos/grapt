@@ -35,9 +35,7 @@ use super::admission;
 use super::artifact_reads::read_text as read_artifact_text;
 use super::context_error::ContextError;
 use super::recent::WindowError;
-use super::request_context::{
-    self, RequestContext, RequestContextConfig, MAX_REASONING_REPLAY_BYTES,
-};
+use super::request_context::{self, RequestContext, RequestContextConfig};
 use super::retained::{Selection, MAX_SUMMARY_BYTES, RETENTION_POLICY};
 use super::retained_users::SUMMARY_LABEL;
 use super::reused::{model_terminals, ReusedCalls};

@@ -244,6 +244,7 @@ impl ProductPlan {
                 live,
             )?;
         let legacy = native_epoch_candidate && !epochs;
+        self.admission.reasoning_omitted = indices.reasoning_omitted;
         let mut input = self.instruction_prefix(instructions, epochs);
         let continuity = self.continuity_input()?;
         let mut turn_context = Vec::new();
@@ -704,6 +705,8 @@ fn structural_window(
         estimate_basis: crate::continuation::admission::EstimateBasis::StructuralWindow,
         estimate,
         budget,
+        confirmed: None,
+        reasoning_omitted: None,
     }
 }
 

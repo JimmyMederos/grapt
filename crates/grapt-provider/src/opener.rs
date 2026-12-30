@@ -927,6 +927,12 @@ impl AttemptOpener {
         }
     }
 
+    /// Where this opener sends its attempts, for planning what they can carry.
+    /// `None` when that cannot be resolved, which refuses the attempt too.
+    pub fn endpoint(&self) -> Option<ProviderEndpoint> {
+        self.issue_endpoint().ok()
+    }
+
     fn issue_endpoint(&self) -> Result<ProviderEndpoint, AttemptOpenRefusal> {
         match &self.base {
             OpenerBase::Configured(endpoint) => Ok(endpoint

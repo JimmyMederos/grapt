@@ -14,7 +14,9 @@ use super::lineage::ForkLineage;
 use super::{Kind, RequestContextConfig, Segment, UserWindow};
 use crate::continuation::context_error::ContextError;
 use crate::continuation::retained::RetainedContext;
-use crate::continuation::rows::{context_item_sizes, ContextBytes, MAX_CONTINUATION_ROWS};
+use crate::continuation::rows::{
+    context_item_sizes, ContextBytes, ReasoningOmission, MAX_CONTINUATION_ROWS,
+};
 use crate::continuation::tool_outputs::ToolOutputFormatHost;
 
 /// Durable items reconstructed verbatim for `[0..until)` ahead of a compaction
@@ -32,6 +34,7 @@ pub(super) struct AssembledPreservedPrefix {
     pub(super) trimmable_failed_users: BTreeSet<u64>,
     pub(super) omitted_failed_users: BTreeSet<u64>,
     pub(super) first_user: Option<u64>,
+    pub(super) reasoning_omitted: Option<ReasoningOmission>,
 }
 
 /// Reconstruct `[0..prefix_until)` when `retained` carries a warm prefix and
@@ -205,6 +208,7 @@ fn assemble_preserved_prefix<S: ExposedStore>(
         trimmable_failed_users: prefix_window.trimmable_failed_users,
         omitted_failed_users: prefix_window.omitted_failed_users,
         first_user,
+        reasoning_omitted: projected.reasoning_omitted,
     })
 }
 
@@ -319,6 +323,7 @@ pub(super) fn commit_preserved(
             efforts,
             unknown_notices: assembled.unknown_notices,
             unknown_effects: assembled.unknown_effects,
+            reasoning_omitted: assembled.reasoning_omitted,
         },
         assembled.first_user,
         has_child,

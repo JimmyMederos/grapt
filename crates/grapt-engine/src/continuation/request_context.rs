@@ -7,6 +7,7 @@ mod preserved;
 mod retained_parts;
 mod segment;
 pub mod turn_context;
+pub use crate::continuation::rows::ReasoningOmission;
 pub use lineage::{PlannedHistoryIndices, PreservedPrefixContext};
 use retained_parts::{retained_parts, RetainedParts};
 use segment::{Kind, Projected, Segment};
@@ -138,7 +139,7 @@ fn assemble_inner<S: ExposedStore>(
     )?;
     let preserved_used_reasoning = preserved.is_some() && reasoning_bytes > 0;
     let projected = tail.project(config, host, inbox, &window, &lineage, &mut reasoning_bytes)?;
-    let reasoning_capped = projected.reasoning_capped;
+    let reasoning_capped = projected.reasoning_omitted.is_some();
     let result = finish(
         config,
         host,
@@ -452,6 +453,7 @@ fn finish<S: ExposedStore>(
         bytes,
         response_order,
         messages: projected_messages,
+        reasoning_omitted,
         mut mail,
         unknown_effects,
         ..
@@ -480,6 +482,11 @@ fn finish<S: ExposedStore>(
             },
         )?;
     let tail_first_user = window.first_user();
+    // A prefix this request does not carry left nothing out of it.
+    let reasoning_omitted = match preserved_ctx.reasoning_omitted {
+        Some(prefix) => Some(prefix.beside(reasoning_omitted)),
+        None => reasoning_omitted,
+    };
     Ok(RequestContext {
         current_input: window.current_input,
         child_input: child_input.filter(|input| {
@@ -505,6 +512,7 @@ fn finish<S: ExposedStore>(
         unknown_effects,
         first_user: preserved_first_user.or(tail_first_user),
         consolidated_unknown_before: parts.consolidated_unknown_before,
+        reasoning_omitted,
     })
 }
 
@@ -543,9 +551,9 @@ fn user_input_item(item: &CodexInputItem) -> bool {
 }
 
 #[cfg(feature = "testkit")]
-pub use lineage::{RequestContext, MAX_REASONING_REPLAY_BYTES};
+pub use lineage::RequestContext;
 #[cfg(not(feature = "testkit"))]
-pub(crate) use lineage::{RequestContext, MAX_REASONING_REPLAY_BYTES};
+pub(crate) use lineage::RequestContext;
 
 #[cfg(feature = "testkit")]
 pub fn assemble<S: ExposedStore>(

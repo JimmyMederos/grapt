@@ -26,8 +26,9 @@ pub(crate) use summary_call::REFUSED_SUMMARY;
 /// The provider-compaction fallback when hosted search was on offer and the
 /// response was anything but exactly one compaction item.
 pub(super) const NOT_SINGLE_ITEM: &str = "compaction-response-not-single-item";
-/// The most a provider compaction's items may serialize to together.
-const MAX_COMPACTION_TOTAL_BYTES: usize = 256 * 1024;
+/// The most a provider compaction's items may serialize to together: one
+/// item may use all of it.
+const MAX_COMPACTION_TOTAL_BYTES: usize = grapt_provider::MAX_COMPACTION_ITEM_BYTES;
 
 /// Inputs for committing one validated compaction descriptor.
 struct CommitInput<'a> {
@@ -370,6 +371,30 @@ impl ProductCompactor {
         finish_requested(failed_compaction, written)
     }
 
+    /// Say what this compaction was decided on: the estimate, how it was
+    /// made, the input the provider last confirmed and the budget.
+    fn report_admission(&self, id: &CompactionId, trigger: CompactionTrigger) {
+        let Some(diagnosis) = self.admission_diagnosis.matching(trigger) else {
+            return;
+        };
+        let session = &self.continuation.session;
+        tracing::info!(
+            session = session.as_str(),
+            compaction = id.as_str(),
+            ?trigger,
+            estimate = diagnosis.estimate,
+            estimate_basis = diagnosis.estimate_basis.method(),
+            confirmed_input = diagnosis.confirmed,
+            budget = diagnosis.budget,
+            reasoning_replay_saturated = diagnosis.reasoning_omitted.is_some(),
+            "compaction admission"
+        );
+        crate::diagnostics::report(format!(
+            "session {session}: compaction {}: trigger={trigger:?} {diagnosis}",
+            id.as_str()
+        ));
+    }
+
     async fn run(&mut self, context: CompactionContext) -> Result<(), CompactionFailure> {
         if let Some(target) = self.call.alternate_target() {
             self.targets = self
@@ -393,6 +418,7 @@ impl ProductCompactor {
         };
         let id = CompactionId::new(self.ids.mint().as_str())
             .ok_or_else(|| failed("compaction identity is invalid"))?;
+        self.report_admission(&id, context.trigger);
         let budget = self
             .targets
             .context_tokens()

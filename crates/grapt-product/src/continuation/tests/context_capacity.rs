@@ -233,6 +233,8 @@ async fn sc_rel_07a_a_summary_and_retained_overflow_compacts_instead_of_refusing
             estimate_basis: crate::continuation::admission::EstimateBasis::StructuralWindow,
             estimate: capacity.observed,
             budget: MAX_CONTEXT_ITEMS as u64,
+            confirmed: None,
+            reasoning_omitted: None,
         })
     );
     compact(&fixture, &current, prompt, "cap-sr-second")?;

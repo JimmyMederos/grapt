@@ -121,7 +121,7 @@ fn record_unknown_effect(fixture: &Fixture, event_id: &str, call_id: &str) -> Re
     })?
 }
 
-fn promote_with_delivery(
+pub(super) fn promote_with_delivery(
     fixture: &Fixture,
     id: &str,
     text: &str,
@@ -370,9 +370,17 @@ async fn v5_warm_prefix_dedups_restarts_and_steps_down() -> Result<(), String> {
     Ok(())
 }
 
-fn target_for(
+pub(super) fn target_for(
     family: grapt_provider::ProtocolFamily,
     model: &str,
+) -> Result<grapt_provider::CompactionTarget, String> {
+    target_on(family, model, "acc")
+}
+
+pub(super) fn target_on(
+    family: grapt_provider::ProtocolFamily,
+    model: &str,
+    account: &str,
 ) -> Result<grapt_provider::CompactionTarget, String> {
     let provider_name = if family.is_anthropic() {
         "anthropic"
@@ -400,7 +408,7 @@ fn target_for(
             None,
             grapt_types::RoutingRequest {
                 route: grapt_types::ModelRouteId::new("route").ok_or("route")?,
-                account: grapt_types::AccountId::new("acc").ok_or("acc")?,
+                account: grapt_types::AccountId::new(account).ok_or("acc")?,
                 credential_version: grapt_types::CredentialVersion::new("cred").ok_or("cred")?,
                 policy: grapt_types::PolicyVersion::new("pol").ok_or("pol")?,
             },

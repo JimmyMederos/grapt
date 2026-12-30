@@ -143,6 +143,25 @@ pub(super) fn respond_tool_reads_measured(
     respond(stream, 200, &body);
 }
 
+pub(super) fn reasoned_reads(calls: &[(&str, &str)], reasoning: usize, input: usize) -> String {
+    let first = calls.first().map_or("none", |(call, _)| *call);
+    let mut body = String::new();
+    for index in 0..reasoning {
+        let item = serde_json::json!({"type":"reasoning","id":format!("rs_{first}_{index}"),
+            "summary":[],"encrypted_content":"r".repeat(60_000)});
+        body.push_str(&format!(
+            "data: {}\n\n",
+            serde_json::json!({"type":"response.output_item.done","item":item})
+        ));
+    }
+    tool_read_items(&mut body, calls);
+    let usage =
+        serde_json::json!({"input_tokens":input,"output_tokens":1,"total_tokens":input + 1});
+    let done = serde_json::json!({"type":"response.completed","response":{"usage":usage}});
+    body.push_str(&format!("data: {done}\n\n"));
+    body
+}
+
 pub(super) fn respond_text_then_reads(
     stream: &mut TcpStream,
     text_bytes: usize,

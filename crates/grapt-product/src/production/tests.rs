@@ -1283,9 +1283,12 @@ fn restart_size_recovery_shrinks_a_request_that_fits_the_window() -> Result<(), 
             .trim_context(&mut request, &mut boundary)
             .map_err(|error| error.detail)?;
         assert_eq!(trimmed, unmeasured, "{family:?}");
-        // What the projection discarded is no longer charged a unit per byte.
+        // What the projection discarded is no longer charged: a unit per byte
+        // of text, or an opaque compaction's own density.
+        let responses = family == ProtocolFamily::OpenAiResponses;
+        let whole = if responses { 3_750 } else { 20_000 };
         let charged = plan.admission.byte_charged.ok_or("uncharged")?.units;
-        assert_eq!(charged < 20_000, unmeasured, "{family:?} charged {charged}");
+        assert_eq!(charged < whole, unmeasured, "{family:?} charged {charged}");
         if !unmeasured {
             assert_eq!(format!("{request:?}"), before, "{family:?}");
             continue;
@@ -1296,7 +1299,7 @@ fn restart_size_recovery_shrinks_a_request_that_fits_the_window() -> Result<(), 
                 |item| matches!(item, CodexInputItem::Message(message) if message.content.contains(needle)),
             )
         };
-        if family == ProtocolFamily::OpenAiResponses {
+        if responses {
             assert!(!rows
                 .iter()
                 .any(|item| matches!(item, CodexInputItem::ProviderReplay(_))));

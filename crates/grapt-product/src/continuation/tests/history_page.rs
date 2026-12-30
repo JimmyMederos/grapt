@@ -694,7 +694,7 @@ fn target_switch_scopes_live_body_limits_through_execution_seam() -> Result<(), 
     let effort = grapt_provider::EffortPolicy::default();
 
     // Target A learns a tight limit mid-execution through DurableContinuation.
-    continuation.select_target_with_effort(&target_a, family, effort);
+    continuation.select_target_with_effort(&target_a, family, effort, None);
     continuation.body_refused(12_288);
     assert_eq!(
         seam.active_body_limit(&fixture.session),
@@ -709,7 +709,7 @@ fn target_switch_scopes_live_body_limits_through_execution_seam() -> Result<(), 
     );
 
     // Switching to Target B must NOT inherit Target A's ceiling.
-    continuation.select_target_with_effort(&target_b, family, effort);
+    continuation.select_target_with_effort(&target_b, family, effort, None);
     assert_eq!(
         seam.active_body_limit(&fixture.session),
         (Some(cal_b.clone()), None)
@@ -730,7 +730,7 @@ fn target_switch_scopes_live_body_limits_through_execution_seam() -> Result<(), 
     );
 
     // Switching back to Target A restores Target A's limit; accepting clears only Target A.
-    continuation.select_target_with_effort(&target_a, family, effort);
+    continuation.select_target_with_effort(&target_a, family, effort, None);
     assert_eq!(
         seam.active_body_limit(&fixture.session),
         (Some(cal_a.clone()), Some(12_288))
@@ -741,7 +741,7 @@ fn target_switch_scopes_live_body_limits_through_execution_seam() -> Result<(), 
         (Some(cal_a), None)
     );
 
-    continuation.select_target_with_effort(&target_b, family, effort);
+    continuation.select_target_with_effort(&target_b, family, effort, None);
     assert_eq!(
         seam.active_body_limit(&fixture.session),
         (Some(cal_b), Some(16_384))

@@ -145,7 +145,7 @@ impl ByteCharge {
         items.into_iter().try_fold(Self::default(), |charge, item| {
             let item = std::slice::from_ref(item);
             charge.plus(Self {
-                units: admission::units(item).ok()?,
+                units: admission::uncalibrated_units(item).ok()?,
                 images: admission::images(item),
             })
         })

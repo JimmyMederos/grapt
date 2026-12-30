@@ -111,10 +111,10 @@ impl ProductCompactor {
                 if !retained_prefix {
                     self.admission_diagnosis.restore_request(fallback_request);
                 }
-                let reason = if self.size_ceiling.is_some() {
-                    "too large".to_owned()
-                } else {
-                    reason.to_string()
+                let reason = match reason {
+                    ServerAttemptError::Oversize(_) => reason.to_string(),
+                    _ if self.size_ceiling.is_some() => "too large".to_owned(),
+                    _ => reason.to_string(),
                 };
                 crate::diagnostics::report(format!(
                     "session {}: compaction: path: se-summary; provider fallback: {reason}",
@@ -232,7 +232,6 @@ impl ProductCompactor {
             }
         }
         validated_compaction(&owner, report.outcome, searching, &model)
-            .map_err(ServerAttemptError::ProviderRefused)
     }
 
     /// The coding request admission last planned, with any manual
@@ -658,27 +657,33 @@ fn validated_compaction(
     outcome: StepOutcome,
     searching: bool,
     model: &grapt_types::ModelRef,
-) -> Result<ProviderCompaction, &'static str> {
+) -> Result<ProviderCompaction, ServerAttemptError> {
+    use grapt_provider::{CompactionBound, CompactionOversize, ReplayError};
+    let refused = ServerAttemptError::ProviderRefused;
     // With search on offer the response must be exactly one compaction
     // item; a search call, text or anything extra is discarded.
     let single = |reason: &'static str| {
         if searching {
-            NOT_SINGLE_ITEM
+            refused(NOT_SINGLE_ITEM)
         } else {
-            reason
+            refused(reason)
         }
     };
     if owner.rejection().is_some() {
+        if !searching {
+            let (items, limit) = (owner.compaction_items(), retained::MAX_COMPACTION_ITEMS);
+            CompactionOversize::check(CompactionBound::Count, items, limit)?;
+        }
         return Err(single(owner.rejection_reason()));
     }
     match outcome {
         StepOutcome::Ended { .. } => {}
         StepOutcome::Failed { failure } => {
-            return Err(
+            return Err(refused(
                 grapt_engine::continuation::compaction_recovery::fallback_reason(failure.reason()),
-            )
+            ))
         }
-        StepOutcome::OwnerRejected { .. } => return Err("rejected"),
+        StepOutcome::OwnerRejected { .. } => return Err(refused("rejected")),
     }
     if owner.compaction_states().is_empty() {
         return Err(single("no item"));
@@ -688,7 +693,7 @@ fn validated_compaction(
             || owner.other_items() != 0
             || !owner.text().is_empty())
     {
-        return Err(NOT_SINGLE_ITEM);
+        return Err(refused(NOT_SINGLE_ITEM));
     }
     let mut bytes = 0usize;
     let mut replays = Vec::new();
@@ -700,27 +705,23 @@ fn validated_compaction(
             state,
         )
         .map_err(|reason| match reason {
-            grapt_provider::ReplayError::CompactionOversize => "oversize",
-            grapt_provider::ReplayError::Invalid(_) => "malformed",
+            ReplayError::CompactionOversize(oversize) => oversize.into(),
+            ReplayError::Invalid(_) => refused("malformed"),
         })?;
         if !replay.is_responses_compaction() {
-            return Err("malformed");
+            return Err(refused("malformed"));
         }
         bytes = bytes.saturating_add(replay.byte_len());
         replays.push(replay);
     }
-    if bytes > MAX_COMPACTION_TOTAL_BYTES {
-        return Err("oversize");
-    }
+    CompactionOversize::check(CompactionBound::Total, bytes, MAX_COMPACTION_TOTAL_BYTES)?;
     // The states are persisted as received, fields the replay ignores
     // included, so the persisted envelope is bounded, not just the
     // normalized items: a commit that could not capture it would fail
     // the compaction instead of falling back.
     let envelope = serde_json::json!({"items": owner.compaction_states()}).to_string();
-    if u64::try_from(envelope.len()).map_or(true, |len| len > retained::MAX_PROVIDER_SUMMARY_BYTES)
-    {
-        return Err("oversize");
-    }
+    let limit = usize::try_from(retained::MAX_PROVIDER_SUMMARY_BYTES).unwrap_or(usize::MAX);
+    CompactionOversize::check(CompactionBound::Envelope, envelope.len(), limit)?;
     Ok(ProviderCompaction {
         items: owner.compaction_states().len(),
         envelope,
@@ -846,6 +847,9 @@ enum ServerAttemptError {
     Terminal(#[from] CompactionFailure),
     #[error("{0}")]
     ProviderRefused(&'static str),
+    /// Its items were refused for their size or number: which check, and by how much.
+    #[error("{0}")]
+    Oversize(#[from] grapt_provider::CompactionOversize),
     #[error("{0}")]
     PreparationFailed(#[source] ProviderCutError),
 }

@@ -234,6 +234,20 @@ fn mail_that_cannot_fit_is_offered_smallest_and_compacts() -> Result<(), String>
     Ok(())
 }
 
+fn queued_batch(
+    fixture: &MailPlan,
+) -> Result<grapt_session::inbox::operation_mail::OperationMailBatch, String> {
+    let step = StepNumber::new(1).ok_or("step")?;
+    let queued = fixture.plan.operation_mail(step);
+    let queued = queued.map_err(|refusal| refusal.detail)?;
+    Ok(queued.ok_or("queued mail batch")?)
+}
+
+fn codex_target() -> Result<ResolvedModelTarget, String> {
+    let issued = targets(ProtocolFamily::ChatGptCodex)?.issue();
+    issued.map_err(|error| error.to_string())
+}
+
 fn codex_request(target: &ResolvedModelTarget, input: Vec<CodexInputItem>) -> ProviderRequest {
     ProviderRequest::ChatGptCodex(grapt_provider::ChatGptCodexRequest {
         model: target.model_ref().clone(),
@@ -245,6 +259,24 @@ fn codex_request(target: &ResolvedModelTarget, input: Vec<CodexInputItem>) -> Pr
         reasoning: Default::default(),
         turn: Default::default(),
     })
+}
+
+/// A provider compaction, then a user message of `text` bytes.
+fn sealed(target: &ResolvedModelTarget, text: usize) -> Result<Vec<CodexInputItem>, String> {
+    let model = target.model_ref();
+    let artifact = serde_json::json!({"kind": "openai-compaction-v1", "binding": vec![0u8; 32],
+        "item": {"type": "compaction", "id": "cmp_sealed", "encrypted_content": "c".repeat(200_000)}});
+    let replay = grapt_provider::ProviderReplay::restore(
+        model.provider().clone(),
+        model.model().clone(),
+        model.variant().cloned(),
+        &artifact.to_string(),
+    )
+    .map_err(|error| error.to_string())?;
+    Ok(vec![
+        CodexInputItem::ProviderReplay(replay),
+        user("h".repeat(text)),
+    ])
 }
 
 fn user(content: String) -> CodexInputItem {
@@ -264,9 +296,7 @@ fn user(content: String) -> CodexInputItem {
 #[test]
 fn uncalibrated_mail_is_charged_as_admission_charges_it() -> Result<(), String> {
     use crate::production::context_trim::{ByteCharge, ContextAdmission};
-    let target = targets(ProtocolFamily::ChatGptCodex)?
-        .issue()
-        .map_err(|error| error.to_string())?;
+    let target = codex_target()?;
     let history = user("h".repeat(2_000));
     let mut gate = ContextAdmission::default();
     gate.compactable_items = 1;
@@ -304,9 +334,7 @@ fn uncalibrated_mail_is_charged_as_admission_charges_it() -> Result<(), String> 
 #[test]
 fn first_turn_mail_is_charged_a_unit_per_byte() -> Result<(), String> {
     use crate::production::context_trim::{ByteCharge, ContextAdmission};
-    let target = targets(ProtocolFamily::ChatGptCodex)?
-        .issue()
-        .map_err(|error| error.to_string())?;
+    let target = codex_target()?;
     let mut gate = ContextAdmission::default();
     gate.byte_charged = Some(ByteCharge::default());
     let request = codex_request(&target, vec![user("f".repeat(5_000))]);
@@ -353,9 +381,7 @@ fn provisional_first_turn_mail_is_packed_as_admission_charges_it() -> Result<(),
 #[test]
 fn an_admitted_trim_records_the_credit_admission_gave_it() -> Result<(), String> {
     use crate::production::context_trim::{notice_credit, ByteCharge, ContextAdmission};
-    let target = targets(ProtocolFamily::ChatGptCodex)?
-        .issue()
-        .map_err(|error| error.to_string())?;
+    let target = codex_target()?;
     let history = user("h".repeat(1_000));
     let mut gate = ContextAdmission::default();
     gate.compactable_items = 1;
@@ -384,9 +410,7 @@ fn an_admitted_trim_records_the_credit_admission_gave_it() -> Result<(), String>
 fn provider_confirmed_usage_sizes_mail_on_the_confirmed_prefix() -> Result<(), String> {
     use crate::production::context_trim::ContextAdmission;
     use grapt_engine::continuation::rows::MAX_CONTEXT_BYTES;
-    let target = targets(ProtocolFamily::ChatGptCodex)?
-        .issue()
-        .map_err(|error| error.to_string())?;
+    let target = codex_target()?;
     let prior = codex_request(&target, vec![user("h".repeat(320_000))]);
     let mut gate = ContextAdmission::default();
     gate.compactable_items = 1;
@@ -450,6 +474,32 @@ fn provider_confirmed_usage_sizes_mail_on_the_confirmed_prefix() -> Result<(), S
     Ok(())
 }
 
+/// A reported total too small for the request it answers does not stand in for
+/// the ceiling: mail that would compact the turn is refused, as by admission.
+#[test]
+fn an_under_reported_total_lets_no_mail_past_the_ceiling() -> Result<(), String> {
+    let target = codex_target()?;
+    let error = |error| format!("{error:?}");
+    let prior = codex_request(&target, vec![user("h".repeat(100_000))]);
+    let mut gate = crate::production::context_trim::ContextAdmission::default();
+    gate.compaction.model_auto_compact_token_limit = Some(40_000);
+    (gate.accounting.estimate(&prior, &target, None)).map_err(error)?;
+    gate.accounting
+        .admitted(&grapt_types::PhysicalAttemptId::new("attempt_under").ok_or("attempt")?);
+    let mail = vec!["m".repeat(100_000)];
+    for (total, admitted) in [(1, false), (25_100, true)] {
+        let confirmed = ConfirmedUsage {
+            input: Some(25_000),
+            context: Some(total),
+        };
+        let fit = gate.mail_fit(&prior, &target, None, Some(confirmed), 200_000);
+        let fit = fit.map_err(error)?.ok_or("mail sizing")?;
+        assert!(fit.admits(&[]));
+        assert_eq!(fit.admits(&mail), admitted, "{total}");
+    }
+    Ok(())
+}
+
 /// A request admission compacts anyway carries only the mail that keeps it
 /// within the history read bound: past it admission refuses the request as a
 /// failed compaction, and the turn stops where it should have compacted.
@@ -504,9 +554,7 @@ fn trim_recovery_excerpts_a_queued_batch_its_request_cannot_hold() -> Result<(),
 fn trim_recovery_sizes_mail_against_the_trimmed_request() -> Result<(), String> {
     use crate::production::context_trim::ContextAdmission;
     use std::collections::BTreeSet;
-    let target = targets(ProtocolFamily::ChatGptCodex)?
-        .issue()
-        .map_err(|error| error.to_string())?;
+    let target = codex_target()?;
     let mut input = vec![user("anchor".into())];
     for turn in 0..6 {
         input.extend([
@@ -588,11 +636,9 @@ fn trim_window(request: &ProviderRequest, limit: u64) -> u64 {
 #[test]
 fn mail_restoring_a_confirmed_request_is_judged_on_its_confirmed_prefix() -> Result<(), String> {
     use crate::production::context_trim::ContextAdmission;
-    let target = targets(ProtocolFamily::ChatGptCodex)?
-        .issue()
-        .map_err(|error| error.to_string())?;
+    let target = codex_target()?;
     let mail = vec!["m".repeat(100_000)];
-    let base = codex_request(&target, vec![user("h".repeat(100_000))]);
+    let base = codex_request(&target, sealed(&target, 100_000)?);
     let mut prior = base.clone();
     admission::input_mut(&mut prior).extend(mail.iter().cloned().map(user));
     let mut gate = ContextAdmission::default();
@@ -602,14 +648,14 @@ fn mail_restoring_a_confirmed_request_is_judged_on_its_confirmed_prefix() -> Res
         .map_err(|error| format!("{error:?}"))?;
     gate.accounting
         .admitted(&grapt_types::PhysicalAttemptId::new("attempt_longer").ok_or("attempt")?);
-    // 20K confirmed tokens for 200K local units is past any plausible ratio,
-    // so nothing calibrates the incremental count; only the prefix reads it.
+    // The provider charged the compaction less than its own density, which an
+    // incremental count keeps to; only the repeated prefix reads that.
     let confirmed = ConfirmedUsage {
-        input: Some(20_000),
+        input: Some(55_000),
         context: None,
     };
     let fit = gate
-        .mail_fit(&base, &target, None, Some(confirmed), 200_000)
+        .mail_fit(&base, &target, None, Some(confirmed), 85_000)
         .map_err(|error| format!("{error:?}"))?
         .ok_or("mail sizing")?;
     assert!(fit.admits(&[]) && !fit.admits(&mail));
@@ -626,12 +672,7 @@ fn mail_restoring_a_confirmed_request_is_judged_on_its_confirmed_prefix() -> Res
 #[test]
 fn mail_falls_back_to_a_retrieval_reference_when_no_excerpt_fits() -> Result<(), String> {
     let fixture = mail_plan("mail_reference", &[], &messages(2, 8_000))?;
-    let step = StepNumber::new(1).ok_or("step")?;
-    let batch = fixture
-        .plan
-        .operation_mail(step)
-        .map_err(|refusal| refusal.detail)?
-        .ok_or("queued mail batch")?;
+    let batch = queued_batch(&fixture)?;
     let only_reference = |contents: &[String]| {
         contents
             .iter()
@@ -661,9 +702,7 @@ fn mail_falls_back_to_a_retrieval_reference_when_no_excerpt_fits() -> Result<(),
 fn trim_fit_admits_untrimmed_mail_without_paying_the_trim_notice() -> Result<(), String> {
     use crate::production::context_trim::ContextAdmission;
     use std::collections::BTreeSet;
-    let target = targets(ProtocolFamily::ChatGptCodex)?
-        .issue()
-        .map_err(|error| error.to_string())?;
+    let target = codex_target()?;
     let request = codex_request(&target, vec![user("hello".into())]);
     let boundary = RequestBoundary {
         history_start: 0,
@@ -709,18 +748,11 @@ fn confirmed_prefix_recovers_shorter_batch_when_base_fails_incremental() -> Resu
     use crate::production::context_trim::ContextAdmission;
     let queued = vec!["m".repeat(50_000), "n".repeat(60_000)];
     let fixture = mail_plan("mail_prior_base", &[], &queued)?;
-    let step = StepNumber::new(1).ok_or("step")?;
-    let batch = fixture
-        .plan
-        .operation_mail(step)
-        .map_err(|refusal| refusal.detail)?
-        .ok_or("queued mail batch")?;
+    let batch = queued_batch(&fixture)?;
     assert_eq!(batch.contents().len(), 2);
     let first = batch.contents()[0].clone();
-    let target = targets(ProtocolFamily::ChatGptCodex)?
-        .issue()
-        .map_err(|error| error.to_string())?;
-    let base = codex_request(&target, vec![user("h".repeat(100_000))]);
+    let target = codex_target()?;
+    let base = codex_request(&target, sealed(&target, 100_000)?);
     let mut prior = base.clone();
     admission::input_mut(&mut prior).push(user(first.clone()));
     let mut gate = ContextAdmission::default();
@@ -731,11 +763,11 @@ fn confirmed_prefix_recovers_shorter_batch_when_base_fails_incremental() -> Resu
     gate.accounting
         .admitted(&grapt_types::PhysicalAttemptId::new("attempt_prior_short").ok_or("attempt")?);
     let confirmed = ConfirmedUsage {
-        input: Some(15_000),
+        input: Some(45_000),
         context: None,
     };
     let fit = gate
-        .mail_fit(&base, &target, None, Some(confirmed), 75_000)
+        .mail_fit(&base, &target, None, Some(confirmed), 71_000)
         .map_err(|error| format!("{error:?}"))?
         .ok_or("mail sizing")?;
     assert!(!fit.admits(&[]));
@@ -761,9 +793,7 @@ fn confirmed_prefix_recovers_shorter_batch_when_base_fails_incremental() -> Resu
 #[test]
 fn wire_byte_breakdown_counts_each_category() -> Result<(), String> {
     use grapt_provider::{CodexToolText, ToolDefinition, ToolInputFormat};
-    let target = targets(ProtocolFamily::ChatGptCodex)?
-        .issue()
-        .map_err(|error| error.to_string())?;
+    let target = codex_target()?;
     let mut request = codex_request(
         &target,
         vec![

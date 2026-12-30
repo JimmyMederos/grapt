@@ -90,6 +90,13 @@ pub(super) enum Script {
         calls: Vec<(&'static str, &'static str)>,
         bytes_per_token: usize,
     },
+    /// Grouped reads after `reasoning` encrypted items of 60 000 bytes each,
+    /// reporting `input` tokens for the request.
+    ReasonedReads {
+        calls: Vec<(&'static str, &'static str)>,
+        reasoning: usize,
+        input: usize,
+    },
     CompatibleSuccess,
     /// One bounded native tool input, for semantic permission witnesses.
     ToolInput {
@@ -449,6 +456,9 @@ impl ProviderRequestLoop {
                     .last()
                     .map_or(0, |body| body.len() / bytes_per_token.max(1));
                 respond_tool_reads_measured(&mut stream, &calls, measured)
+            }
+            Some(Script::ReasonedReads { calls, reasoning, input }) => {
+                respond(&mut stream, 200, &responses::reasoned_reads(&calls, reasoning, input))
             }
             Some(Script::ToolInput { call, tool, arguments }) => {
                 respond_tool_input(&mut stream, call, tool, &arguments)

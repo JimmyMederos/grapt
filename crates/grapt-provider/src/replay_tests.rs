@@ -260,6 +260,22 @@ fn replays(input: &AttemptInput) -> usize {
         .count()
 }
 
+/// Whether planning on `input`'s own coordinates keeps its reasoning item.
+fn planned(input: &AttemptInput) -> bool {
+    let target = CompactionTarget {
+        model: input.request.model().clone(),
+        route: input.endpoint.route().clone(),
+        account: input.lease.account().clone(),
+        credential: input.lease.credential_version().clone(),
+        family: input.request.family(),
+        effort: crate::EffortPolicy::default(),
+        endpoint: Some(input.endpoint.clone()),
+    };
+    input.request.items().iter().any(|item| {
+        matches!(item, CodexInputItem::ProviderReplay(replay) if replay.reasoning_replays_to(&target))
+    })
+}
+
 /// `reasoning_input` after one switch away from the item's own binding.
 fn switched(changed: &str) -> Result<AttemptInput, Box<dyn std::error::Error>> {
     switched_from(reasoning_input()?, changed)
@@ -353,6 +369,7 @@ fn switched_from(
 fn pc_reasoning_replay_is_kept_on_its_binding_and_dropped_after_any_switch(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut kept = reasoning_input()?;
+    assert!(planned(&kept), "planning keeps what send keeps");
     kept.drop_unreplayable_reasoning();
     assert_eq!(
         replays(&kept),
@@ -369,6 +386,7 @@ fn pc_reasoning_replay_is_kept_on_its_binding_and_dropped_after_any_switch(
         "compatible",
     ] {
         let mut dropped = switched(changed)?;
+        assert!(!planned(&dropped), "{changed} is dropped at send");
         dropped.drop_unreplayable_reasoning();
         assert_eq!(
             replays(&dropped),
@@ -497,15 +515,39 @@ fn pc_oversized_or_malformed_compaction_items_restore_as_named_reasons() {
         )
         .err()
     };
-    let big = "e".repeat(MAX_COMPACTION_ITEM_BYTES);
+    let framing = serde_json::json!({"type":"compaction","id":"c","encrypted_content":""})
+        .to_string()
+        .len();
+    let sized = |bytes: usize| {
+        let content = "e".repeat(bytes - framing);
+        restore(serde_json::json!({"type":"compaction","id":"c","encrypted_content":content}))
+    };
+    for bytes in [200 * 1024, MAX_COMPACTION_ITEM_BYTES] {
+        assert_eq!(sized(bytes), None, "{bytes}");
+    }
+    let over = MAX_COMPACTION_ITEM_BYTES + 1;
+    let refused = |bound, bytes, limit| {
+        let oversize = CompactionOversize {
+            bound,
+            measured: bytes,
+            limit,
+        };
+        Some(ReplayError::CompactionOversize(oversize))
+    };
     assert_eq!(
-        restore(serde_json::json!({"type":"compaction","id":"c","encrypted_content":big})),
-        Some(ReplayError::CompactionOversize)
+        sized(over),
+        refused(CompactionBound::Item, over, MAX_COMPACTION_ITEM_BYTES)
     );
     let huge = "e".repeat(AdapterState::MAX_BYTES);
+    let huge = serde_json::json!({"type":"compaction","id":"c","encrypted_content":huge});
+    let state = serde_json::json!({"kind":"openai-compaction-v1","item":huge,"binding":binding.0});
     assert_eq!(
-        restore(serde_json::json!({"type":"compaction","id":"c","encrypted_content":huge})),
-        Some(ReplayError::CompactionOversize),
+        restore(huge),
+        refused(
+            CompactionBound::State,
+            state.to_string().len(),
+            AdapterState::MAX_BYTES
+        ),
         "an item past the state bound is a marker, not a silent drop"
     );
     assert_eq!(
@@ -750,5 +792,62 @@ fn switching_away_from_anthropic_drops_signed_thinking_and_keeps_the_turn(
     switched.drop_unreplayable_reasoning();
     assert_eq!(replays(&switched), 0);
     assert!(adapter(1).stage(switched).is_ok());
+    Ok(())
+}
+
+/// Thinking a signature stands beside is plain text the provider charges as
+/// text. Only the signature, encrypted content and redacted blocks are opaque.
+#[test]
+fn only_signatures_and_encrypted_content_are_opaque() -> Result<(), Box<dyn std::error::Error>> {
+    let (plain, sealed) = ("because ".repeat(1_000), "s".repeat(400));
+    let summary = [serde_json::json!({"type":"summary_text","text":plain})];
+    let mut reasoning = reasoning_item(&sealed);
+    reasoning["summary"] = summary.as_slice().into();
+    let model = anthropic_request().model().clone();
+    for (kind, fields) in [
+        (
+            "anthropic-thinking-v1",
+            serde_json::json!({"thinking":plain,"signature":sealed}),
+        ),
+        (
+            "anthropic-redacted-thinking-v1",
+            serde_json::json!({"data":sealed}),
+        ),
+        (
+            "bedrock-reasoning-v1",
+            serde_json::json!({"item":{"reasoningText":{"text":plain,"signature":sealed}}}),
+        ),
+        (
+            "bedrock-reasoning-v1",
+            serde_json::json!({"item":{"redactedContent":sealed}}),
+        ),
+        ("openai-reasoning-v1", serde_json::json!({"item":reasoning})),
+        (
+            "openai-compaction-v1",
+            serde_json::json!({"item":{"type":"compaction","id":"c","encrypted_content":sealed}}),
+        ),
+    ] {
+        let mut state = fields.clone();
+        state["kind"] = kind.into();
+        state["binding"] = vec![0u8; 32].into();
+        let replay = ProviderReplay::restore(
+            model.provider().clone(),
+            model.model().clone(),
+            None,
+            &state.to_string(),
+        )?;
+        assert_eq!(replay.opaque_len(), sealed.len(), "{kind}");
+        let text = replay.byte_len() - replay.opaque_len();
+        let has_text = fields.to_string().contains(&plain);
+        assert_eq!(text >= plain.len(), has_text, "{kind}: {text}");
+    }
+    // The encoded estimate discounts the signature alone.
+    let request = binding_input(false)?.request;
+    let encoding = crate::RequestEncoding::default();
+    let signature = "PC_SIGNED_SENTINEL".len() as u64;
+    assert_eq!(
+        encoding.estimate_tokens(&request)?,
+        encoding.estimate(&request)? - signature + opaque_tokens(signature)
+    );
     Ok(())
 }

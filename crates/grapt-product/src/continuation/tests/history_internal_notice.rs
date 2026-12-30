@@ -12,6 +12,7 @@ fn oversized_calibration(
         target: grapt_session::notice::CalibrationTarget::new("a".repeat(64)).ok_or("target")?,
         confirmed: 1200,
         estimated: 1000,
+        anchor: None,
     };
     let recorded = session.clone();
     app.on_writer(move |inbox| {

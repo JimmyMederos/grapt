@@ -152,7 +152,8 @@ use step_failure::STEP_FAILURE;
 pub use step_failure::{record_step_failure, step_failure_notices, StepFailureNotice};
 use token_calibration::TOKEN_CALIBRATION;
 pub use token_calibration::{
-    latest_token_calibration, record_token_calibration, CalibrationTarget, TokenCalibration,
+    latest_token_calibration, record_token_calibration, CalibrationAnchor, CalibrationTarget,
+    TokenCalibration,
 };
 
 const MCP_UNAVAILABLE: &str = "mcp-unavailable";

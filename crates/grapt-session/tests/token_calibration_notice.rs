@@ -1,6 +1,6 @@
 //! A token calibration survives reopening the store and is never history.
 use crate::test_authorities::Authorities;
-use grapt_session::notice::{self, CalibrationTarget, TokenCalibration};
+use grapt_session::notice::{self, CalibrationAnchor, CalibrationTarget, TokenCalibration};
 use grapt_session::{create_session, SessionSeed};
 use grapt_store::EventStore;
 use grapt_types::DeterministicAuthorities;
@@ -31,6 +31,7 @@ fn the_newest_calibration_reads_back_after_reopening_and_stays_out_of_history(
         target: target.clone(),
         confirmed,
         estimated: 4_000,
+        anchor: None,
     };
     assert!(
         notice::record_token_calibration(&mut store, &authorities, &session, &calibration(0))
@@ -38,12 +39,21 @@ fn the_newest_calibration_reads_back_after_reopening_and_stays_out_of_history(
         "a zero count is refused, not recorded"
     );
     notice::record_token_calibration(&mut store, &authorities, &session, &calibration(1_000))?;
-    notice::record_token_calibration(&mut store, &authorities, &session, &calibration(1_200))?;
+    // A notice without an anchor, as earlier builds wrote it, still reads.
+    let read = notice::latest_token_calibration(store.connection(), &session)?;
+    assert_eq!(read, Some(calibration(1_000)));
+    let anchored = TokenCalibration {
+        anchor: Some(CalibrationAnchor::new([0xa5; 32], 7, 340_000)),
+        ..calibration(1_200)
+    };
+    notice::record_token_calibration(&mut store, &authorities, &session, &anchored)?;
     drop(store);
 
     let store = EventStore::open(&path, "token-calibration")?;
     let read = notice::latest_token_calibration(store.connection(), &session)?;
-    assert_eq!(read, Some(calibration(1_200)));
+    assert_eq!(read, Some(anchored));
+    let digest = read.and_then(|read| read.anchor?.prefix());
+    assert_eq!(digest, Some([0xa5; 32]));
     assert!(notice::skipped_kinds(store.connection(), &session)?.is_empty());
     drop(store);
     std::fs::remove_file(&path)?;

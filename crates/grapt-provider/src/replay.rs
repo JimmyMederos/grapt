@@ -3,47 +3,8 @@ use crate::fragment::{AdapterState, AttemptFragment};
 use crate::protocol::ProtocolFamily;
 use grapt_types::{EventSeq, ModelId, ModelRef, ModelVariantId, ProviderId, ToolCallId};
 
-/// Replay restoration keeps its classification before rendering a diagnostic.
-mod restore_error {
-    use std::fmt;
-
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub enum ReplayError {
-        CompactionOversize,
-        Invalid(&'static str),
-    }
-
-    impl fmt::Display for ReplayError {
-        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            f.write_str(match self {
-                Self::CompactionOversize => super::COMPACTION_OVERSIZE,
-                Self::Invalid(detail) => detail,
-            })
-        }
-    }
-
-    impl std::error::Error for ReplayError {}
-
-    impl From<&'static str> for ReplayError {
-        fn from(detail: &'static str) -> Self {
-            Self::Invalid(detail)
-        }
-    }
-
-    #[cfg(test)]
-    mod tests {
-        use super::*;
-
-        #[test]
-        fn only_the_typed_compaction_bound_is_oversize() {
-            let typed = ReplayError::CompactionOversize;
-            let text = ReplayError::from(super::super::COMPACTION_OVERSIZE);
-            assert_ne!(typed, text);
-            assert_eq!(typed.to_string(), text.to_string());
-        }
-    }
-}
-pub use restore_error::ReplayError;
+mod restore_error;
+pub use restore_error::{CompactionBound, CompactionOversize, ReplayError};
 mod anthropic;
 pub(crate) mod bedrock;
 pub(crate) mod gemini;
@@ -82,10 +43,12 @@ enum ReplayPayload {
     },
 }
 
-/// The most one provider compaction item may serialize to.
-pub const MAX_COMPACTION_ITEM_BYTES: usize = 64 * 1024;
+/// The most a provider compaction may serialize to, whether in one item or
+/// several. Its readers bound more: the retained state at
+/// [`AdapterState::MAX_BYTES`], the persisted envelope at its framing beyond
+/// this, and the request at the history read bound.
+pub const MAX_COMPACTION_ITEM_BYTES: usize = 256 * 1024;
 /// Why a provider compaction item was not retained, for the fallback record.
-pub const COMPACTION_OVERSIZE: &str = "provider compaction item exceeds its byte bound";
 pub const COMPACTION_MALFORMED: &str = "provider compaction item is malformed";
 
 /// The most one replayed Responses reasoning item may serialize to, as the
@@ -102,9 +65,26 @@ pub struct CompactionTarget {
     credential: grapt_types::CredentialVersion,
     family: ProtocolFamily,
     effort: crate::EffortPolicy,
+    endpoint: Option<crate::ProviderEndpoint>,
 }
 
 impl CompactionTarget {
+    /// Where attempts on this target are sent, which reasoning is bound to.
+    pub fn with_endpoint(mut self, endpoint: Option<crate::ProviderEndpoint>) -> Self {
+        self.endpoint = endpoint;
+        self
+    }
+    /// The binding a Responses reasoning item needs to be sent on this target.
+    /// `None` without an endpoint, or where no reasoning item can be sent.
+    pub fn reasoning_binding(&self) -> Option<[u8; 32]> {
+        let binding = ReplayBinding::for_reasoning(&ReplayCoordinates {
+            family: self.family,
+            endpoint: self.endpoint.as_ref()?,
+            account: &self.account,
+            credential: &self.credential,
+        })?;
+        Some(*binding.bytes())
+    }
     /// Request-only generation compatibility. Does not change the target's
     /// provider, model, route, account or credential binding.
     pub fn with_effort_policy(mut self, effort: crate::EffortPolicy) -> Self {
@@ -129,6 +109,7 @@ impl CompactionTarget {
             credential: target.credential_version().clone(),
             family,
             effort: crate::EffortPolicy::default(),
+            endpoint: None,
         }
     }
 }
@@ -137,6 +118,14 @@ impl std::fmt::Debug for CompactionTarget {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("CompactionTarget([REDACTED])")
     }
+}
+
+/// The tokens `bytes` of opaque replay ([`ProviderReplay::opaque_len`]) are
+/// taken to cost where no confirmed count includes them. It is base64, three
+/// bytes to four characters, of text at about four bytes a token.
+pub fn opaque_tokens(bytes: u64) -> u64 {
+    let tokens = (u128::from(bytes) * 3).div_ceil(16);
+    u64::try_from(tokens).unwrap_or(bytes)
 }
 
 /// Closed adapter replay. Canonical history stores opaque artifact bytes;
@@ -205,12 +194,10 @@ impl ProviderReplay {
                     .ok_or("provider replay reasoning item is malformed")?;
                 ReplayPayload::ResponsesReasoning { item, bytes }
             }
-            Some("openai-compaction-v1") if object.contains_key("rejected") => {
-                return Err(ReplayError::CompactionOversize)
-            }
-            Some("openai-compaction-v1") if object.len() == 3 => {
-                let (item, bytes) = compaction_item(&value["item"])?;
-                ReplayPayload::ResponsesCompaction { item, bytes }
+            Some("openai-compaction-v1")
+                if object.len() == 3 || object.contains_key("rejected") =>
+            {
+                compaction_payload(&value)?
             }
             Some("openai-web-search-v1") if object.len() == 3 => ReplayPayload::NativeSearch(
                 crate::native_search::SearchHistoryItem::from_output(&value["item"])
@@ -288,6 +275,25 @@ impl ProviderReplay {
             | ReplayPayload::AnthropicSearch(_)
             | ReplayPayload::AnthropicText(_)
             | ReplayPayload::ResponsesCompaction { .. } => false,
+        }
+    }
+    /// How many of [`Self::byte_len`] are state only its provider reads:
+    /// encrypted content, a signature or a redacted block. A tokenizer never
+    /// sees them as text, so they say little about tokens ([`opaque_tokens`]).
+    /// Thinking and summaries beside them are plain text and are not counted.
+    pub fn opaque_len(&self) -> usize {
+        match &self.payload {
+            ReplayPayload::BedrockThinking(thinking) => thinking.opaque_len(),
+            ReplayPayload::Signed { signature, .. } => signature.len(),
+            ReplayPayload::Redacted { data } => data.len(),
+            ReplayPayload::ResponsesReasoning { item, .. }
+            | ReplayPayload::ResponsesCompaction { item, .. } => {
+                item["encrypted_content"].as_str().map_or(0, str::len)
+            }
+            ReplayPayload::GeminiPart(_)
+            | ReplayPayload::NativeSearch(_)
+            | ReplayPayload::AnthropicSearch(_)
+            | ReplayPayload::AnthropicText(_) => 0,
         }
     }
     pub fn is_bedrock_thinking(&self) -> bool {
@@ -448,6 +454,21 @@ impl ProviderReplay {
     /// thinking.
     pub fn is_responses_reasoning(&self) -> bool {
         matches!(self.payload, ReplayPayload::ResponsesReasoning { .. })
+    }
+    /// Whether send keeps this reasoning item in a request to `target`: to the
+    /// model that produced it, at an effort the target's policy lets it follow,
+    /// over the same protocol, endpoint, route, account and credential. A
+    /// target whose endpoint is unknown is judged by its protocol instead.
+    pub fn reasoning_replays_to(&self, target: &CompactionTarget) -> bool {
+        self.is_responses_reasoning()
+            && self.matches_effort(&target.model, target.effort)
+            && match target.endpoint {
+                Some(_) => target.reasoning_binding() == Some(self.binding.0),
+                None => matches!(
+                    target.family,
+                    ProtocolFamily::OpenAiResponses | ProtocolFamily::ChatGptCodex
+                ),
+            }
     }
     pub(crate) fn responses_item(&self) -> Option<&serde_json::Value> {
         match &self.payload {
@@ -620,14 +641,15 @@ fn reasoning_item(item: &serde_json::Value) -> Option<(serde_json::Value, usize)
 /// The replay state of a Responses `compaction` output item. Always produced,
 /// so a compaction call can tell a missing item from a rejected one: an item
 /// too large to retain becomes a marker that restores as
-/// [`COMPACTION_OVERSIZE`].
+/// [`CompactionBound::State`] with the size it had.
 pub(crate) fn compaction_state(item: &serde_json::Value, binding: &ReplayBinding) -> AdapterState {
     let bytes = serde_json::json!({"kind":"openai-compaction-v1","item":item,"binding":binding.0})
         .to_string();
-    AdapterState::retain(bytes).unwrap_or_else(|_| {
+    AdapterState::retain(bytes).unwrap_or_else(|refused| {
         AdapterState::retain(
-            serde_json::json!({"kind":"openai-compaction-v1","rejected":"oversize","binding":binding.0})
-                .to_string(),
+            serde_json::json!({"kind":"openai-compaction-v1","rejected":"oversize",
+                "bytes":refused.bytes,"binding":binding.0})
+            .to_string(),
         )
         .unwrap_or_else(|_| AdapterState::none())
     })
@@ -648,6 +670,24 @@ pub fn compaction_fixture_state(item: &serde_json::Value, target: &CompactionTar
     serde_json::json!({"kind":"openai-compaction-v1","item":item,"binding":binding.0}).to_string()
 }
 
+/// A retained compaction state, or the size a rejected one had.
+fn compaction_payload(value: &serde_json::Value) -> Result<ReplayPayload, ReplayError> {
+    if value.get("rejected").is_none() {
+        let (item, bytes) = compaction_item(&value["item"])?;
+        return Ok(ReplayPayload::ResponsesCompaction { item, bytes });
+    }
+    let bytes = value["bytes"].as_u64().map(usize::try_from);
+    let Some(Ok(bytes)) = bytes else {
+        return Err(COMPACTION_MALFORMED.into());
+    };
+    Err(CompactionOversize {
+        bound: CompactionBound::State,
+        measured: bytes,
+        limit: AdapterState::MAX_BYTES,
+    }
+    .into())
+}
+
 /// The fields of a compaction item the route takes back as input, and their
 /// serialized length, within [`MAX_COMPACTION_ITEM_BYTES`].
 fn compaction_item(item: &serde_json::Value) -> Result<(serde_json::Value, usize), ReplayError> {
@@ -664,9 +704,7 @@ fn compaction_item(item: &serde_json::Value) -> Result<(serde_json::Value, usize
         .ok_or(COMPACTION_MALFORMED)?;
     let item = serde_json::json!({"type": "compaction", "id": id, "encrypted_content": encrypted});
     let bytes = item.to_string().len();
-    if bytes > MAX_COMPACTION_ITEM_BYTES {
-        return Err(ReplayError::CompactionOversize);
-    }
+    CompactionOversize::check(CompactionBound::Item, bytes, MAX_COMPACTION_ITEM_BYTES)?;
     Ok((item, bytes))
 }
 

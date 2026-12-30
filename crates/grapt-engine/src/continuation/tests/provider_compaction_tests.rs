@@ -232,6 +232,45 @@ async fn sc_provider_compaction_stands_in_for_the_history_it_covered() -> Result
     Ok(())
 }
 
+/// Items up to the whole 256 KiB allowance persist, reload in a new process
+/// and replay whole: the envelope bound leaves room for their framing. One
+/// byte more in an item, or an envelope padded past its own bound, never
+/// stands in for the history it covered.
+#[tokio::test]
+async fn sc_the_largest_provider_compaction_persists_and_replays_whole() -> Result<(), String> {
+    use crate::continuation::retained::MAX_PROVIDER_SUMMARY_BYTES;
+    use grapt_provider::MAX_COMPACTION_ITEM_BYTES as LIMIT;
+    let item = |bytes: usize| serde_json::json!({"type":"compaction","id":"cmp_pc","encrypted_content":"e".repeat(bytes)});
+    let framing = item(0).to_string().len();
+    let envelope = |items: &[serde_json::Value]| -> Result<String, String> {
+        let target = target()?;
+        let state = |item| compaction_fixture_state(item, &target, ProtocolFamily::ChatGptCodex);
+        let states: Vec<_> = items.iter().map(state).collect();
+        Ok(serde_json::json!({ "items": states }).to_string())
+    };
+    let quarter = item(LIMIT / 4 - framing);
+    let mut padded = item(1_000);
+    padded["padding"] = "p".repeat(320 * 1024).into();
+    for (label, text, stands) in [
+        ("200k", envelope(&[item(200 * 1024)])?, 1),
+        ("item-limit", envelope(&[item(LIMIT - framing)])?, 1),
+        ("total-limit", envelope(&vec![quarter; 4])?, 4),
+        ("item-over", envelope(&[item(LIMIT - framing + 1)])?, 0),
+        ("envelope-over", envelope(&[padded])?, 0),
+    ] {
+        let fits = u64::try_from(text.len()).is_ok_and(|len| len <= MAX_PROVIDER_SUMMARY_BYTES);
+        assert_eq!(fits, label != "envelope-over", "{label}: {}", text.len());
+        let mut fixture = Fixture::new(&format!("sc-provider-{label}"))?;
+        compacted(&mut fixture, &text).await?;
+        fixture.close();
+        let reopened = fixture.reopen(fixture.input.clone())?;
+        reopened.select_target(&target()?, ProtocolFamily::ChatGptCodex);
+        let replayed = reopened.request_input("use the tool", true)?;
+        assert_eq!(compactions(&replayed), stands, "{label}");
+    }
+    Ok(())
+}
+
 /// Another binding (here the other Responses family on the same target) and
 /// an unreadable artifact both rebuild from the durable history the
 /// compaction covered: the request is the one before compaction.
