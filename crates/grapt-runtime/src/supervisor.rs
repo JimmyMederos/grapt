@@ -41,6 +41,7 @@ mod nested;
 #[cfg(test)]
 pub(crate) mod reservation_probe;
 mod task_drivers;
+pub use attempt_tasks::FileAccess;
 pub use nested::{NestedCallError, NestedTools};
 
 use crate::{
@@ -121,6 +122,11 @@ pub trait ToolRunner: Send + Sync + 'static {
     fn known_unexecuted(&self, _call: &ToolCallId) -> bool {
         false
     }
+    /// Classify direct calls in the active wire vocabulary before spawning.
+    fn file_access(&self, tool: &str) -> FileAccess {
+        FileAccess::canonical(tool)
+    }
+
     /// Trusted composition metadata, never a declaration supplied by a guest.
     fn is_composition(&self, _tool: &str) -> bool {
         false

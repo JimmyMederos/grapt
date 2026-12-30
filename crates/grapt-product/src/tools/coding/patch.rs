@@ -239,23 +239,9 @@ fn prepare_plan(root: &Path, plan: PatchPlan) -> PreparedEffect {
         .map(|path| path_text(path))
         .collect::<Vec<_>>()
         .join(", ");
-    let resolved = ResolvedCapability::new(
-        EffectClass::FilesystemWrite,
-        None,
-        FilesystemAuthority::new(
-            Vec::new(),
-            paths
-                .iter()
-                .map(|path| PathIdentity::canonical(path_text(path)))
-                .collect(),
-            protected_paths(root),
-        ),
-        EgressAuthority::default(),
-        RealizedEnforcement::HarnessOnly,
-    );
     PreparedEffect {
         target: EffectTarget::Coding(CodingTarget::Patch(plan)),
-        capability: CapabilityId::derive(&resolved),
+        capability: paths::planned_write_capability(root, paths.iter()),
         action: PATCH_TOOL.to_owned(),
         resource,
     }
@@ -411,6 +397,27 @@ impl PatchStep {
     }
 }
 
+/// Shared workspace directory creation. A concurrent creator is harmless
+/// only if the resulting component is itself a real directory.
+pub(super) fn create_parent(root: &Path, path: &Path) -> Result<(), PatchError> {
+    recheck_parent(root, path)?;
+    match std::fs::create_dir(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            let meta = std::fs::symlink_metadata(path)?;
+            if meta.is_dir() && !is_link(&meta) {
+                Ok(())
+            } else {
+                Err(PatchError::Changed {
+                    what: "write parent",
+                    when: "after authorization",
+                })
+            }
+        }
+        Err(error) => Err(PatchError::io("write parent creation refused")(error)),
+    }
+}
+
 fn destination(root: &Path, requested: &str) -> Result<PathBuf, PatchError> {
     if requested.len() > 256 {
         return Err(PatchError::Exceeds {
@@ -418,7 +425,7 @@ fn destination(root: &Path, requested: &str) -> Result<PathBuf, PatchError> {
             bound: "256 bytes",
         });
     }
-    create_target(root, requested, false).map_err(PatchError::from)
+    create_target(root, requested, false, &[]).map_err(PatchError::from)
 }
 
 pub(super) fn source(root: &Path, requested: &str, expected: &str) -> Result<PathBuf, PatchError> {

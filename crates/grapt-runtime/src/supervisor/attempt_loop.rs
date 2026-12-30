@@ -104,6 +104,9 @@ where
     let tool_drain = timing
         .as_ref()
         .map(|context| context.span(grapt_types::timing::TimingStage::ToolDrain));
+    // No more calls can start. Release reservations for incomplete inputs
+    // after the non-clean exit path has stopped admission and aborted tools.
+    io.finish_inputs();
     state.join_tools(&mut io, provider_ending.is_ok()).await;
     state.settle_tools(&mut io).await;
     drop(tool_drain);
@@ -401,6 +404,7 @@ impl<O: AttemptOwner> AttemptState<O> {
             }
             return Ok(false);
         }
+        io.observe_input(&fragment);
         let hosted_terminal = self.capture_hosted_terminal(&fragment)?;
         self.record_provider_terminal(&fragment);
         let launch = match self.prepare_tool(&fragment) {

@@ -73,6 +73,13 @@ impl EditQueue {
 }
 
 impl ToolRunner for PermissionToolRunner {
+    fn file_access(&self, tool: &str) -> grapt_runtime::supervisor::FileAccess {
+        let vocabulary = self.vocabulary_for_call(false);
+        grapt_runtime::supervisor::FileAccess::canonical(
+            vocabulary.canonical_for(tool).unwrap_or(tool),
+        )
+    }
+
     fn is_composition(&self, tool: &str) -> bool {
         tool == EXECUTE_TOOL
     }

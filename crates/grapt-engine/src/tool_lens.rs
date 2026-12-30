@@ -942,6 +942,58 @@ mod tests {
     }
 
     #[test]
+    fn patch_fallback_uses_one_language_on_every_current_wire(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let mut apply = def("apply_patch");
+        apply.input_format = ToolInputFormat::Text {
+            grammar: "start: PATCH".into(),
+        };
+        apply.description = Some("Apply *** Begin Patch ... *** End Patch text.".into());
+        apply.input_schema = r#"{"type":"object","additionalProperties":false,"required":["input"],"properties":{"input":{"type":"string","minLength":1}}}"#.into();
+        for (id, version) in [
+            (LensId::Canonical, LensVersion::V2),
+            (LensId::OpenAi, LensVersion::V1),
+            (LensId::OpenAiShell, LensVersion::V1),
+            (LensId::Anthropic, LensVersion::V1),
+            (LensId::Google, LensVersion::V1),
+            (LensId::Google, LensVersion::V2),
+            (LensId::Muse, LensVersion::V1),
+        ] {
+            for family in [
+                ProtocolFamily::OpenAiResponses,
+                ProtocolFamily::OpenAiCompatible,
+            ] {
+                let caps = wire_capabilities(family, true, false, false, false, true);
+                let lens = CompiledLens::compile_with_policy(
+                    LensPin::new(id, version, HostShell::PosixSh),
+                    &caps,
+                    vec![def("patch"), apply.clone()],
+                    LensDropPolicy {
+                        allow_edit_write: false,
+                        ..LensDropPolicy::allow_all()
+                    },
+                )?;
+                assert_eq!(lens_names(&lens), ["apply_patch"]);
+                assert!(lens.vocabulary().offers_wire("apply_patch"));
+                let patch = &lens.definitions()[0];
+                if caps.freeform_text_tools {
+                    assert_eq!(patch, &apply);
+                } else {
+                    assert_eq!(patch.input_format, ToolInputFormat::Json);
+                    assert_eq!(patch.input_schema, apply.input_schema);
+                    let description = patch.description.as_deref().ok_or("patch guidance")?;
+                    assert!(
+                        description.contains("input field")
+                            && description.contains("*** Begin Patch")
+                    );
+                    assert!(!description.contains("FREEFORM"));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn vocabulary_reserves_wire_and_canonical_names_case_insensitively(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let vocab = LensVocabulary::from_pairs([("read", "Read"), ("edit", "Edit")])?;
@@ -1246,7 +1298,7 @@ mod tests {
         )?;
         assert_eq!(
             lens_names(&openai_compat_eph),
-            vec!["read", "edit", "write", "patch", "shell", "glob", "grep", "list"]
+            vec!["read", "apply_patch", "shell", "glob", "grep", "list"]
         );
         Ok(())
     }

@@ -1,12 +1,8 @@
-//! Where a write may create its file: a missing parent points to the shell,
-//! any other parent failure keeps its real cause.
-
+//! Workspace creation plans and parent refusals.
 use super::*;
 
-/// Read failures point to existing entries; write failures still name the missing parent.
 #[test]
-fn a_missing_read_points_to_its_parent_and_a_missing_write_parent_to_the_shell(
-) -> Result<(), String> {
+fn missing_read_reports_parent_and_write_creates_it_after_preflight() -> Result<(), String> {
     let scratch = scratch_dir("missing-file")?;
     let root = &scratch.0;
     let read = call(
@@ -21,22 +17,53 @@ fn a_missing_read_points_to_its_parent_and_a_missing_write_parent_to_the_shell(
             && !read.contains("use write"),
         "{read}"
     );
-    let write = call(
-        root,
-        WRITE_TOOL,
-        serde_json::json!({"path":"docs/DIAGNOSIS.md","content":"x"}),
-    )
-    .err()
-    .ok_or("a file was written under a missing directory")?;
-    assert!(
-        write.contains("write parent directory docs does not exist"),
-        "{write}"
+    let value = serde_json::json!({"path":"a/b/c/file.txt","content":"x"});
+    prepare(root, WRITE_TOOL, &input(value.clone())?)?;
+    assert!(!root.join("a").exists());
+    assert_eq!(call(root, WRITE_TOOL, value)?["created"], true);
+    assert_eq!(
+        std::fs::read(root.join("a/b/c/file.txt")).map_err(|e| e.to_string())?,
+        b"x"
     );
     Ok(())
 }
 
-/// Finish-work review HOLD: an unreadable parent is not a missing one, so it
-/// must keep its real cause instead of sending the model to the shell.
+#[test]
+fn invalid_parents_are_refused_before_creation() -> Result<(), Box<dyn std::error::Error>> {
+    let scratch = scratch_dir("parent-refusal")?;
+    let root = &scratch.0;
+    let external = tempfile::tempdir()?;
+    std::fs::write(root.join("file"), "existing")?;
+    for path in [
+        "bad/../escape",
+        ".git/new/file",
+        "bad/.grapt/file",
+        "file/new/file",
+        &"bad/".repeat(66),
+        external.path().join("bad/file").to_str().ok_or("utf8")?,
+    ] {
+        let args = serde_json::json!({"path":path,"content":"x"});
+        assert!(call(root, WRITE_TOOL, args).is_err(), "{path}");
+    }
+    assert!(
+        !root.join("bad").exists()
+            && !root.join(".git").exists()
+            && !external.path().join("bad").exists()
+    );
+    #[cfg(unix)]
+    {
+        let args = input(serde_json::json!({"path":"link/new/file","content":"x"}))?;
+        let EffectTarget::Coding(target) = prepare(root, WRITE_TOOL, &args)?.target else {
+            return Err("write target".into());
+        };
+        std::os::unix::fs::symlink(external.path(), root.join("link"))?;
+        assert!(prepare(root, WRITE_TOOL, &args).is_err());
+        assert!(run(root, &private(root)?, &target, &args).is_err());
+        assert!(!external.path().join("new").exists());
+    }
+    Ok(())
+}
+
 #[cfg(unix)]
 #[test]
 fn an_unreadable_write_parent_keeps_its_cause_unlike_a_missing_one() -> Result<(), String> {
@@ -45,17 +72,12 @@ fn an_unreadable_write_parent_keeps_its_cause_unlike_a_missing_one() -> Result<(
     let root = &scratch.0;
     let docs = root.join("docs");
     std::fs::create_dir_all(docs.join("hidden")).map_err(|error| error.to_string())?;
-    let missing = call(
+    call(
         root,
         WRITE_TOOL,
         serde_json::json!({"path":"docs/absent/NOTE.md","content":"x"}),
-    )
-    .err()
-    .ok_or("a file was written under a missing directory")?;
-    assert!(
-        missing.contains("write parent directory docs/absent does not exist; create it first"),
-        "{missing}"
-    );
+    )?;
+    assert!(docs.join("absent/NOTE.md").is_file());
     std::fs::set_permissions(&docs, std::fs::Permissions::from_mode(0o000))
         .map_err(|error| error.to_string())?;
     // The counterexample needs a real PermissionDenied (a privileged runner

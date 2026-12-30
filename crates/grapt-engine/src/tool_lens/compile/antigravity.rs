@@ -20,7 +20,7 @@ pub(super) fn specialize(def: &mut ToolDefinition, tool: &str, posix: bool, back
         WRITE_TOOL => {
             properties.insert("Overwrite".into(), json!({"type":"boolean",
                 "description":"Default false. Set true to request replacement of an existing file, subject to fs.overwrite permission."}));
-            "Write UTF-8 Content to Path. The parent directory must exist. Creates a new file unless Overwrite=true requests replacement with fs.overwrite permission. No symlinks or traversal."
+            "Write UTF-8 Content to Path. Creates up to 64 missing workspace directories. External parents must exist. Creates a new file unless Overwrite=true requests replacement with fs.overwrite permission. No symlinks or traversal."
         }
         SHELL_TOOL if !posix && !background => {
             properties.remove("run_in_background");

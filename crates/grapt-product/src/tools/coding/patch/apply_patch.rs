@@ -7,7 +7,7 @@ use grapt_tools::local::patch::{parse_patch, updated, Hunk};
 
 pub(super) mod filesystem;
 
-pub(in crate::tools) const DESCRIPTION: &str = "Apply *** Begin Patch ... *** End Patch text with Add/Update/Delete File, optional Move to and @@ contexts. FREEFORM, not JSON; function-only providers use input. Workspace only; ≤ 16 hunks/64 new directories/256 KiB. Adds overwrite; moves may replace destinations. Snapshots rechecked after permission.";
+pub(in crate::tools) const DESCRIPTION: &str = "Apply *** Begin Patch ... *** End Patch text with Add/Update/Delete File, optional Move to and @@ contexts. Workspace only; ≤ 16 hunks/64 new directories/256 KiB. Adds overwrite; moves may replace destinations. Snapshots rechecked after permission.";
 
 #[derive(Debug, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]

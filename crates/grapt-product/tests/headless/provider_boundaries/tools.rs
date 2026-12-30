@@ -99,3 +99,45 @@ fn split_tool_identity_is_handled_or_explicitly_refused() {
     split_announcement("responses-split-tool", Route::Responses);
     split_announcement("anthropic-split-tool", Route::Anthropic);
 }
+
+#[test]
+fn text_and_function_patch_calls_publish_identical_bytes() -> Result<(), Box<dyn std::error::Error>>
+{
+    let _journey = process_journey_custody();
+    let patch = "*** Begin Patch\n*** Add File: nested/added.txt\n+same bytes\n*** End Patch";
+    let json_call = raw(vec![
+        value!({"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_patch","type":"function",
+            "function":{"name":"apply_patch","arguments": value!({"input":patch}).to_string()}}]}}]}),
+        value!({"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}),
+    ]);
+    let native = Script::Raw(apply_patch::custom_patch_stream(patch, false));
+    for (route, kind, call) in [
+        (Route::Compatible, "function", json_call),
+        (Route::Responses, "custom", native),
+    ] {
+        let root = root(&format!("patch-{kind}"));
+        let _cleanup = terminal_coordination::RootCleanup(root.clone());
+        route.configure(&root);
+        unattended(&root);
+        let provider = ProviderFixture::start(vec![call, route.success()]);
+        let mut child = spawn(&root, provider.address);
+        let address = await_ready(&root, &mut child);
+        let session = create(address);
+        route.select(address, &session);
+        prompt(address, &session, "msg_patch", "apply the change");
+        permission_residuals::wait_session_idle(address, &session);
+        assert_eq!(fs::read(root.join("nested/added.txt"))?, b"same bytes\n");
+        let request: Value = serde_json::from_str(&locked(&provider.bodies)[0])?;
+        let tools = request["tools"].as_array().ok_or("tools")?;
+        let tool = tools
+            .iter()
+            .find(|t| t["name"] == "apply_patch" || t["function"]["name"] == "apply_patch")
+            .ok_or("apply_patch")?;
+        assert_eq!(tool["type"], kind);
+        assert!(!tools
+            .iter()
+            .any(|t| t["name"] == "patch" || t["function"]["name"] == "patch"));
+        child.stop_after_witness(&root);
+    }
+    Ok(())
+}

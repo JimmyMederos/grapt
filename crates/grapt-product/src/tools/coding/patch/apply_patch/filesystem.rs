@@ -262,7 +262,7 @@ impl<'a> Planner<'a> {
     fn parents(&mut self, missing: Vec<PathBuf>) -> Result<(), PatchError> {
         for path in missing {
             if self.directories.insert(path.clone()) {
-                if self.directories.len() > 64 {
+                if self.directories.len() > MAX_NEW_DIRECTORIES {
                     return Err(PatchError::Exceeds {
                         what: "patch",
                         bound: "64 new parent directories",

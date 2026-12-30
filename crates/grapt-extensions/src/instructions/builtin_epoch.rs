@@ -318,17 +318,16 @@ impl ToolSlots {
     }
 }
 
-/// `apply_patch` is offered only on routes that take freeform tools.
 const OPENAI_TOOLS: &str = "\
 - Prefer the offered search and file tools (glob, grep, list, read) for exploring. Use exec_command and write_stdin (or shell when offered) for builds, tests, git, and project commands.
-- Read the relevant section of a file before modifying it. Create, change, or remove files with apply_patch on freeform routes, or with the offered edit, write, or patch tool.
+- Read the relevant section of a file before modifying it. Create, change, or remove files with apply_patch when offered, or use the available editing tools.
 - Use read (or view_image when offered) for local images. When offered, use skill for specialized instructions, lsp for exact symbol lookups, web_fetch for external docs, memory for durable project facts, and read_history for earlier turns.";
 
 /// The lens drops the search and file tools unless policy or Plan mode
 /// withholds `exec_command`, so none of them is named.
 const OPENAI_SHELL_TOOLS: &str = "\
 - Use exec_command and write_stdin (or shell when offered) to inspect files, search the repository, and run builds, tests, git, and project commands. When dedicated search and file tools are offered, prefer them for exploring.
-- Read the relevant section of a file before modifying it. Create, change, or remove files with apply_patch on freeform routes, or with the offered file-editing tool.
+- Read the relevant section of a file before modifying it. Create, change, or remove files with apply_patch when offered, or use the available editing tools.
 - When offered, use view_image for local images, skill for specialized instructions, lsp for exact symbol lookups, web_fetch for external docs, memory for durable project facts, and read_history for earlier turns.";
 
 /// `google@2` reads by line range, and replaces every match or an existing
@@ -336,7 +335,7 @@ const OPENAI_SHELL_TOOLS: &str = "\
 fn antigravity_tools(shell: &str) -> String {
     format!("\
 - Prefer dedicated tools over {shell} for exploring and editing: glob finds files by name, grep searches contents (regex=true for patterns), list shows one directory, and read_file (Path, optional StartLine and EndLine) reads text and local images. Use {shell} for builds, tests, git, and project commands.
-- Read the relevant section of a file before modifying it. Use edit_file (Path, Target, Replacement) for exact replacements; Target must match once unless ReplaceAll=true. Use write_file (Path, Content) to create a new file, ensuring its parent directory exists first; set Overwrite=true to replace an existing file.
+- Read the relevant section of a file before modifying it. Use edit_file (Path, Target, Replacement) for exact replacements; Target must match once unless ReplaceAll=true. Use write_file (Path, Content) to create a new file; set Overwrite=true to replace an existing file.
 - When offered, use skill for specialized instructions, lsp for exact symbol lookups, web_fetch for external docs, memory for durable project facts, and read_history for earlier turns.")
 }
 
@@ -370,7 +369,7 @@ impl NativeNames {
         } = self;
         format!("\
 - Prefer dedicated tools over {shell} for exploring and editing: {glob} finds files by name, {grep} searches contents (regex=true for patterns), {list} shows one directory, and {read} reads UTF-8 text and local images. Use {shell} for builds, tests, git, and project commands.
-- Read the relevant section of a file before modifying it. Use {edit} ({path}, {old}, {new}) for one exact replacement with enough context in {old} to make it unique; use {write} ({path}, content) to create a new file or replace a whole file, ensuring its parent directory exists first.
+- Read the relevant section of a file before modifying it. Use {edit} ({path}, {old}, {new}) for one exact replacement with enough context in {old} to make it unique; use {write} ({path}, content) to create a new file or replace a whole file.
 - When offered, use skill for specialized instructions, lsp for exact symbol lookups, {web_fetch} for external docs, memory for durable project facts, and read_history for earlier turns.")
     }
 }

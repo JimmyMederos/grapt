@@ -1072,3 +1072,84 @@ fn auto_refuses_mutating_workaround_after_rejection_in_same_turn() {
         run.stderr
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn same_response_edits_and_checks_follow_file_dependencies(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use serde_json::json as value;
+    use skill_activation::{tool_call, tool_call_frames as frame};
+    let _journey = process_journey_custody();
+    let root = root("ordered-checks");
+    prepare(&root, 200_000);
+    unattended(&root);
+    let workspace = tempfile::tempdir()?;
+    fs::write(workspace.path().join("source.txt"), "original")?;
+    let config = root.join("grapt.jsonc");
+    let mut settings: serde_json::Value = serde_json::from_slice(&fs::read(&config)?)?;
+    let delay = "import json,sys,time; v=json.load(sys.stdin); time.sleep(0.4 if v['tool_use_id']=='call_first' else 0)";
+    settings["hook_commands"] = value!({"delay":{"command":[lifecycle_hooks::python()?,"-I","-c",delay],"timeout_ms":10000}});
+    settings["hooks"] = value!({"PreToolUse":["delay"]});
+    fs::write(config, serde_json::to_vec(&settings)?)?;
+    let edit = |id, path: &str, old: &str, new: &str| {
+        let args = value!({"path":path,"old_text":old,"new_text":new});
+        frame(id, "edit", args)
+    };
+    let generate = "sleep 0.3 && printf generated > generated.txt";
+    let calls = edit("call_first", "source.txt", "original", "edited")
+        + &frame("call_cat", "shell", value!({"command":"cat source.txt"}))
+        + &frame("call_read", "read", value!({"path":"source.txt"}))
+        + &frame("call_generate", "shell", value!({"command":generate}))
+        + &edit("call_edit", "generated.txt", "generated", "verified")
+        + &edit("call_miss", "source.txt", "absent", "wrong")
+        + &tool_call(
+            "call_final",
+            "shell",
+            value!({"command":"cat generated.txt"}),
+        );
+    let provider = ProviderFixture::start(vec![Script::Raw(calls), Script::Success]);
+    let mut child = spawn(&root, provider.address);
+    let address = await_ready(&root, &mut child);
+    let session = create_in(address, workspace.path());
+    finish_prompt(prompt(address, &session));
+    permission_residuals::wait_session_idle(address, &session);
+    for (call, expected) in [
+        ("call_cat", "edited"),
+        ("call_read", "edited"),
+        ("call_final", "verified"),
+    ] {
+        let result = output(&provider, call);
+        assert!(result.contains(expected), "{call}: {result}");
+    }
+    assert_eq!(
+        fs::read_to_string(workspace.path().join("generated.txt"))?,
+        "verified"
+    );
+    finish(child, &root);
+    Ok(())
+}
+
+#[test]
+fn rejecting_nested_write_leaves_no_directories() {
+    let _journey = process_journey_custody();
+    let root = root("reject-write-parents");
+    prepare(&root, 200_000);
+    profile(&root, "author");
+    let provider = ProviderFixture::start(vec![
+        input(
+            "call_nested",
+            "write",
+            serde_json::json!({"path":"missing/inner/grapt.json","content":"{}"}),
+        ),
+        Script::Success,
+    ]);
+    let (child, address, _approver, session) = start_attached(&root, &provider);
+    let running = prompt(address, &session);
+    let ask = pending(address, &session, "call_nested");
+    assert!(!root.join("missing").exists());
+    reply(address, &session, &ask, "reject");
+    finish_prompt(running);
+    permission_residuals::wait_session_idle(address, &session);
+    assert!(!root.join("missing").exists());
+    finish(child, &root);
+}

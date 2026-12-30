@@ -932,3 +932,70 @@ mod ending_precedence {
         assert_eq!(ending.cause(), None);
     }
 }
+
+struct ConcurrentReads(Arc<tokio::sync::Barrier>);
+
+impl ToolRunner for ConcurrentReads {
+    fn run(
+        &self,
+        _call: ToolCallId,
+        tool: String,
+        _input: crate::BoundedToolInput,
+    ) -> BoxFuture<'static, ToolTerminalOutcome> {
+        let barrier = self.0.clone();
+        Box::pin(async move {
+            if tool == "edit" {
+                return ToolTerminalOutcome::Failed {
+                    reason: ToolFailureReason::AuthorityUnavailable,
+                    detail: None,
+                };
+            }
+            barrier.wait().await;
+            ToolTerminalOutcome::Completed { output: None }
+        })
+    }
+}
+
+#[tokio::test]
+async fn three_reads_overlap_even_after_a_refused_edit() {
+    for refused in [false, true] {
+        let mut script = Vec::new();
+        if refused {
+            script.push(tool_call(
+                call_named("refused"),
+                "edit",
+                ToolExecution::Local,
+            ));
+        }
+        for id in ["first", "second", "third"] {
+            script.push(tool_call(call_named(id), "read", ToolExecution::Local));
+        }
+        script.push(ProviderTerminal {
+            finish: FinishReason::ToolCalls,
+            usage: None,
+            state: AdapterState::none(),
+        });
+        let (tx, rx) = watch::channel(None);
+        let run = run_attempt(
+            attempt("att_parallel_reads"),
+            move || ScriptedReader(script.into_iter()),
+            Arc::new(ConcurrentReads(Arc::new(tokio::sync::Barrier::new(3)))),
+            RecordingOwner::new(),
+            tx,
+            rx,
+            DrainResidency::new().token(),
+            quiet_step(),
+        );
+        let result = tokio::time::timeout(std::time::Duration::from_secs(3), run).await;
+        assert!(matches!(
+            result,
+            Ok((
+                _,
+                AttemptReport {
+                    outcome: StepOutcome::Ended { .. },
+                    ..
+                }
+            ))
+        ));
+    }
+}
