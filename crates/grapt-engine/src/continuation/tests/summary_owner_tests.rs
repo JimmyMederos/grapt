@@ -155,6 +155,8 @@ async fn rejected_summary_retains_bounded_content_and_reported_terminal_usage() 
         .map_err(|e| e.reason)?;
     commit_too_many_compaction_states(&mut owner).await?;
     assert_eq!(owner.rejection(), Some(Rejection::TooManyItems));
+    let over = crate::continuation::retained::MAX_COMPACTION_ITEMS + 1;
+    assert_eq!(owner.compaction_items(), over);
     assert_eq!(
         owner.compaction_states().len(),
         crate::continuation::retained::MAX_COMPACTION_ITEMS

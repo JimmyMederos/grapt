@@ -212,9 +212,12 @@ impl ContextAdmission {
     ) -> Result<Option<grapt_types::CompactionTrigger>, ContextAdmissionRefusal> {
         use crate::continuation::admission;
         let budget = budget.ok_or(ContextFailure::CompactionFailed)?;
+        // A count too small to be the request it reports sizes nothing here:
+        // neither the next request, the ceiling nor a compaction's own call.
         let confirmed = durable
             .confirmed
-            .map_err(ContextAdmissionRefusal::confirmed_usage_unavailable)?;
+            .map_err(ContextAdmissionRefusal::confirmed_usage_unavailable)?
+            .map(|usage| self.accounting.credible_usage(usage));
         // A compacted/rebuilt context no longer contains the old request;
         // its pre-compaction usage must not trigger another compaction.
         let context_usage = confirmed
@@ -263,7 +266,7 @@ impl ContextAdmission {
         });
         let reserve = admission::output_reserve(&planned.request, budget);
         let decided = self.decide(judged, context_usage, durable.compactable, reserve, budget);
-        self.report_reasoning_omission(matches!(decided, Ok(Some(_))));
+        self.report_reasoning_omission(&decided);
         decided
     }
 
@@ -325,29 +328,34 @@ impl ContextAdmission {
         Ok((!admission::fits(judged, reserve, budget)).then_some(trigger))
     }
 
-    /// Say that this request could not carry its newest reasoning, and
-    /// whether it compacts for it or goes out without it.
-    fn report_reasoning_omission(&self, compacts: bool) {
+    /// Say that this request could not carry its newest reasoning, and whether
+    /// it compacts for it, goes out without it or was refused. A refused one
+    /// never ran without its reasoning, so it is not counted.
+    fn report_reasoning_omission(
+        &self,
+        decided: &Result<Option<grapt_types::CompactionTrigger>, ContextAdmissionRefusal>,
+    ) {
         let Some(omitted) = self.reasoning_omitted else {
             return;
         };
-        let count = self.accounting.reasoning_omitted();
+        let outcome = match decided {
+            Ok(Some(_)) => "compacting",
+            Ok(None) => "sending without it",
+            Err(_) => "refused",
+        };
+        let count = (decided.is_ok()).then(|| self.accounting.count_reasoning_omission());
         let session = self.accounting.session().map_or("none", |id| id.as_str());
         tracing::warn!(
             session,
             items = omitted.items,
             bytes = omitted.bytes,
             count,
-            compacts,
+            outcome,
             "reasoning replay saturated"
         );
-        let outcome = if compacts {
-            "compacting"
-        } else {
-            "sending without it"
-        };
         crate::diagnostics::report(format!(
-            "session {session}: reasoning_replay_saturated={omitted} count={count}; {outcome}"
+            "session {session}: reasoning_replay_saturated={omitted}{}; {outcome}",
+            count.map_or_else(String::new, |count| format!(" count={count}"))
         ));
     }
 

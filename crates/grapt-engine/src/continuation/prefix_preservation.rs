@@ -14,7 +14,7 @@ use grapt_session::AssistantMessage;
 use super::admission;
 use super::rows::{
     context_item_sizes, ContextBytes, MAX_CONTEXT_BYTES, MAX_CONTEXT_IMAGE_BYTES,
-    MAX_CONTEXT_ITEMS, MAX_REQUEST_IMAGES,
+    MAX_CONTEXT_ITEMS, MAX_REASONING_REPLAY_BYTES, MAX_REQUEST_IMAGES,
 };
 
 /// Default share of the usable input budget a preserved warm prefix may occupy
@@ -34,6 +34,12 @@ pub const MAX_PRESERVED_PREFIX_BYTES: usize = MAX_CONTEXT_BYTES / 2;
 /// well within [`MAX_CONTEXT_IMAGE_BYTES`].
 pub const MAX_PRESERVED_PREFIX_IMAGE_BYTES: usize = MAX_CONTEXT_IMAGE_BYTES / 2;
 
+/// Hard ceiling on the Responses reasoning a preserved prefix carries. A
+/// request replays a bounded amount, oldest first, and compacts when the
+/// newest no longer fits: a prefix holding most of it would leave the next
+/// steps no room and compact again at once.
+pub const MAX_PRESERVED_REASONING_BYTES: usize = MAX_REASONING_REPLAY_BYTES / 2;
+
 /// Minimum compacted middle bytes `[prefix_end..from)` required so preserving
 /// a warm prefix never starves real summaries of progress.
 pub const MIN_COMPACTED_MIDDLE_BYTES: usize = 2_048;
@@ -44,6 +50,7 @@ pub struct PrefixBudget {
     pub max_units: usize,
     pub max_bytes: usize,
     pub max_image_bytes: usize,
+    pub max_reasoning_bytes: usize,
     pub max_items: usize,
     pub min_compacted_bytes: usize,
 }
@@ -62,9 +69,36 @@ impl PrefixBudget {
             max_units,
             max_bytes: MAX_PRESERVED_PREFIX_BYTES,
             max_image_bytes: MAX_PRESERVED_PREFIX_IMAGE_BYTES,
+            max_reasoning_bytes: MAX_PRESERVED_REASONING_BYTES,
             max_items: MAX_PRESERVED_PREFIX_ITEMS,
             min_compacted_bytes: MIN_COMPACTED_MIDDLE_BYTES,
         }
+    }
+
+    /// Whether a prefix of `items` items costing this much is over a limit.
+    const fn exceeded(
+        &self,
+        units: usize,
+        sizes: ContextBytes,
+        reasoning: usize,
+        items: usize,
+    ) -> bool {
+        units > self.max_units
+            || sizes.text > self.max_bytes
+            || sizes.images > self.max_image_bytes
+            || sizes.image_count > MAX_REQUEST_IMAGES / 2
+            || reasoning > self.max_reasoning_bytes
+            || items > self.max_items
+    }
+}
+
+/// The Responses reasoning `item` replays, in bytes.
+fn reasoning_bytes(item: &CodexInputItem) -> usize {
+    match item {
+        CodexInputItem::ProviderReplay(replay) if replay.is_responses_reasoning() => {
+            replay.byte_len()
+        }
+        _ => 0,
     }
 }
 
@@ -164,6 +198,7 @@ pub fn plan_preserved_prefix(
     let mut prefix_max_seq: Option<u64> = None;
     let mut prefix_sizes = ContextBytes::default();
     let mut prefix_units = 0usize;
+    let mut prefix_reasoning = 0usize;
     let mut kept_removable_bytes = 0usize;
 
     for (index, (seq, item)) in input.positioned.iter().enumerate() {
@@ -174,6 +209,7 @@ pub fn plan_preserved_prefix(
         let item_sizes = context_item_sizes(item);
         let item_bytes = item_sizes.total();
         prefix_sizes = prefix_sizes.saturating_add(item_sizes);
+        prefix_reasoning = prefix_reasoning.saturating_add(reasoning_bytes(item));
         let charge = admission::item_charge(item).map_err(PrefixPlanError::ChargeFailed)?;
         let item_units = usize::try_from(charge).map_err(PrefixPlanError::ChargeOutOfRange)?;
         prefix_units = prefix_units.saturating_add(item_units);
@@ -183,11 +219,9 @@ pub fn plan_preserved_prefix(
             }
         }
 
-        if prefix_units > input.budget.max_units
-            || prefix_sizes.text > input.budget.max_bytes
-            || prefix_sizes.images > input.budget.max_image_bytes
-            || prefix_sizes.image_count > MAX_REQUEST_IMAGES / 2
-            || count > input.budget.max_items
+        if input
+            .budget
+            .exceeded(prefix_units, prefix_sizes, prefix_reasoning, count)
         {
             break;
         }

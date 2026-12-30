@@ -468,6 +468,11 @@ fn finish<S: ExposedStore>(
             },
         )?;
     let tail_first_user = window.first_user();
+    // A prefix this request does not carry left nothing out of it.
+    let reasoning_omitted = match preserved_ctx.reasoning_omitted {
+        Some(prefix) => Some(prefix.beside(reasoning_omitted)),
+        None => reasoning_omitted,
+    };
     Ok(RequestContext {
         current_input: window.current_input,
         child_input: child_input.filter(|input| {

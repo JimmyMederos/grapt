@@ -4,10 +4,10 @@ use super::{estimate, input, item_charge, Calibration, TargetKey};
 use grapt_provider::{CodexInputItem, ProviderRequest, RequestEncoding};
 use grapt_types::ContextFailure;
 
-/// A request's local units, with the opaque provider replay it carries
-/// ([`grapt_provider::ProviderReplay::is_opaque`]) apart from the rest. Only
-/// the rest is text a tokens-per-byte ratio describes: replay is encrypted or
-/// signed state, charged by its own density.
+/// A request's local units, with the encrypted and signed bytes of the
+/// provider replay it carries ([`grapt_provider::ProviderReplay::opaque_len`])
+/// apart from the rest. Only the rest is text a tokens-per-byte ratio
+/// describes, thinking a signature stands beside included.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct Units {
     pub(super) text: u64,
@@ -16,15 +16,7 @@ pub(super) struct Units {
 
 impl Units {
     pub(super) fn of(request: &ProviderRequest) -> Result<Self, ContextFailure> {
-        let opaque =
-            input(request)
-                .iter()
-                .filter(|item| opaque(item))
-                .try_fold(0u64, |units, item| {
-                    units
-                        .checked_add(item_charge(item)?)
-                        .ok_or(ContextFailure::CompactionFailed)
-                })?;
+        let opaque = input(request).iter().map(opaque_units).sum();
         Ok(Self {
             text: estimate(request)?.saturating_sub(opaque),
             opaque,
@@ -55,22 +47,24 @@ impl Units {
     }
 }
 
-fn opaque(item: &CodexInputItem) -> bool {
-    matches!(item, CodexInputItem::ProviderReplay(replay) if replay.is_opaque())
+fn opaque_units(item: &CodexInputItem) -> u64 {
+    match item {
+        CodexInputItem::ProviderReplay(replay) => replay.opaque_len() as u64,
+        _ => 0,
+    }
 }
 
 /// What `items` add to an uncalibrated count, as [`Units::uncalibrated`]
 /// charges them inside a request.
 pub fn uncalibrated_units(items: &[CodexInputItem]) -> Result<u64, ContextFailure> {
     items.iter().try_fold(0u64, |units, item| {
-        let charge = item_charge(item)?;
-        let charge = if opaque(item) {
-            grapt_provider::opaque_tokens(charge)
-        } else {
-            charge
+        let opaque = opaque_units(item);
+        let item = Units {
+            text: item_charge(item)?.saturating_sub(opaque),
+            opaque,
         };
         units
-            .checked_add(charge)
+            .checked_add(item.uncalibrated())
             .ok_or(ContextFailure::CompactionFailed)
     })
 }
@@ -119,31 +113,23 @@ impl Prior {
     }
 }
 
-/// The last request its provider answered with an input count. A later
-/// request sent and never answered (a dropped connection, a server error, an
-/// interrupt) says nothing about size, so this one stands until another
-/// answer replaces it, and still counts whatever repeats it.
+/// The last request its provider answered with a plausible input count. A
+/// later request sent and never answered (a dropped connection, a server
+/// error, an interrupt), or answered with a count too small for it, says
+/// nothing about size, so this one stands until another answer replaces it,
+/// and still counts whatever repeats it.
 #[derive(Debug, Clone)]
 pub(super) struct Anchor {
     pub(super) prior: Prior,
-    pub(super) confirmed: u64,
+    /// The confirmed count, and what it says of any other request.
+    pub(super) calibration: Calibration,
 }
 
 impl Anchor {
-    /// `None` for a zero count, which no request with content measures.
+    /// `None` when `confirmed` cannot be all of `prior`'s input.
     pub(super) fn new(prior: Prior, confirmed: u64) -> Option<Self> {
-        (confirmed > 0).then_some(Self { prior, confirmed })
-    }
-
-    /// The calibration this answer measures. The confirmed count includes
-    /// what the provider charged for opaque replay, which it reports with no
-    /// split, so the ratio carries that charge and remembers how much replay
-    /// stood beside the text ([`Calibration::request_tokens`]). Counting
-    /// replay bytes as text instead would read a megabyte of it beside a
-    /// small count as an implausible report.
-    pub(super) fn calibration(&self) -> Option<Calibration> {
-        let Units { text, opaque } = self.prior.units;
-        Calibration::new(self.prior.target.clone(), self.confirmed, text)
-            .map(|calibration| calibration.beside(opaque))
+        let Units { text, opaque } = prior.units;
+        let calibration = Calibration::new(prior.target.clone(), confirmed, text)?.beside(opaque);
+        Some(Self { prior, calibration })
     }
 }

@@ -38,6 +38,15 @@ impl ReasoningOmission {
         held.items = held.items.saturating_add(1);
         held.bytes = held.bytes.saturating_add(bytes);
     }
+
+    /// What the preserved prefix and the history after it left out together.
+    pub(in crate::continuation) fn beside(self, other: Option<Self>) -> Self {
+        let other = other.unwrap_or(Self { items: 0, bytes: 0 });
+        Self {
+            items: self.items.saturating_add(other.items),
+            bytes: self.bytes.saturating_add(other.bytes),
+        }
+    }
 }
 
 impl std::fmt::Display for ReasoningOmission {

@@ -511,7 +511,7 @@ fn pc_oversized_or_malformed_compaction_items_restore_as_named_reasons() {
     let refused = |bound, bytes, limit| {
         let oversize = CompactionOversize {
             bound,
-            bytes,
+            measured: bytes,
             limit,
         };
         Some(ReplayError::CompactionOversize(oversize))
@@ -774,5 +774,62 @@ fn switching_away_from_anthropic_drops_signed_thinking_and_keeps_the_turn(
     switched.drop_unreplayable_reasoning();
     assert_eq!(replays(&switched), 0);
     assert!(adapter(1).stage(switched).is_ok());
+    Ok(())
+}
+
+/// Thinking a signature stands beside is plain text the provider charges as
+/// text. Only the signature, encrypted content and redacted blocks are opaque.
+#[test]
+fn only_signatures_and_encrypted_content_are_opaque() -> Result<(), Box<dyn std::error::Error>> {
+    let (plain, sealed) = ("because ".repeat(1_000), "s".repeat(400));
+    let summary = [serde_json::json!({"type":"summary_text","text":plain})];
+    let mut reasoning = reasoning_item(&sealed);
+    reasoning["summary"] = summary.as_slice().into();
+    let model = anthropic_request().model().clone();
+    for (kind, fields) in [
+        (
+            "anthropic-thinking-v1",
+            serde_json::json!({"thinking":plain,"signature":sealed}),
+        ),
+        (
+            "anthropic-redacted-thinking-v1",
+            serde_json::json!({"data":sealed}),
+        ),
+        (
+            "bedrock-reasoning-v1",
+            serde_json::json!({"item":{"reasoningText":{"text":plain,"signature":sealed}}}),
+        ),
+        (
+            "bedrock-reasoning-v1",
+            serde_json::json!({"item":{"redactedContent":sealed}}),
+        ),
+        ("openai-reasoning-v1", serde_json::json!({"item":reasoning})),
+        (
+            "openai-compaction-v1",
+            serde_json::json!({"item":{"type":"compaction","id":"c","encrypted_content":sealed}}),
+        ),
+    ] {
+        let mut state = fields.clone();
+        state["kind"] = kind.into();
+        state["binding"] = vec![0u8; 32].into();
+        let replay = ProviderReplay::restore(
+            model.provider().clone(),
+            model.model().clone(),
+            None,
+            &state.to_string(),
+        )?;
+        assert_eq!(replay.opaque_len(), sealed.len(), "{kind}");
+        let text = replay.byte_len() - replay.opaque_len();
+        let has_text = fields.to_string().contains(&plain);
+        assert_eq!(text >= plain.len(), has_text, "{kind}: {text}");
+    }
+    // The encoded estimate discounts the signature alone.
+    let request = binding_input(false)?.request;
+    let encoding = crate::RequestEncoding::default();
+    let signature = "PC_SIGNED_SENTINEL".len() as u64;
+    assert_eq!(
+        encoding.estimate_tokens(&request)?,
+        encoding.estimate(&request)? - signature + opaque_tokens(signature)
+    );
     Ok(())
 }

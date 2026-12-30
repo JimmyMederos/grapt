@@ -111,10 +111,10 @@ impl ProductCompactor {
                 if !retained_prefix {
                     self.admission_diagnosis.restore_request(fallback_request);
                 }
-                let reason = if self.size_ceiling.is_some() {
-                    "too large".to_owned()
-                } else {
-                    reason.to_string()
+                let reason = match reason {
+                    ServerAttemptError::Oversize(_) => reason.to_string(),
+                    _ if self.size_ceiling.is_some() => "too large".to_owned(),
+                    _ => reason.to_string(),
                 };
                 crate::diagnostics::report(format!(
                     "session {}: compaction: path: se-summary; provider fallback: {reason}",
@@ -670,6 +670,10 @@ fn validated_compaction(
         }
     };
     if owner.rejection().is_some() {
+        if !searching {
+            let (items, limit) = (owner.compaction_items(), retained::MAX_COMPACTION_ITEMS);
+            CompactionOversize::check(CompactionBound::Count, items, limit)?;
+        }
         return Err(single(owner.rejection_reason()));
     }
     match outcome {
@@ -843,7 +847,7 @@ enum ServerAttemptError {
     Terminal(#[from] CompactionFailure),
     #[error("{0}")]
     ProviderRefused(&'static str),
-    /// Its items were refused for their size: which check, and by how much.
+    /// Its items were refused for their size or number: which check, and by how much.
     #[error("{0}")]
     Oversize(#[from] grapt_provider::CompactionOversize),
     #[error("{0}")]

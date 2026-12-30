@@ -361,7 +361,7 @@ impl DiagnosisSlot {
         let local = Units::of(request).ok()?;
         let tokens = match (measured, &state.calibration) {
             (Some(diagnosis), _) => diagnosis.estimate,
-            (None, Some(calibration)) => calibration.request_tokens(local).ok()?,
+            (None, Some(calibration)) => calibration.units_tokens(local).ok()?,
             (None, None) => bytes.max(local.total()),
         };
         let reserve = u64::from(super::output_reserve(request, budget));
@@ -543,7 +543,7 @@ impl DiagnosisSlot {
                 None => {
                     let units = Units::of(&request.request)?;
                     match (calibration, &encoding) {
-                        (Some(calibration), _) => calibration.request_tokens(units)?,
+                        (Some(calibration), _) => calibration.units_tokens(units)?,
                         (None, Some(encoding)) => encoded_tokens(encoding, &request.request)?,
                         (None, None) => units.uncalibrated(),
                     }

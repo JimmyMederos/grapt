@@ -121,7 +121,7 @@ fn record_unknown_effect(fixture: &Fixture, event_id: &str, call_id: &str) -> Re
     })?
 }
 
-fn promote_with_delivery(
+pub(super) fn promote_with_delivery(
     fixture: &Fixture,
     id: &str,
     text: &str,
@@ -370,7 +370,7 @@ async fn v5_warm_prefix_dedups_restarts_and_steps_down() -> Result<(), String> {
     Ok(())
 }
 
-fn target_for(
+pub(super) fn target_for(
     family: grapt_provider::ProtocolFamily,
     model: &str,
 ) -> Result<grapt_provider::CompactionTarget, String> {

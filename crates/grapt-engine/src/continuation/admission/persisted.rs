@@ -36,7 +36,8 @@ impl Calibration {
         }
         let measured = anchor.filter(|anchor| {
             let Units { text, opaque } = anchor.prior.units;
-            (anchor.confirmed, text, Some(opaque)) == (self.confirmed, self.estimated, self.opaque)
+            (anchor.calibration.confirmed, text, Some(opaque))
+                == (self.confirmed, self.estimated, self.opaque)
                 && anchor.prior.target.digest() == self.target.digest()
         });
         Some(TokenCalibration {
@@ -130,10 +131,7 @@ impl SessionCalibrations {
         let calibration = if exact {
             measured
         } else {
-            let Some(provisional) = measured.provisional(key) else {
-                return;
-            };
-            provisional
+            measured.provisional(key)
         };
         self.update(session, |held| {
             if held.calibration.is_none() {
@@ -148,7 +146,8 @@ impl SessionCalibrations {
     /// calibration. Admission folds it only when it plans the next request,
     /// so without this an execution's final measured call never calibrates
     /// anything a restart could keep. `confirmed` reads that attempt's input;
-    /// without one the last confirmed request stands.
+    /// without one, or with one too small to be all of it, the last confirmed
+    /// request stands.
     pub fn fold_last(
         &self,
         session: &SessionId,
@@ -167,10 +166,7 @@ impl SessionCalibrations {
         else {
             return;
         };
-        self.update(session, |held| {
-            held.calibration = anchor.calibration().or(held.calibration.take());
-            held.anchor = Some(anchor);
-        });
+        self.update(session, |held| held.confirm(anchor));
     }
 
     /// Write `session`'s calibration through `write` when it is new, its target

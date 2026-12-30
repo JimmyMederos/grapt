@@ -40,7 +40,7 @@ impl DiagnosisSlot {
         };
         let units = Units::of(request)?;
         let (count, basis) = match calibration {
-            Some(calibration) => (calibration.request_charge(units)?, "calibrated"),
+            Some(calibration) => (calibration.units_charge(units)?, "calibrated"),
             None => (
                 encoding
                     .as_ref()
@@ -89,7 +89,7 @@ impl DiagnosisSlot {
                         .calibration
                         .as_ref()
                         .map_or(Ok(suffix.uncalibrated()), |calibration| {
-                            calibration.suffix_tokens(suffix)
+                            calibration.units_tokens(suffix)
                         })?;
                     tokens
                         .checked_add(suffix)
@@ -223,7 +223,7 @@ impl DiagnosisSlot {
         )?;
         let units = Units::of(&request.request)?;
         let count = match (calibration, &encoding) {
-            (Some(calibration), _) => calibration.request_tokens(units)?,
+            (Some(calibration), _) => calibration.units_tokens(units)?,
             (None, _) if densest_when_uncalibrated => {
                 super::densest(&request.request, units.total())
             }

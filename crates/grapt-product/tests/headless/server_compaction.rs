@@ -94,6 +94,15 @@ struct Journey {
     log: String,
 }
 
+impl Journey {
+    /// One compaction committed, with a summary of `kind`.
+    #[track_caller]
+    fn compacted_once(&self, kind: &str) {
+        assert_eq!(self.compactions.len(), 1, "{}", self.history);
+        assert_eq!(self.compactions[0].0, kind, "{}", self.history);
+    }
+}
+
 fn journey(label: &str, compaction: serde_json::Value, scripts: Vec<Script>) -> Journey {
     journey_with_window(label, compaction, scripts, None)
 }
@@ -129,10 +138,7 @@ fn journey_with_guidance(
             _ => Vec::new(),
         })
         .collect();
-    for (_, file) in &reads {
-        fs::write(root.join(file), text_lines(b'x', READ_BYTES))
-            .unwrap_or_else(|error| panic!("read fixture write failed: {error}"));
-    }
+    write_reads(&root, reads.iter().map(|(_, file)| *file));
     let calls: Vec<&str> = reads.iter().map(|(call, _)| *call).collect();
     let provider = ProviderFixture::start_compacting(scripts);
     let mut child = spawn(&root, provider.address);
@@ -216,14 +222,33 @@ fn configure_compaction_journey(compaction: serde_json::Value, window: Option<u6
         )
         .unwrap_or_else(|error| panic!("listing write failed: {error}"));
     }
+    edit_config(root, |config| place_compaction(config, compaction));
+}
+
+fn edit_config(root: &Path, edit: impl FnOnce(&mut serde_json::Value)) {
     let path = root.join("grapt.jsonc");
     let mut config: serde_json::Value = serde_json::from_slice(
         &fs::read(&path).unwrap_or_else(|error| panic!("config read failed: {error}")),
     )
     .unwrap_or_else(|error| panic!("config decode failed: {error}"));
-    place_compaction(&mut config, compaction);
+    edit(&mut config);
     fs::write(&path, serde_json::to_vec(&config).unwrap_or_default())
         .unwrap_or_else(|error| panic!("config write failed: {error}"));
+}
+
+fn write_reads<'a>(root: &Path, files: impl IntoIterator<Item = &'a str>) {
+    for file in files {
+        fs::write(root.join(file), text_lines(b'x', READ_BYTES))
+            .unwrap_or_else(|error| panic!("read fixture write failed: {error}"));
+    }
+}
+
+fn open_store(root: &Path) -> rusqlite::Connection {
+    rusqlite::Connection::open_with_flags(
+        root.join("database.sqlite3"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap_or_else(|error| panic!("store open failed: {error}"))
 }
 
 struct DurableCompactions {
@@ -234,11 +259,7 @@ struct DurableCompactions {
 }
 
 fn read_durable_compactions(root: &Path, history: String) -> DurableCompactions {
-    let db = rusqlite::Connection::open_with_flags(
-        root.join("database.sqlite3"),
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )
-    .unwrap_or_else(|error| panic!("store open failed: {error}"));
+    let db = open_store(root);
     let mut query = db
         .prepare(
             "SELECT json_extract(data, '$.summary.kind'),
@@ -300,6 +321,17 @@ fn place_compaction(config: &mut serde_json::Value, mut compaction: serde_json::
     config["compaction"] = compaction;
 }
 
+/// A route that does not know the compaction trigger.
+fn unsupported() -> Script {
+    let body = r#"{"error":{"message":"compaction unsupported","type":"invalid_request_error"}}"#;
+    Script::Refused { status: 400, body }
+}
+
+/// The provider compacts, at the journeys' own limit.
+fn limited() -> serde_json::Value {
+    serde_json::json!({"model_auto_compact_token_limit": LIMIT, "server_side": true})
+}
+
 fn seed_read() -> Script {
     Script::reads_unmetered(READS.to_vec())
 }
@@ -329,8 +361,7 @@ fn provider_compaction_is_on_by_default_on_an_openai_route() {
         journey.bodies[1].contains("compaction_trigger"),
         "the default did not compact on the provider"
     );
-    assert_eq!(journey.compactions.len(), 1);
-    assert_eq!(journey.compactions[0].0, "providerBound");
+    journey.compacted_once("providerBound");
 }
 
 #[test]
@@ -356,8 +387,7 @@ fn manual_guidance_reaches_provider_compaction_without_entering_the_next_coding_
         "ProviderBound compaction did not rehydrate fallback verified evidence: {}",
         journey.bodies[3]
     );
-    assert_eq!(journey.compactions.len(), 1);
-    assert_eq!(journey.compactions[0].0, "providerBound");
+    journey.compacted_once("providerBound");
 }
 
 /// The legacy opt-out cannot disable the provider-first policy.
@@ -386,10 +416,7 @@ fn a_refused_default_provider_compaction_falls_back_and_the_turn_completes() {
         serde_json::json!({"model_auto_compact_token_limit": LIMIT}),
         vec![
             seed_read(),
-            Script::Refused {
-                status: 400,
-                body: r#"{"error":{"message":"compaction unsupported","type":"invalid_request_error"}}"#,
-            },
+            unsupported(),
             Script::SuccessText("## Objective\n- the seed was read"),
             Script::SuccessText("answered after compaction"),
         ],
@@ -399,8 +426,7 @@ fn a_refused_default_provider_compaction_falls_back_and_the_turn_completes() {
         journey.bodies[2].contains(SUMMARY_REQUEST),
         "Grapt did not fall back"
     );
-    assert_eq!(journey.compactions.len(), 1);
-    assert_eq!(journey.compactions[0].0, "clientReadable");
+    journey.compacted_once("clientReadable");
     assert!(
         journey.compactions[0].1.to_string().contains("fallback"),
         "the fallback reason was not recorded: {}",
@@ -421,7 +447,7 @@ fn a_refused_default_provider_compaction_falls_back_and_the_turn_completes() {
 fn provider_compaction_commits_its_item_and_the_next_request_carries_it() {
     let journey = journey(
         "sc-committed",
-        serde_json::json!({"model_auto_compact_token_limit": LIMIT, "server_side": true}),
+        limited(),
         vec![
             seed_read(),
             compaction_stream(),
@@ -462,8 +488,7 @@ fn provider_compaction_commits_its_item_and_the_next_request_carries_it() {
         "the compaction request offers the coding request's tools byte for byte"
     );
     assert!(!journey.bodies[1].contains(SUMMARY_REQUEST));
-    assert_eq!(journey.compactions.len(), 1);
-    assert_eq!(journey.compactions[0].0, "providerBound");
+    journey.compacted_once("providerBound");
     assert_eq!(journey.compactions[0].1["outcome"], "committed");
     assert_eq!(journey.compactions[0].1["inputTokens"], 19000);
     assert_eq!(
@@ -513,12 +538,7 @@ fn successive_provider_compactions_each_retain_past_the_prior_cut() {
         scripts.push(compaction_stream());
     }
     scripts.push(Script::SuccessText("answered after four compactions"));
-    let journey = journey_with_window(
-        "sc-successive",
-        serde_json::json!({"model_auto_compact_token_limit": LIMIT, "server_side": true}),
-        scripts,
-        Some(WINDOW),
-    );
+    let journey = journey_with_window("sc-successive", limited(), scripts, Some(WINDOW));
     assert_eq!(journey.bodies.len(), 9, "{}", journey.history);
     for compaction in [1, 3, 5, 7] {
         assert_eq!(
@@ -528,11 +548,7 @@ fn successive_provider_compactions_each_retain_past_the_prior_cut() {
             journey.history
         );
     }
-    let kinds: Vec<&str> = journey
-        .compactions
-        .iter()
-        .map(|(kind, _)| kind.as_str())
-        .collect();
+    let kinds: Vec<_> = journey.compactions.iter().map(|(kind, _)| kind).collect();
     assert_eq!(kinds, ["providerBound"; 4], "{}", journey.history);
     assert!(
         journey.froms.windows(2).all(|pair| pair[1] > pair[0]),
@@ -556,19 +572,8 @@ fn successive_provider_compactions_each_retain_past_the_prior_cut() {
 #[test]
 fn a_refused_or_itemless_provider_compaction_falls_back_with_its_reason() {
     for (label, compaction, reason) in [
-        (
-            "sc-refused",
-            Script::Refused {
-                status: 400,
-                body: r#"{"error":{"message":"compaction unsupported","type":"invalid_request_error"}}"#,
-            },
-            "refused",
-        ),
-        (
-            "sc-no-item",
-            Script::SuccessText("no compaction item"),
-            "no item",
-        ),
+        ("sc-refused", unsupported(), "refused"),
+        ("sc-no-item", Script::SuccessText("no compaction item"), "no item"),
         // The item arrives but the stream ends without completing.
         (
             "sc-interrupted",
@@ -582,6 +587,7 @@ fn a_refused_or_itemless_provider_compaction_falls_back_with_its_reason() {
         ("sc-oversize-envelope", padded_compaction_stream(), "oversize envelope: > 327680 bytes"),
         ("sc-oversize-item", sized_compaction_stream(&[262_144]), "oversize item: > 262144 bytes"),
         ("sc-oversize-total", sized_compaction_stream(&[140_000; 2]), "oversize total: > 262144 bytes"),
+        ("sc-too-many-items", sized_compaction_stream(&[64; 5]), "too many items: > 4"),
         // A valid item whose opaque state alone keeps the rebuilt coding
         // request over its ceiling is never committed.
         (
@@ -617,7 +623,7 @@ fn a_refused_or_itemless_provider_compaction_falls_back_with_its_reason() {
     ] {
         let journey = journey(
             label,
-            serde_json::json!({"model_auto_compact_token_limit": LIMIT, "server_side": true}),
+            limited(),
             vec![
                 seed_read(),
                 compaction,
@@ -658,27 +664,11 @@ fn after_a_restart_an_uncommitted_provider_compaction_is_not_retried() {
     let _journey = process_journey_custody();
     let root = root("sc-restart");
     prepare(&root, 120_000);
-    let path = root.join("grapt.jsonc");
-    let mut config: serde_json::Value = serde_json::from_slice(
-        &fs::read(&path).unwrap_or_else(|error| panic!("config read failed: {error}")),
-    )
-    .unwrap_or_else(|error| panic!("config decode failed: {error}"));
-    place_compaction(
-        &mut config,
-        serde_json::json!({"model_auto_compact_token_limit": LIMIT, "server_side": true}),
-    );
-    fs::write(&path, serde_json::to_vec(&config).unwrap_or_default())
-        .unwrap_or_else(|error| panic!("config write failed: {error}"));
-    for (_, file) in READS {
-        fs::write(root.join(file), text_lines(b'x', READ_BYTES))
-            .unwrap_or_else(|error| panic!("read fixture write failed: {error}"));
-    }
+    edit_config(&root, |config| place_compaction(config, limited()));
+    write_reads(&root, READS.map(|(_, file)| file));
     let provider = ProviderFixture::start_compacting(vec![
         seed_read(),
-        Script::Refused {
-            status: 400,
-            body: r#"{"error":{"message":"compaction unsupported","type":"invalid_request_error"}}"#,
-        },
+        unsupported(),
         Script::SuccessText("## Objective\n- the seed was read"),
         Script::SuccessText("answered after compaction"),
         Script::SuccessText("answered after restart"),
@@ -697,20 +687,11 @@ fn after_a_restart_an_uncommitted_provider_compaction_is_not_retried() {
     let address = await_ready(&root, &mut child);
     prompt(address, &session, "msg_sc_restart_two", "carry on");
     permission_residuals::wait_session_idle(address, &session);
-    let history = json(
-        address,
-        "GET",
-        &format!("/api/session/{session}/message"),
-        "",
-    )["data"]
-        .to_string();
+    let page = format!("/api/session/{session}/message");
+    let history = json(address, "GET", &page, "")["data"].to_string();
     child.stop_after_witness(&root);
     drop(child);
-    let db = rusqlite::Connection::open_with_flags(
-        root.join("database.sqlite3"),
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )
-    .unwrap_or_else(|error| panic!("store open failed: {error}"));
+    let db = open_store(&root);
     let kinds: Vec<String> = db
         .prepare("SELECT json_extract(data, '$.summary.kind') FROM event WHERE type = 'session.compaction.ended.2' ORDER BY seq")
         .and_then(|mut query| query.query_map([], |row| row.get(0)).and_then(|rows| rows.collect()))
@@ -724,11 +705,8 @@ fn after_a_restart_an_uncommitted_provider_compaction_is_not_retried() {
         .unwrap_or_else(|error| panic!("call count failed: {error}"));
     let bodies = locked(&provider.bodies).clone();
     process_fixture::cleanup(&root);
-    assert_eq!(
-        bodies.len(),
-        5,
-        "reads, refused trigger, Grapt summary, answer, answer"
-    );
+    // Reads, refused trigger, Grapt summary, answer, answer.
+    assert_eq!(bodies.len(), 5);
     assert!(bodies[1].contains("compaction_trigger"));
     assert!(bodies[2].contains(SUMMARY_REQUEST));
     assert!(
@@ -749,28 +727,14 @@ fn an_empty_se_summary_after_provider_refusal_is_named_truthfully() {
     let _journey = process_journey_custody();
     let root = root("sc-unusable-no-retry");
     prepare(&root, 120_000);
-    let path = root.join("grapt.jsonc");
-    let mut config: serde_json::Value = serde_json::from_slice(
-        &fs::read(&path).unwrap_or_else(|error| panic!("config read failed: {error}")),
-    )
-    .unwrap_or_else(|error| panic!("config decode failed: {error}"));
-    config["context_compiler"] = "baseline".into();
-    place_compaction(
-        &mut config,
-        serde_json::json!({"model_auto_compact_token_limit": LIMIT, "server_side": true}),
-    );
-    fs::write(&path, serde_json::to_vec(&config).unwrap_or_default())
-        .unwrap_or_else(|error| panic!("config write failed: {error}"));
-    for (_, file) in READS {
-        fs::write(root.join(file), text_lines(b'x', READ_BYTES))
-            .unwrap_or_else(|error| panic!("read fixture write failed: {error}"));
-    }
+    edit_config(&root, |config| {
+        config["context_compiler"] = "baseline".into();
+        place_compaction(config, limited());
+    });
+    write_reads(&root, READS.map(|(_, file)| file));
     let provider = ProviderFixture::start_compacting(vec![
         seed_read(),
-        Script::Refused {
-            status: 400,
-            body: r#"{"error":{"message":"compaction unsupported","type":"invalid_request_error"}}"#,
-        },
+        unsupported(),
         Script::SuccessText(""),
     ]);
     let mut child = spawn(&root, provider.address);
@@ -781,12 +745,8 @@ fn an_empty_se_summary_after_provider_refusal_is_named_truthfully() {
         compaction_continuity::approve(address, &session, call);
     }
     permission_residuals::wait_session_idle(address, &session);
-    let history = json(
-        address,
-        "GET",
-        &format!("/api/session/{session}/message"),
-        "",
-    );
+    let page = format!("/api/session/{session}/message");
+    let history = json(address, "GET", &page, "");
     child.stop_after_witness(&root);
     drop(child);
     assert_eq!(
@@ -799,19 +759,10 @@ fn an_empty_se_summary_after_provider_refusal_is_named_truthfully() {
         bodies[2].contains(SUMMARY_REQUEST),
         "a Grapt summary was not the fallback"
     );
-    let notices: Vec<&serde_json::Value> = history["data"]
-        .as_array()
-        .map(|rows| {
-            rows.iter()
-                .filter(|row| row["metadata"]["compactionFailed"] == true)
-                .collect()
-        })
-        .unwrap_or_default();
-    assert_eq!(
-        notices.len(),
-        1,
-        "no single compaction-failed notice: {history}"
-    );
+    let rows = history["data"].as_array().into_iter().flatten();
+    let failed = rows.filter(|row| row["metadata"]["compactionFailed"] == true);
+    let notices: Vec<_> = failed.collect();
+    assert_eq!(notices.len(), 1, "compaction-failed notices: {history}");
     assert_eq!(
         notices[0]["text"],
         "Couldn't summarize the conversation to free up context (the model's summary was unusable). Your history is intact. Try again, or start a new session from here."
@@ -827,27 +778,19 @@ fn sc_oversize_envelope_classification_survives_transport_chunking() {
         panic!("padded compaction fixture must supply raw bytes");
     };
     for chunk_size in [body.len(), 64 * 1024, 100_000] {
+        let chunks = body.as_bytes().chunks(chunk_size);
         let journey = journey(
             &format!("sc-coalesced-{chunk_size}"),
-            serde_json::json!({"model_auto_compact_token_limit": LIMIT, "server_side": true}),
+            limited(),
             vec![
                 seed_read(),
-                Script::RawChunks(
-                    body.as_bytes()
-                        .chunks(chunk_size)
-                        .map(<[u8]>::to_vec)
-                        .collect(),
-                ),
+                Script::RawChunks(chunks.map(<[u8]>::to_vec).collect()),
                 Script::SuccessText("## Objective\n- the seed was read"),
                 Script::SuccessText("answered after compaction"),
             ],
         );
-        assert_eq!(
-            journey.compactions.len(),
-            1,
-            "chunk_size={chunk_size}: {}",
-            journey.history
-        );
+        let (compactions, history) = (&journey.compactions, &journey.history);
+        assert_eq!(compactions.len(), 1, "chunk_size={chunk_size}: {history}");
         let reason = journey.compactions[0].1["reason"].as_str();
         assert_eq!(
             reason.map(unmeasured).as_deref(),
@@ -866,7 +809,7 @@ fn sc_oversize_envelope_classification_survives_transport_chunking() {
 fn ignored_text_beside_a_provider_compaction_is_counted() {
     let journey = journey(
         "sc-ignored-text",
-        serde_json::json!({"model_auto_compact_token_limit": LIMIT, "server_side": true}),
+        limited(),
         vec![
             seed_read(),
             Script::Raw(format!(
@@ -880,26 +823,11 @@ fn ignored_text_beside_a_provider_compaction_is_counted() {
             Script::SuccessText("answered after compaction"),
         ],
     );
-    assert_eq!(journey.compactions.len(), 1, "{}", journey.history);
-    assert_eq!(
-        journey.compactions[0].0, "providerBound",
-        "{}",
-        journey.history
-    );
+    journey.compacted_once("providerBound");
     let server = &journey.compactions[0].1;
-    assert_eq!(
-        (
-            &server["outcome"],
-            &server["items"],
-            &server["ignoredTextBytes"]
-        ),
-        (
-            &serde_json::json!("committed"),
-            &serde_json::json!(1),
-            &serde_json::json!(5)
-        ),
-        "{server}"
-    );
+    assert_eq!(server["outcome"], "committed", "{server}");
+    assert_eq!(server["items"], 1, "{server}");
+    assert_eq!(server["ignoredTextBytes"], 5, "{server}");
     assert_eq!(journey.bodies.len(), 3, "the turn was answered");
 }
 
@@ -948,8 +876,7 @@ fn a_200_kib_provider_compaction_commits_and_is_replayed() {
         ],
     );
     assert_eq!(journey.bodies.len(), 3, "{}", journey.history);
-    assert_eq!(journey.compactions.len(), 1, "{}", journey.history);
-    assert_eq!(journey.compactions[0].0, "providerBound");
+    journey.compacted_once("providerBound");
     assert!(journey.bodies[2].contains(&"c".repeat(200 * 1024)));
 }
 
@@ -994,12 +921,8 @@ fn a_dropped_connection_does_not_compact_a_reasoning_heavy_request() {
         assert_eq!(bodies[2].contains("compaction_trigger"), compacts);
         assert_eq!(bodies[2] == bodies[3], !compacts, "{label}");
         let admission = format!("confirmed_input={confirmed}");
-        assert_eq!(
-            journey.log.contains(&admission),
-            compacts,
-            "{}",
-            journey.log
-        );
+        let log = &journey.log;
+        assert_eq!(log.contains(&admission), compacts, "{log}");
     }
 }
 

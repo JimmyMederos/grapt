@@ -146,6 +146,7 @@ fn plan_with(
             max_units,
             max_bytes: MAX_PRESERVED_PREFIX_BYTES,
             max_image_bytes: MAX_PRESERVED_PREFIX_IMAGE_BYTES,
+            max_reasoning_bytes: MAX_PRESERVED_REASONING_BYTES,
             max_items: MAX_PRESERVED_PREFIX_ITEMS,
             min_compacted_bytes: MIN_COMPACTED_MIDDLE_BYTES,
         },

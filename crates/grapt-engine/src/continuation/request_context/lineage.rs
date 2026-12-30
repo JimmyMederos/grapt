@@ -132,6 +132,8 @@ pub struct PreservedPrefixContext {
     pub unknown_notices: std::collections::BTreeSet<u64>,
     /// Preserved terminals shown as native outputs or factual notes.
     pub unknown_effects: std::collections::BTreeSet<u64>,
+    /// The reasoning inside the prefix the request could not carry, if any.
+    pub reasoning_omitted: Option<ReasoningOmission>,
 }
 
 #[derive(Debug)]

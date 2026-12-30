@@ -449,11 +449,13 @@ fn sc_rel_01_nested_and_older_than_ledger_unknown_effects_keep_their_notice() {
                     arguments: serde_json::json!({}),
                 },
                 Script::SuccessText("the held call timed out"),
-                Script::ToolReads {
+                Script::ToolReadsMeasured {
                     calls: reads[..17].to_vec(),
+                    bytes_per_token: 2,
                 },
-                Script::ToolReads {
+                Script::ToolReadsMeasured {
                     calls: reads[17..].to_vec(),
+                    bytes_per_token: 2,
                 },
                 Script::SuccessText("read the seed 33 times"),
                 Script::SuccessText(SUMMARY),

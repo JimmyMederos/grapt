@@ -30,6 +30,7 @@ pub(super) struct AssistantScope {
 /// Provider replay admission across every message of one request.
 struct ReplayAdmission<'a> {
     scope: &'a AssistantScope,
+    target: Option<&'a grapt_provider::CompactionTarget>,
     calls: HashMap<u64, &'a StoredCall>,
     projections: &'a HashMap<ToolCallId, StoredToolProjection>,
     builtin_tools: &'a [&'static str],
@@ -56,6 +57,7 @@ pub(super) fn push_assistant_content(
 ) -> Result<AssistantProjection, ContextError> {
     let mut replays = ReplayAdmission {
         scope,
+        target: config.redeemer,
         calls: history.calls.iter().map(|call| (call.seq, call)).collect(),
         projections: &history.projections,
         builtin_tools,
@@ -287,6 +289,14 @@ impl ReplayAdmission<'_> {
             .is_some_and(|until| seq < until.value());
         if replay.is_responses_reasoning() {
             if !in_preserved_prefix && self.scope.summarized.is_some_and(|head| seq <= head) {
+                return Ok(None);
+            }
+            // Another protocol, model or effort drops the item before it is
+            // sent, so it neither takes room here nor is missed.
+            if self
+                .target
+                .is_some_and(|target| !replay.reasoning_replays_to(target))
+            {
                 return Ok(None);
             }
             match self.reasoning_bytes.checked_add(replay.byte_len()) {

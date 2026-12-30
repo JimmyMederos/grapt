@@ -102,7 +102,7 @@ impl std::fmt::Debug for CompactionTarget {
     }
 }
 
-/// The tokens `bytes` of opaque replay ([`ProviderReplay::is_opaque`]) are
+/// The tokens `bytes` of opaque replay ([`ProviderReplay::opaque_len`]) are
 /// taken to cost where no confirmed count includes them. It is base64, three
 /// bytes to four characters, of text at about four bytes a token.
 pub fn opaque_tokens(bytes: u64) -> u64 {
@@ -259,20 +259,23 @@ impl ProviderReplay {
             | ReplayPayload::ResponsesCompaction { .. } => false,
         }
     }
-    /// Whether this is state only its provider reads: encrypted or signed
-    /// reasoning, or a compaction. A tokenizer never sees it as text, so its
-    /// bytes say little about its tokens ([`opaque_tokens`]).
-    pub fn is_opaque(&self) -> bool {
+    /// How many of [`Self::byte_len`] are state only its provider reads:
+    /// encrypted content, a signature or a redacted block. A tokenizer never
+    /// sees them as text, so they say little about tokens ([`opaque_tokens`]).
+    /// Thinking and summaries beside them are plain text and are not counted.
+    pub fn opaque_len(&self) -> usize {
         match &self.payload {
-            ReplayPayload::BedrockThinking(_)
-            | ReplayPayload::Signed { .. }
-            | ReplayPayload::Redacted { .. }
-            | ReplayPayload::ResponsesReasoning { .. }
-            | ReplayPayload::ResponsesCompaction { .. } => true,
+            ReplayPayload::BedrockThinking(thinking) => thinking.opaque_len(),
+            ReplayPayload::Signed { signature, .. } => signature.len(),
+            ReplayPayload::Redacted { data } => data.len(),
+            ReplayPayload::ResponsesReasoning { item, .. }
+            | ReplayPayload::ResponsesCompaction { item, .. } => {
+                item["encrypted_content"].as_str().map_or(0, str::len)
+            }
             ReplayPayload::GeminiPart(_)
             | ReplayPayload::NativeSearch(_)
             | ReplayPayload::AnthropicSearch(_)
-            | ReplayPayload::AnthropicText(_) => false,
+            | ReplayPayload::AnthropicText(_) => 0,
         }
     }
     pub fn is_bedrock_thinking(&self) -> bool {
@@ -433,6 +436,17 @@ impl ProviderReplay {
     /// thinking.
     pub fn is_responses_reasoning(&self) -> bool {
         matches!(self.payload, ReplayPayload::ResponsesReasoning { .. })
+    }
+    /// Whether a request to `target` can carry this reasoning item: over a
+    /// Responses protocol, to the model that produced it, at an effort the
+    /// target's policy lets it follow.
+    pub fn reasoning_replays_to(&self, target: &CompactionTarget) -> bool {
+        self.is_responses_reasoning()
+            && matches!(
+                target.family,
+                ProtocolFamily::OpenAiResponses | ProtocolFamily::ChatGptCodex
+            )
+            && self.matches_effort(&target.model, target.effort)
     }
     pub(crate) fn responses_item(&self) -> Option<&serde_json::Value> {
         match &self.payload {
@@ -646,7 +660,7 @@ fn compaction_payload(value: &serde_json::Value) -> Result<ReplayPayload, Replay
     };
     Err(CompactionOversize {
         bound: CompactionBound::State,
-        bytes,
+        measured: bytes,
         limit: AdapterState::MAX_BYTES,
     }
     .into())

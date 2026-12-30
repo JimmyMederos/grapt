@@ -45,6 +45,15 @@ impl Thinking {
     pub(super) fn bytes(&self) -> usize {
         self.0.to_string().len()
     }
+    /// The signature or redacted content; the reasoning text beside a
+    /// signature is plain.
+    pub(super) fn opaque_len(&self) -> usize {
+        let signature = self.0.pointer("/reasoningText/signature");
+        signature
+            .or_else(|| self.0.get("redactedContent"))
+            .and_then(Value::as_str)
+            .map_or(0, str::len)
+    }
     pub(super) fn digest(&self, field: &mut impl FnMut(&[u8])) {
         field(b"bedrock-reasoning-v1");
         field(self.0.to_string().as_bytes());

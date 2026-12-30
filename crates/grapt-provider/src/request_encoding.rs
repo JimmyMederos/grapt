@@ -73,15 +73,13 @@ impl RequestEncoding {
         })
     }
 
-    /// [`Self::estimate`] with the opaque replays send carries charged as
-    /// [`crate::opaque_tokens`] rather than a token per byte.
+    /// [`Self::estimate`] with the opaque part of the replays send carries
+    /// charged as [`crate::opaque_tokens`] rather than a token per byte.
     pub fn estimate_tokens(&self, request: &ProviderRequest) -> Result<u64, RequestEncodingError> {
         let encoded = self.estimate(request)?;
         let opaque = |request: &ProviderRequest| {
             let replays = request.items().iter().filter_map(|item| match item {
-                crate::CodexInputItem::ProviderReplay(replay) if replay.is_opaque() => {
-                    Some(replay.byte_len() as u64)
-                }
+                crate::CodexInputItem::ProviderReplay(replay) => Some(replay.opaque_len() as u64),
                 _ => None,
             });
             replays.fold(0u64, u64::saturating_add)

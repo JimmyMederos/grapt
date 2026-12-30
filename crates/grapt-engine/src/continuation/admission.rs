@@ -50,6 +50,23 @@ const CALIBRATION_MARGIN: u64 = 2;
 
 const MAX_ESTIMATED_PER_CONFIRMED: u64 = 8;
 
+/// The tokens a unit of text costs, in sixteenths: the least and the most any
+/// request of the pinned corpus measured (0.19 to 0.36). They bound how a
+/// confirmed count is divided between text and the opaque replay beside it.
+const TEXT_SIXTEENTHS: (u64, u64) = (3, 6);
+
+/// Whether `confirmed` can be the whole input of a request with `text` local
+/// units of text. A report implying more than [`MAX_ESTIMATED_PER_CONFIRMED`]
+/// units a token is not trusted: no byte-level tokenizer in the corpus
+/// exceeded about 5.3 bytes per token, so such a count more likely omits part
+/// of the input than measures it.
+fn plausible(confirmed: u64, text: u64) -> bool {
+    confirmed > 0
+        && confirmed
+            .checked_mul(MAX_ESTIMATED_PER_CONFIRMED)
+            .is_none_or(|bound| bound >= text)
+}
+
 /// The fewest tokens `request`, estimated at `units` uncalibrated local
 /// units, can plausibly charge: its byte units at
 /// [`MAX_ESTIMATED_PER_CONFIRMED`] per token, plus its image charges, which
@@ -109,6 +126,9 @@ pub struct Calibration {
     target: TargetKey,
     confirmed: u64,
     estimated: u64,
+    /// The part of `confirmed` that `estimated`, the measured text, cost: all
+    /// of it unless opaque replay stood beside ([`Self::beside`]).
+    text: u64,
     /// The opaque replay units beside `estimated` in the measured request,
     /// whose charge `confirmed` includes. `None` when a durable calibration
     /// recorded before they were counted does not say.
@@ -119,27 +139,35 @@ pub struct Calibration {
 }
 
 impl Calibration {
-    /// A report implying more than [`MAX_ESTIMATED_PER_CONFIRMED`] estimated
-    /// units per confirmed token is not trusted: no byte-level tokenizer in the
-    /// corpus exceeded about 5.3 bytes per token, so such a count more likely
-    /// omits part of the input than measures it.
+    /// `None` for a count that is not [`plausible`].
     fn new(target: TargetKey, confirmed: u64, estimated: u64) -> Option<Self> {
-        let plausible = confirmed > 0
-            && confirmed
-                .checked_mul(MAX_ESTIMATED_PER_CONFIRMED)
-                .is_none_or(|bound| bound >= estimated);
-        plausible.then_some(Self {
+        plausible(confirmed, estimated).then_some(Self {
             target,
             confirmed,
             estimated,
+            text: confirmed,
             opaque: None,
             provisional: false,
         })
     }
 
-    /// This calibration, measured beside `opaque` units of opaque replay.
+    /// This calibration, measured beside `opaque` units of opaque replay. The
+    /// provider reports one count for both, so the replay is taken to cost its
+    /// own density, up to twice it where the text could not explain the rest,
+    /// and the text keeps at least its least. Leaving the replay's cost in the
+    /// text ratio would price text after a large compaction at a token a byte.
     fn beside(self, opaque: u64) -> Self {
+        let (least, most) = TEXT_SIXTEENTHS;
+        let text_at = |sixteenths: u64| {
+            let tokens = (u128::from(self.estimated) * u128::from(sixteenths)).div_ceil(16);
+            u64::try_from(tokens).map_or(self.confirmed, |tokens| tokens.min(self.confirmed))
+        };
+        let density = grapt_provider::opaque_tokens(opaque);
+        let replay = (self.confirmed - text_at(most))
+            .clamp(density, density.saturating_mul(2))
+            .min(self.confirmed - text_at(least));
         Self {
+            text: self.confirmed - replay,
             opaque: Some(opaque),
             ..self
         }
@@ -151,7 +179,7 @@ impl Calibration {
         if self.target.matches(target) {
             return Some(self.clone());
         }
-        self.provisional(TargetKey::new(target))
+        Some(self.provisional(TargetKey::new(target)))
     }
 
     /// This ratio standing in for `target`, which has no usage of its own yet.
@@ -161,12 +189,12 @@ impl Calibration {
     /// different tokenizer may count either way; packing keeps
     /// [`CALIBRATION_MARGIN`], and a request with nothing compactable is
     /// refused only on the densest bound.
-    fn provisional(&self, target: TargetKey) -> Option<Self> {
-        Self::new(target, self.confirmed, self.estimated).map(|calibration| Self {
-            opaque: self.opaque,
+    fn provisional(&self, target: TargetKey) -> Self {
+        Self {
+            target,
             provisional: true,
-            ..calibration
-        })
+            ..self.clone()
+        }
     }
 
     /// The basis an estimate scaled by this calibration carries.
@@ -191,50 +219,35 @@ impl Calibration {
         self.scaled(estimated, 1)
     }
 
-    /// A whole request of `units`: its text at the observed ratio, which
-    /// already carries the replay measured beside that much text, and any
-    /// further replay at its own density. The measured request itself counts
-    /// exactly what the provider confirmed.
-    fn request_tokens(&self, units: Units) -> Result<u64, ContextFailure> {
+    /// `units` of a request, or added to one already counted: the text at its
+    /// observed ratio and the replay at its own rate. Replay is never
+    /// discounted for what other replay turned out to cost: a compaction item
+    /// says nothing of the reasoning it replaced. Only a request repeating the
+    /// measured one reads that from its confirmed count.
+    fn units_tokens(&self, units: Units) -> Result<u64, ContextFailure> {
         self.tokens(units.text)?
             .checked_add(self.opaque_charge(units))
             .ok_or(ContextFailure::CompactionFailed)
     }
 
-    /// [`Self::request_tokens`] with the text at the packing margin.
-    fn request_charge(&self, units: Units) -> Result<u64, ContextFailure> {
+    /// [`Self::units_tokens`] with the text at the packing margin.
+    fn units_charge(&self, units: Units) -> Result<u64, ContextFailure> {
         self.charge(units.text)?
             .checked_add(self.opaque_charge(units))
             .ok_or(ContextFailure::CompactionFailed)
     }
 
-    /// `units` added after a request already counted: no measured replay
-    /// stands beside them, so all of theirs is charged.
-    fn suffix_tokens(&self, units: Units) -> Result<u64, ContextFailure> {
-        self.tokens(units.text)?
-            .checked_add(grapt_provider::opaque_tokens(units.opaque))
-            .ok_or(ContextFailure::CompactionFailed)
-    }
-
+    /// Replay at its own density, or the higher rate it was measured at.
     fn opaque_charge(&self, units: Units) -> u64 {
         let Some(measured) = self.opaque else {
             // An unknown part of this is in the ratio already, so only what
             // it must cost at least is charged beside it.
             return units.opaque.div_ceil(MAX_ESTIMATED_PER_CONFIRMED);
         };
-        let share = |whole: u64, part: u64, of: u64| {
-            (u128::from(whole) * u128::from(part.min(of)))
-                .checked_div(u128::from(of))
-                .and_then(|share| u64::try_from(share).ok())
-                .unwrap_or(0)
-        };
-        let carried = share(measured, units.text, self.estimated).min(units.opaque);
-        // Text never counts past a token per unit, so a confirmed count
-        // beyond that measured the replay.
-        let beyond_text = self.confirmed.saturating_sub(self.estimated);
-        share(beyond_text, carried, measured).saturating_add(grapt_provider::opaque_tokens(
-            units.opaque.saturating_sub(carried),
-        ))
+        let observed = (u128::from(units.opaque) * u128::from(self.confirmed - self.text))
+            .checked_div(u128::from(measured))
+            .and_then(|tokens| u64::try_from(tokens).ok());
+        grapt_provider::opaque_tokens(units.opaque).max(observed.unwrap_or(0))
     }
 
     /// `estimated` local units at [`CALIBRATION_MARGIN`] times the observed
@@ -262,14 +275,14 @@ impl Calibration {
     pub(super) fn within(&self, tokens: u64) -> u64 {
         let units = u128::from(tokens)
             .saturating_mul(u128::from(self.estimated))
-            .checked_div(u128::from(self.confirmed).saturating_mul(u128::from(CALIBRATION_MARGIN)))
+            .checked_div(u128::from(self.text).saturating_mul(u128::from(CALIBRATION_MARGIN)))
             .unwrap_or(0);
         u64::try_from(units).unwrap_or(u64::MAX).max(tokens)
     }
 
     fn scaled(&self, estimated: u64, margin: u64) -> Result<u64, ContextFailure> {
         let scaled = u128::from(estimated)
-            .checked_mul(u128::from(self.confirmed))
+            .checked_mul(u128::from(self.text))
             .and_then(|value| value.checked_mul(u128::from(margin)))
             .ok_or(ContextFailure::CompactionFailed)?
             .div_ceil(u128::from(self.estimated));
@@ -305,6 +318,13 @@ struct SessionAccounting {
     restored: bool,
     /// The calibration last read from or written to the Session's log.
     written: Option<grapt_session::notice::TokenCalibration>,
+}
+
+impl SessionAccounting {
+    fn confirm(&mut self, anchor: Anchor) {
+        self.calibration = Some(anchor.calibration.clone());
+        self.anchor = Some(anchor);
+    }
 }
 
 const MAX_CALIBRATED_SESSIONS: usize = 256;
@@ -447,17 +467,30 @@ impl Accounting {
     /// The confirmed input of the last answered request on `target`, which
     /// its estimates are read from.
     pub fn confirmed_input(&self, target: &grapt_types::ResolvedModelTarget) -> Option<u64> {
-        let anchor = self.anchor.as_ref()?;
-        (anchor.prior.target.matches(target)).then_some(anchor.confirmed)
+        let anchor = self.anchor_for(target, None)?;
+        Some(anchor.calibration.confirmed)
+    }
+
+    /// `usage`, the previous request's, without the counts that request is
+    /// too large for: they say nothing about its size.
+    pub fn credible_usage(&self, usage: ConfirmedUsage) -> ConfirmedUsage {
+        let Some(prior) = &self.previous else {
+            return usage;
+        };
+        let credible = |count: &u64| plausible(*count, prior.units.text);
+        ConfirmedUsage {
+            input: usage.input.filter(credible),
+            context: usage.context.filter(credible),
+        }
     }
 
     pub fn session(&self) -> Option<&SessionId> {
         self.session.as_ref().map(|(_, session)| session)
     }
 
-    /// Count one more request planned without its newest reasoning, and how
-    /// many this Session has had in this process.
-    pub fn reasoning_omitted(&self) -> u64 {
+    /// Count one more request that compacts for its newest reasoning or goes
+    /// out without it, and how many this Session has had in this process.
+    pub fn count_reasoning_omission(&self) -> u64 {
         let mut count = 1;
         if let Some((sessions, session)) = &self.session {
             sessions.update(session, |shared| {
@@ -470,19 +503,11 @@ impl Accounting {
 
     /// Size later requests from `anchor`, the newest answer.
     fn confirm(&mut self, anchor: Anchor) {
-        let calibration = anchor.calibration();
         if let Some((sessions, session)) = &self.session {
-            sessions.update(session, |shared| {
-                shared.anchor = Some(anchor.clone());
-                if calibration.is_some() {
-                    shared.calibration.clone_from(&calibration);
-                }
-            });
+            sessions.update(session, |shared| shared.confirm(anchor.clone()));
         }
+        self.calibration = Some(anchor.calibration.clone());
         self.anchor = Some(anchor);
-        if calibration.is_some() {
-            self.calibration = calibration;
-        }
     }
 
     pub fn admitted(&mut self, attempt: &grapt_types::PhysicalAttemptId) {
@@ -509,12 +534,10 @@ impl Accounting {
         // that prefix. Left unanswered, it changes neither, and the last
         // answered request stands for both. That may be one of an earlier
         // execution of this Session.
-        let answered = self.answered(target, confirmed);
-        let estimate = self.judged(request, units, target, answered.as_ref());
-        if let Some(anchor) = answered {
+        if let Some(anchor) = self.answered(target, confirmed) {
             self.confirm(anchor);
         }
-        let estimate = estimate?;
+        let estimate = self.judged(request, units, target, None)?;
         // Bound the disposable copy even when provider usage discounts a
         // prefix, in the unit the history reader bounds: its content bytes.
         // Framing, identities and tool schemas count toward the estimate but
@@ -585,7 +608,7 @@ impl Accounting {
         Ok(estimate)
     }
 
-    /// The previous request, once `confirmed` answers it on `target`.
+    /// The previous request, once `confirmed` plausibly answers it on `target`.
     fn answered(
         &self,
         target: &grapt_types::ResolvedModelTarget,
@@ -599,9 +622,7 @@ impl Accounting {
     }
 
     /// The newest answer on `target`: `answered`, one not folded in yet, or
-    /// the one kept. A count too small to calibrate from sizes the request
-    /// after it but no later one: kept, it would hold off a compaction for as
-    /// long as nothing else is answered.
+    /// the one kept.
     fn anchor_for<'a>(
         &'a self,
         target: &grapt_types::ResolvedModelTarget,
@@ -609,9 +630,7 @@ impl Accounting {
     ) -> Option<&'a Anchor> {
         answered.or_else(|| {
             let kept = self.anchor.as_ref();
-            kept.filter(|anchor| {
-                anchor.prior.target.matches(target) && anchor.calibration().is_some()
-            })
+            kept.filter(|anchor| anchor.prior.target.matches(target))
         })
     }
 
@@ -625,7 +644,7 @@ impl Accounting {
     ) -> Option<(u64, Units)> {
         self.anchor_for(target, answered)
             .filter(|anchor| anchor.prior.prefix_of(request))
-            .map(|anchor| (anchor.confirmed, anchor.prior.units))
+            .map(|anchor| (anchor.calibration.confirmed, anchor.prior.units))
     }
 
     fn calibration_read(
@@ -633,9 +652,8 @@ impl Accounting {
         target: &grapt_types::ResolvedModelTarget,
         answered: Option<&Anchor>,
     ) -> Option<Calibration> {
-        let measured = answered.and_then(Anchor::calibration);
-        measured
-            .as_ref()
+        answered
+            .map(|anchor| &anchor.calibration)
             .or(self.calibration.as_ref())
             .and_then(|calibration| calibration.for_target(target))
     }
@@ -673,7 +691,7 @@ fn scaled(
         (Some((confirmed, previous)), calibration) => {
             let suffix = units.since(previous)?;
             let suffix = match calibration {
-                Some(calibration) => calibration.suffix_tokens(suffix)?,
+                Some(calibration) => calibration.units_tokens(suffix)?,
                 None => suffix.uncalibrated(),
             };
             Some(Estimate {
@@ -684,7 +702,7 @@ fn scaled(
             })
         }
         (None, Some(calibration)) => Some(Estimate {
-            tokens: calibration.request_tokens(units)?,
+            tokens: calibration.units_tokens(units)?,
             basis: calibration.basis(),
         }),
         (None, None) => None,
@@ -1050,23 +1068,29 @@ mod tests {
         assert_eq!(
             accounting.estimate(&next, &target, Some(99)),
             Ok(Estimate {
-                tokens: 99 + 4 + 64,
-                basis: EstimateBasis::ConfirmedPrefix,
-            })
-        );
-        assert_eq!(
-            accounting.estimate(&next, &target, None),
-            Ok(Estimate {
                 tokens: raw + 4 + 64,
                 basis: EstimateBasis::Estimated,
-            })
+            }),
+            "too small a count to be the whole prefix discounted it"
         );
+        let confirmed = raw.div_ceil(4);
+        let suffix = (4 + 64) * confirmed;
+        for read in [Some(confirmed), None] {
+            assert_eq!(
+                accounting.estimate(&next, &target, read),
+                Ok(Estimate {
+                    tokens: confirmed + suffix.div_ceil(raw),
+                    basis: EstimateBasis::ConfirmedPrefix,
+                }),
+                "{read:?}"
+            );
+        }
         let replacement = test_projection_target()?;
         assert_eq!(
-            accounting.estimate(&next, &replacement, Some(99)),
+            accounting.estimate(&next, &replacement, Some(confirmed)),
             Ok(Estimate {
-                tokens: raw + 4 + 64,
-                basis: EstimateBasis::Estimated,
+                tokens: ((raw + 4 + 64) * confirmed).div_ceil(raw),
+                basis: EstimateBasis::Provisional,
             })
         );
         let mut binding = TargetKey::new(&target);
@@ -1091,9 +1115,9 @@ mod tests {
         });
         assert_eq!(
             accounting.estimate(&next, &target, Some(99)),
-            estimate(&next).map(|tokens| Estimate {
-                tokens,
-                basis: EstimateBasis::Estimated,
+            estimate(&next).map(|units| Estimate {
+                tokens: (units * confirmed).div_ceil(raw),
+                basis: EstimateBasis::Calibrated,
             })
         );
         Ok(())
