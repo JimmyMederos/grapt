@@ -265,23 +265,45 @@ async fn wait_for_exit(entry: &Entry, control: &Arc<Mutex<process::Control>>) ->
     tokio::pin!(lifetime);
     let mut requested = None;
     let mut failure = None;
+    const FALLBACK: Duration = Duration::from_millis(50);
+    let mut next_poll = tokio::time::Instant::now();
+    let mut interval = FALLBACK;
+    let mut drained = false;
     let observed = loop {
         if entry.cancelled.load(Ordering::Acquire) {
             requested = Some(ShellTerminal::Cancelled);
             break None;
         }
-        match poll_control(control).await {
-            Ok(Some(exit)) => break Some(exit),
-            Ok(None) => (),
-            Err(error) => {
-                failure = Some(Arc::new(CleanupFailure::Poll(error)));
-                break None;
+        let changed = entry.changed.notified();
+        tokio::pin!(changed);
+        changed.as_mut().enable();
+        // Only EOF warrants an extra poll. Ordinary output must neither trigger
+        // process queries nor postpone the fallback for inherited open pipes.
+        let eof = !drained && lock(&entry.observation).readers == 0;
+        if eof || tokio::time::Instant::now() >= next_poll {
+            match poll_control(control).await {
+                Ok(Some(exit)) => break Some(exit),
+                Ok(None) => (),
+                Err(error) => {
+                    failure = Some(Arc::new(CleanupFailure::Poll(error)));
+                    break None;
+                }
             }
+            if eof {
+                drained = true;
+                // EOF can just precede exit, or the command can close its
+                // streams and keep running. Back off after the initial race.
+                interval = Duration::from_millis(5);
+            }
+            next_poll = tokio::time::Instant::now() + interval;
+            interval = (interval * 2).min(FALLBACK);
         }
         tokio::select! {
+            biased;
             () = &mut lifetime => { requested = Some(ShellTerminal::TimedOut); break None; }
             () = entry.cancel.notified() => (),
-            () = tokio::time::sleep(Duration::from_millis(50)) => (),
+            () = tokio::time::sleep_until(next_poll) => (),
+            () = changed, if !drained => (),
         }
     };
     WaitOutcome {

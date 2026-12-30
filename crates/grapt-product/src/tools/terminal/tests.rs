@@ -41,11 +41,11 @@ pub(super) fn spec(root: &Path, command: &str, tty: bool) -> Result<ExecSpec, St
         page_bytes: 40_000,
     })
 }
-#[cfg(unix)]
 fn stdin_spec(operation: OperationId, chars: &str, wait_ms: u64, cursor: Option<u64>) -> StdinSpec {
     StdinSpec {
         operation,
         chars: chars.into(),
+        return_on_output: false,
         wait_ms,
         page_bytes: 40_000,
         cursor,
@@ -94,7 +94,7 @@ async fn settled_report(entry: &Entry) -> Result<serde_json::Value, String> {
             let changed = entry.changed.notified();
             tokio::pin!(changed);
             changed.as_mut().enable();
-            let (bytes, _) = observe(entry, 0, 40_000, Some(0))
+            let (bytes, _) = observe(entry, 0, 40_000, Some(0), false)
                 .await
                 .map_err(|error| error.to_string())?;
             let report = json(&bytes)?;
@@ -246,6 +246,64 @@ async fn reservations_and_foreign_handles_obey_session_and_global_bounds() -> Re
             spec(&scratch.0, "printf bad", false)?
         )
         .is_err());
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test(start_paused = true)]
+async fn readiness_preserves_pages_and_respects_both_wait_deadlines(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use tokio::time::Instant;
+
+    let scratch = tempfile::tempdir()?;
+    let registry = TerminalRegistry::default();
+    let entry = registry.reserve(
+        session("ses_wait")?,
+        operation("op_wait")?,
+        spec(scratch.path(), "printf ready", false)?,
+    )?;
+    let start = Instant::now();
+    let publish = async {
+        tokio::time::sleep(Duration::from_millis(230)).await;
+        lock(&entry.observation).output.append(b"ready\nnext")?;
+        entry.changed.notify_waiters();
+        Ok::<_, &'static str>(())
+    };
+    let (first, published) = tokio::join!(observe(&entry, 250, 6, None, true), publish);
+    published?;
+    let (first, cursor) = first?;
+    assert_eq!(start.elapsed(), Duration::from_millis(250));
+    assert_eq!(json(&first)?["has_more_output"], true);
+    assert_eq!(cursor, 6);
+    let (next, _) = observe(&entry, 5_000, 40, Some(cursor), true).await?;
+    assert_eq!(json(&next)?["output"], "next");
+    assert_eq!(start.elapsed(), Duration::from_millis(250));
+    let (default, _) = observe(&entry, 5_000, 40, Some(cursor), false).await?;
+    assert_eq!(json(&default)?["output"], "next");
+    assert_eq!(start.elapsed(), Duration::from_millis(5_250));
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn short_command_returns_full_output_and_confirmed_cleanup() -> Result<(), String> {
+    let scratch = super::super::tests::Scratch::new()?;
+    let registry = TerminalRegistry::default();
+    let owner = session("ses_short")?;
+    let mut request = spec(&scratch.0, "printf first; sleep 0.01; printf last", false)?;
+    // Linux also confirms group cleanup by scanning the host process table.
+    request.wait_ms = 1_500;
+    let (bytes, delivery) = registry
+        .exec(&owner, operation("op_short")?, request)
+        .await
+        .map_err(failure)?;
+    let report = json(&bytes)?;
+    assert_eq!(report["output"], "firstlast");
+    assert_eq!(report["exit_code"], 0);
+    assert_eq!(report["pipe"], "drained");
+    assert_eq!(report["cleanup"], "complete");
+    assert_eq!(report["done"], true);
+    delivery.captured();
     Ok(())
 }
 
@@ -708,7 +766,7 @@ async fn closing_a_session_stops_its_background_process_and_forgets_the_handle(
         .map_err(|error| error.to_string())?;
     registry.close_session(&owner);
     assert!(registry.lookup(&owner, &id).await.is_err());
-    let (output, _) = observe(&entry, 5_000, 40_000, Some(0))
+    let (output, _) = observe(&entry, 5_000, 40_000, Some(0), false)
         .await
         .map_err(|error| error.to_string())?;
     let output = json(&output)?;

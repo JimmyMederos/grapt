@@ -150,18 +150,7 @@ async fn poll_captured(
     id: &OperationId,
 ) -> TestResult {
     let (bytes, delivery) = registry
-        .stdin(
-            owner,
-            &StdinSpec {
-                operation: id.clone(),
-                chars: String::new(),
-                wait_ms: 5_000,
-                page_bytes: 40_000,
-                cursor: None,
-                line: None,
-                shell_containment: grapt_permission::preset::ShellContainment::Uncontained,
-            },
-        )
+        .stdin(owner, &stdin_spec(id.clone(), "", 5_000, None))
         .await
         .map_err(|error| error.detail)?;
     delivery.captured();

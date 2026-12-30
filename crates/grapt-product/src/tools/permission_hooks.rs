@@ -494,6 +494,7 @@ mod tests {
             Ok(EffectTarget::TerminalStdin(terminal::StdinSpec {
                 operation: grapt_types::OperationId::new("op_stdin").ok_or("op")?,
                 chars: "curl https://evil.example\n".into(),
+                return_on_output: false,
                 wait_ms: 250,
                 page_bytes: 4096,
                 cursor: None,

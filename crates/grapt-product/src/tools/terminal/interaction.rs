@@ -189,9 +189,15 @@ impl TerminalRegistry {
                 .await);
             }
         }
-        let (bytes, cursor) = observe(&entry, entry.spec.wait_ms, entry.spec.page_bytes, None)
-            .await
-            .map_err(mcp_call::EffectFailure::caused_by)?;
+        let (bytes, cursor) = observe(
+            &entry,
+            entry.spec.wait_ms,
+            entry.spec.page_bytes,
+            None,
+            false,
+        )
+        .await
+        .map_err(mcp_call::EffectFailure::caused_by)?;
         delivery.cursor = cursor;
         Ok((bytes, delivery))
     }
@@ -289,9 +295,15 @@ impl TerminalRegistry {
                 interrupt_fallback(&entry);
             }
         }
-        let (bytes, cursor) = observe(&entry, spec.wait_ms, spec.page_bytes, spec.cursor)
-            .await
-            .map_err(mcp_call::EffectFailure::caused_by)?;
+        let (bytes, cursor) = observe(
+            &entry,
+            spec.wait_ms,
+            spec.page_bytes,
+            spec.cursor,
+            spec.return_on_output,
+        )
+        .await
+        .map_err(mcp_call::EffectFailure::caused_by)?;
         delivery.cursor = cursor;
         Ok((bytes, delivery))
     }
@@ -435,31 +447,46 @@ pub(super) async fn observe(
     wait_ms: u64,
     bound: usize,
     cursor: Option<u64>,
+    return_on_output: bool,
 ) -> Result<(Vec<u8>, u64), TerminalOutputError> {
-    let _elapsed = tokio::time::timeout(Duration::from_millis(wait_ms), async {
+    let mut deadline = tokio::time::Instant::now() + Duration::from_millis(wait_ms);
+    let (start_cursor, buffered) = {
+        let data = lock(&entry.observation);
+        let start = cursor.unwrap_or(data.cursor);
+        (start, return_on_output && data.output.total() > start)
+    };
+    if !buffered {
         loop {
             let changed = entry.changed.notified();
             tokio::pin!(changed);
             changed.as_mut().enable();
-            let settled = {
+            {
                 let data = lock(&entry.observation);
-                data.exit.is_some()
+                if data.exit.is_some()
                     && data.pipe.is_settled()
                     && (data.cleanup() == CleanupState::Complete
                         || data.observed_cleanup_error().is_some())
-            };
-            if settled {
+                {
+                    break;
+                }
+                if return_on_output && data.output.total() > start_cursor {
+                    // Group a burst into one page without extending either deadline.
+                    deadline =
+                        deadline.min(tokio::time::Instant::now() + Duration::from_millis(50));
+                }
+            }
+            if tokio::time::Instant::now() >= deadline
+                || tokio::time::timeout_at(deadline, changed).await.is_err()
+            {
                 break;
             }
-            changed.await;
         }
-    })
-    .await;
+    }
     entry.persist_end().await;
     let data = lock(&entry.observation);
     let page = data
         .output
-        .page(cursor.unwrap_or(data.cursor), bound, data.pipe.is_settled())
+        .page(start_cursor, bound, data.pipe.is_settled())
         .map_err(TerminalOutputError::Page)?;
     let next = page.cursor;
     let end = match &data.exit {
