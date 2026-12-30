@@ -356,6 +356,41 @@ fn a_command_started_in_the_background_wakes_its_session_once_with_its_exit_code
     }
 }
 
+#[test]
+fn independent_shell_work_finishes_before_the_session_parks_and_wakes_once() -> TestResult {
+    let _journey = process_journey_custody();
+    let scripts = vec![
+        shell(serde_json::json!({"command":held(0),"run_in_background":true})),
+        Script::ToolInput {
+            call: "call_foreground",
+            tool: "shell",
+            arguments: serde_json::json!({"command":"echo checked > report && cat report"}),
+        },
+        Script::SuccessText("Waiting for the build."),
+        Script::SuccessText("The build passed."),
+    ];
+    let journey = start("background-overlap", true, None, scripts);
+    let session = create(journey.address);
+    journey.prompt(&session, "build and write a report", None);
+    assert_eq!(journey.parked(), session);
+    let running = handle(&journey.body(2));
+    let report = journey.layout.workspace.join("report");
+    assert_eq!(fs::read_to_string(report)?, "checked\n");
+    let output = permission_boundaries::output(&journey.provider, "call_foreground");
+    assert!(output.contains("checked"), "{output}");
+    journey.asks_nothing_after(3);
+    assert_eq!(journey.turns(&session), 1);
+
+    journey.release();
+    polling::wait_calls(&journey.provider.calls, 4);
+    permission_residuals::wait_session_idle(journey.address, &session);
+    assert_ended(&end(&journey.body(4), &running), 0);
+    journey.asks_nothing_after(4);
+    assert_eq!(journey.turns(&session), 2);
+    journey.finish();
+    Ok(())
+}
+
 /// Nobody reads what a stopped command had to say: the next one says it, and
 /// the one after that does not.
 #[test]

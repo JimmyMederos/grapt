@@ -12,9 +12,16 @@ use super::{
 pub(super) const READ_DESCRIPTION: &str = "Read numbered UTF-8; prefixes are not content. offset is 1-based; default 400 lines (max 2000). Pages end near 50 KB; long lines truncate. Continue at returned offset. Scans ≤ 16 MiB; files ≤ 1 MiB include patch SHA-256.";
 pub(super) const EDIT_DESCRIPTION: &str = "Replace unique old_text with new_text; replace_all=true changes every match. Missing/ambiguous anchors refuse with a count.";
 pub(super) const SHELL_DESCRIPTION: &str =
-    "Run a workspace command; empty stdin. timeout_ms: 1..600000 (default 120000). Past it, or at once with run_in_background=true, the command keeps running in the background and wakes you when done: end your turn, never poll. Its child processes stop with it.";
+    "Workspace command, empty stdin. Its child processes stop with it. \
+     timeout_ms: 1..600000 (default 120000). Timeout puts it in the background. \
+     Use run_in_background=true for long builds/tests if you can continue independent work. \
+     End your turn only when blocked. Completion wakes you. \
+     Never poll. Verify results before use.";
 #[cfg(windows)]
-const SHELL_HOST_DESCRIPTION: &str = "Host: cmd.exe /D /S /C; use double-quoted executable paths and && (not ;); uses shell_environment_policy, credentials removed. Windows sandbox: msys_unconfined=true only requests consent for MSYS descendants. Check test OS support.";
+const SHELL_HOST_DESCRIPTION: &str =
+    "Host: cmd.exe /D /S /C; double-quoted executable paths, && (not ;). \
+     shell_environment_policy, credentials removed. \
+     msys_unconfined=true asks consent for MSYS children. Check test OS support.";
 pub(super) const SUBAGENT_DESCRIPTION: &str =
     "Delegate one bounded child task; return its terminal report.";
 pub(super) const HISTORY_DESCRIPTION: &str =

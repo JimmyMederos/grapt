@@ -92,7 +92,9 @@ pub(super) fn handle(
         "recovery": origin,
         "output": output,
         "notice": format!(
-            "{how} You are woken with its exit code and output when it ends, so do not poll, sleep or start it again: do what does not depend on it, then end your turn. {cap}"
+            "{how} Continue independent work and end your turn only when blocked. \
+             Completion wakes you with the exit code and output, so do not poll, sleep or start it again. \
+             Verify the result before relying on it. {cap}"
         ),
     });
     if !notes.is_empty() {

@@ -186,7 +186,27 @@ fn lens_drop_policy(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use grapt_permission::preset::Preset;
+    use grapt_provider::ToolDefinition;
+    use grapt_types::{
+        tool_lens::{LensId, LensPin},
+        SessionMode,
+    };
     use sha2::{Digest, Sha256};
+
+    fn definition<'a>(
+        lens: &'a CompiledLens,
+        name: &'static str,
+    ) -> Result<&'a ToolDefinition, &'static str> {
+        lens.definitions()
+            .iter()
+            .find(|d| d.name == name)
+            .ok_or(name)
+    }
+
+    fn names(lens: &CompiledLens) -> Vec<&str> {
+        lens.definitions().iter().map(|d| d.name.as_str()).collect()
+    }
 
     /// Exact pre-PR (`b5870b42`) selection algorithm reproduced verbatim to
     /// verify zero behavioral or wire-byte drift across every ProtocolFamily
@@ -302,11 +322,6 @@ mod tests {
     #[test]
     fn openai_lenses_never_blind_plan_mode_readonly_presets_or_restricted_agents(
     ) -> Result<(), String> {
-        use grapt_permission::preset::Preset;
-        use grapt_types::{
-            tool_lens::{LensId, LensPin},
-            SessionMode,
-        };
         let (pin_o, pin_s) = (
             LensPin::new(LensId::OpenAi, LensVersion::V1, HostShell::PosixSh),
             LensPin::new(LensId::OpenAiShell, LensVersion::V1, HostShell::PosixSh),
@@ -379,11 +394,6 @@ mod tests {
 
     #[test]
     fn muse_lens_respects_plan_mode_and_patch_only_agents() -> Result<(), String> {
-        use grapt_permission::preset::Preset;
-        use grapt_types::{
-            tool_lens::{LensId, LensPin},
-            SessionMode,
-        };
         let pin = LensPin::new(LensId::Muse, LensVersion::V1, HostShell::PosixSh);
         let plan = test_pol(Preset::Maintainer, SessionMode::Plan);
         let pn = compiled_names(pin, ProtocolFamily::OpenAiCompatible, false, Some(&plan))?;
@@ -415,16 +425,46 @@ mod tests {
     }
 
     #[test]
+    fn shell_guidance_matches_the_background_controls() -> Result<(), Box<dyn std::error::Error>> {
+        use ProtocolFamily::{AnthropicMessages, GoogleGemini, OpenAiResponses};
+        for (pin, family, name, timeout) in [
+            ("canonical@2+sh", OpenAiResponses, "shell", "timeout_ms"),
+            ("anthropic@1+sh", AnthropicMessages, "Bash", "timeout"),
+        ] {
+            let lens = compile_builtin_lens_for_pin(pin.parse()?, family, false, None)?;
+            let text = definition(&lens, name)?
+                .description
+                .as_deref()
+                .ok_or(name)?;
+            let limit = format!("{timeout}: 1..600000 (default 120000)");
+            assert!(text.contains(&limit), "{text}");
+            let (work, wait) = text
+                .split_once("End your turn only when blocked")
+                .ok_or(text)?;
+            assert!(work.contains("run_in_background=true"), "{text}");
+            assert!(work.contains("continue independent work"), "{text}");
+            assert!(wait.contains("Completion wakes you. Never poll."), "{text}");
+            assert!(wait.contains("Verify results before use"), "{text}");
+        }
+        let google = "google@2+sh".parse()?;
+        for ephemeral in [false, true] {
+            let lens = compile_builtin_lens_for_pin(google, GoogleGemini, ephemeral, None)?;
+            let tool = definition(&lens, "run_command")?;
+            let text = tool.description.as_deref().ok_or("description")?;
+            assert!(!tool.input_schema.contains("run_in_background"));
+            assert!(!text.contains("run_in_background"), "{text}");
+            assert_eq!(text.contains("foreground"), ephemeral, "{text}");
+        }
+        Ok(())
+    }
+
+    #[test]
     fn google_v2_builtin_schemas() -> Result<(), Box<dyn std::error::Error>> {
         use serde_json::{json, Value};
         let pin = "google@2+sh".parse()?;
         let lens = compile_builtin_lens_for_pin(pin, ProtocolFamily::GoogleGemini, false, None)?;
         let schema = |name| -> Result<Value, Box<dyn std::error::Error>> {
-            let def = lens
-                .definitions()
-                .iter()
-                .find(|d| d.name == name)
-                .ok_or("tool")?;
+            let def = definition(&lens, name)?;
             Ok(serde_json::from_str(&def.input_schema)?)
         };
         let read = schema("read_file")?;
@@ -444,11 +484,6 @@ mod tests {
 
     #[test]
     fn google_lens_respects_plan_mode_and_author_preset() -> Result<(), String> {
-        use grapt_permission::preset::Preset;
-        use grapt_types::{
-            tool_lens::{LensId, LensPin},
-            SessionMode,
-        };
         let pin = LensPin::new(LensId::Google, LensVersion::V1, HostShell::PosixSh);
         let plan = test_pol(Preset::Maintainer, SessionMode::Plan);
         let pn = compiled_names(pin, ProtocolFamily::GoogleGemini, false, Some(&plan))?;
@@ -462,22 +497,12 @@ mod tests {
         let g_auth =
             compile_builtin_lens_for_pin(pin, ProtocolFamily::GoogleGemini, false, Some(&author))
                 .map_err(|e| e.to_string())?;
-        let an: Vec<_> = g_auth
-            .definitions()
-            .iter()
-            .map(|d| d.name.as_str())
-            .collect();
+        let an = names(&g_auth);
         assert!(
             an.contains(&"patch") && an.contains(&"replace") && !an.contains(&"write_stdin"),
             "{an:?}"
         );
-        let ps = g_auth
-            .definitions()
-            .iter()
-            .find(|d| d.name == "patch")
-            .ok_or("patch")?
-            .input_schema
-            .as_str();
+        let ps = &definition(&g_auth, "patch")?.input_schema;
         assert!(
             !ps.contains(r#""const""#)
                 && !ps.contains(r#""oneOf""#)
@@ -531,7 +556,6 @@ mod tests {
 
     #[test]
     fn anthropic_lens_lowers_surface_and_honors_windows() -> Result<(), String> {
-        use grapt_types::tool_lens::{LensId, LensPin};
         // anthropic@1+sh renames Read/Edit/Write/Glob/Grep/Bash/Agent and drops redundant tools,
         // while keeping Plan mode safe and honoring Windows +cmd (`shell`, never `Bash`).
         let pin_anth_sh = LensPin::new(LensId::Anthropic, LensVersion::V1, HostShell::PosixSh);
@@ -542,11 +566,7 @@ mod tests {
             None,
         )
         .map_err(|e| e.to_string())?;
-        let anth_names: Vec<_> = anth_sh
-            .definitions()
-            .iter()
-            .map(|d| d.name.as_str())
-            .collect();
+        let anth_names = names(&anth_sh);
         assert!(
             ["Read", "Edit", "Write", "Glob", "Grep", "Bash", "Agent", "WebFetch"]
                 .iter()
@@ -567,24 +587,9 @@ mod tests {
             "{anth_names:?}"
         );
         let pin_anth_cmd = LensPin::new(LensId::Anthropic, LensVersion::V1, HostShell::WindowsCmd);
-        let anth_cmd = compile_builtin_lens_for_pin(
-            pin_anth_cmd,
-            ProtocolFamily::AnthropicMessages,
-            false,
-            None,
-        )
-        .map_err(|e| e.to_string())?;
-        let anth_cmd_names: Vec<_> = anth_cmd
-            .definitions()
-            .iter()
-            .map(|d| d.name.as_str())
-            .collect();
-        assert!(anth_cmd_names.contains(&"shell") && !anth_cmd_names.contains(&"Bash"));
-        let agent_def = anth_sh
-            .definitions()
-            .iter()
-            .find(|d| d.name == "Agent")
-            .ok_or("Agent definition missing")?;
+        let cmd = compiled_names(pin_anth_cmd, ProtocolFamily::AnthropicMessages, false, None)?;
+        assert!(cmd.iter().any(|n| n == "shell") && !cmd.iter().any(|n| n == "Bash"));
+        let agent_def = definition(&anth_sh, "Agent")?;
         assert!(
             agent_def.input_schema.contains(r#""prompt""#)
                 && agent_def.input_schema.contains(r#""subagent_type""#)
@@ -595,11 +600,7 @@ mod tests {
         // Pin canonical@1 subagent schema verbatim so legacy prompt caches never drift.
         let can_v1 = compile_builtin_lens(ProtocolFamily::AnthropicMessages, false, false)
             .map_err(|e| e.to_string())?;
-        let can_sub = can_v1
-            .definitions()
-            .iter()
-            .find(|d| d.name == crate::tools::SUBAGENT_TOOL)
-            .ok_or("canonical@1 subagent missing")?;
+        let can_sub = definition(&can_v1, crate::tools::SUBAGENT_TOOL)?;
         assert_eq!(
             can_sub.input_schema,
             r#"{"additionalProperties":false,"properties":{"task":{"minLength":1,"type":"string"}},"required":["task"],"type":"object"}"#
@@ -610,11 +611,6 @@ mod tests {
     #[test]
     fn anthropic_lens_respects_plan_author_inspect_allowlists_and_spawn_deny() -> Result<(), String>
     {
-        use grapt_permission::preset::Preset;
-        use grapt_types::{
-            tool_lens::{LensId, LensPin},
-            SessionMode,
-        };
         let pin = LensPin::new(LensId::Anthropic, LensVersion::V1, HostShell::PosixSh);
         let plan = test_pol(Preset::Maintainer, SessionMode::Plan);
         let pn = compiled_names(pin, ProtocolFamily::AnthropicMessages, false, Some(&plan))?;
@@ -678,11 +674,6 @@ mod tests {
     #[test]
     fn anthropic_lens_withholds_agent_when_spawn_agent_is_denied() -> Result<(), String> {
         use crate::permission_preset::ResolvedPolicy;
-        use grapt_permission::preset::Preset;
-        use grapt_types::{
-            tool_lens::{LensId, LensPin},
-            SessionMode,
-        };
         let pin = LensPin::new(LensId::Anthropic, LensVersion::V1, HostShell::PosixSh);
         let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
         let val = grapt_config::decode(
