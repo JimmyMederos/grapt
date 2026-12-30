@@ -15,6 +15,9 @@ pub(super) struct Draft {
     pub row: FormRow,
     pub field: usize,
     pub scroll: usize,
+    /// Whether the question card keeps the highlighted row in view, or the
+    /// place the reader scrolled to.
+    pub follow: bool,
     pub values: BTreeMap<String, FormValue>,
     pub inputs: BTreeMap<String, String>,
     pub choices: BTreeMap<String, usize>,
@@ -35,6 +38,7 @@ impl Draft {
             row,
             field: 0,
             scroll: 0,
+            follow: true,
             values: BTreeMap::new(),
             inputs: BTreeMap::new(),
             choices: BTreeMap::new(),
@@ -46,6 +50,9 @@ impl Draft {
             state: None,
             note: "Answer explicitly with Ctrl+S; Ctrl+R declines the question".into(),
         };
+        if super::is_ask(&draft.row) {
+            draft.note.clear();
+        }
         if draft
             .row
             .metadata
@@ -80,7 +87,7 @@ impl Draft {
             self.note = "Defaults exceed the 64 KiB answer bound; enter answers explicitly".into();
             return;
         }
-        if !self.values.is_empty() {
+        if !self.values.is_empty() && !super::is_ask(&self.row) {
             self.note =
                 "Defaults filled; review or edit, then Ctrl+S answers. Ctrl+R declines".into();
         }
@@ -126,14 +133,19 @@ impl Draft {
             .as_ref()
             .is_some_and(|target| target.owner_matches(&self.row))
     }
-    fn editable(&self) -> bool {
+    /// Bring the highlighted row back into view.
+    pub(super) fn reveal(&mut self) {
+        self.scroll = 0;
+        self.follow = true;
+    }
+    pub(super) fn editable(&self) -> bool {
         self.addressed()
             && self.listed
             && !self.pending
             && self.decision.is_none()
             && self.state.as_ref().is_none_or(FormState::is_open)
     }
-    fn save(&mut self) {
+    pub(super) fn save(&mut self) {
         if self.custom_edit {
             if let Some(field) = self.row.fields.get(self.field) {
                 self.inputs
@@ -166,7 +178,7 @@ impl Draft {
             }
         }
     }
-    fn restore(&mut self) {
+    pub(super) fn restore(&mut self) {
         if self.custom_edit {
             if let Some(field) = self.row.fields.get(self.field) {
                 if let Some(FormValue::Text(value)) = self.values.get(&field.key) {
@@ -211,7 +223,9 @@ impl Draft {
         })
     }
     pub fn key(&mut self, key: KeyEvent) -> Option<Request> {
+        let ask = super::is_ask(&self.row);
         if matches!(key.code, KeyCode::PageUp | KeyCode::PageDown) {
+            self.follow = false;
             self.scroll = if key.code == KeyCode::PageUp {
                 self.scroll.saturating_sub(1)
             } else {
@@ -223,14 +237,23 @@ impl Draft {
         if control && key.code == KeyCode::Char('o') {
             return self.request(None);
         }
+        if ask && self.decision.is_none() && control && key.code == KeyCode::Char('s') {
+            return self.submit();
+        }
         if control && matches!(key.code, KeyCode::Char('s' | 'r')) {
             return self.decision_key(key.code);
         }
         if !self.editable() {
+            if ask && key.code == KeyCode::Enter {
+                return self.decision_key(KeyCode::Char('s'));
+            }
             self.note =
                 "Draft kept; Ctrl+O checks state. Retry only the original decision explicitly"
                     .into();
             return None;
+        }
+        if ask {
+            return self.card_key(key);
         }
         let visible = self.visible_fields();
         let count = visible.len();
@@ -247,13 +270,23 @@ impl Draft {
                 (current + 1) % count
             }];
             self.restore();
-            self.scroll = 0;
+            self.reveal();
             return None;
         }
-        self.edit_field(key, control)
+        self.edit_field(key, control);
+        None
     }
 
-    fn decision_key(&mut self, code: KeyCode) -> Option<Request> {
+    pub(super) fn decision_key(&mut self, code: KeyCode) -> Option<Request> {
+        // Recorded only when it is sent: one kept from a refused key would
+        // later pass for a decision the service may have seen.
+        if self.pending {
+            self.note = "Waiting for the last request; nothing sent".into();
+            return None;
+        }
+        if !self.addressed() {
+            return self.request(None);
+        }
         if self.state.as_ref().is_some_and(|state| !state.is_open()) {
             self.note = "Question already settled; no reply sent".into();
             return None;
@@ -319,8 +352,24 @@ impl Draft {
         Some(Decision::Answer(values))
     }
 
-    fn edit_field(&mut self, key: KeyEvent, control: bool) -> Option<Request> {
-        let field = self.row.fields.get(self.field)?;
+    /// Open the custom answer, or go back to the options keeping its text.
+    pub(super) fn edit_custom(&mut self, open: bool) {
+        self.save();
+        self.custom_edit = open;
+        self.restore();
+        self.reveal();
+        self.note = match (super::is_ask(&self.row), open) {
+            (true, _) => "",
+            (false, true) => "Type custom text; Enter chooses it explicitly",
+            (false, false) => "Custom draft kept; choose an option or Ctrl+E edits it",
+        }
+        .into();
+    }
+
+    pub(super) fn edit_field(&mut self, key: KeyEvent, control: bool) {
+        let Some(field) = self.row.fields.get(self.field) else {
+            return;
+        };
         if control
             && key.code == KeyCode::Char('e')
             && fields::custom(field)
@@ -329,21 +378,12 @@ impl Draft {
                 Ok(fields::Input::Choice | fields::Input::Multi)
             )
         {
-            self.save();
-            self.custom_edit = !self.custom_edit;
-            self.restore();
-            self.scroll = 0;
-            self.note = if self.custom_edit {
-                "Type custom text; Enter chooses it explicitly"
-            } else {
-                "Custom draft kept; choose an option or Ctrl+E edits it"
-            }
-            .into();
-            return None;
+            self.edit_custom(!self.custom_edit);
+            return;
         }
         if self.custom_edit && key.code == KeyCode::Enter && key.modifiers.is_empty() {
             self.commit_custom();
-            return None;
+            return;
         }
         if self.custom_edit {
             let previous = self.editor.clone();
@@ -353,7 +393,7 @@ impl Draft {
                 self.note = "Custom text exceeds 16 KiB; edit refused".into();
             }
             self.save();
-            return None;
+            return;
         }
         if let Err(error) = fields::input(field) {
             self.note = error.to_string();
@@ -392,9 +432,20 @@ impl Draft {
         } else {
             self.note = "Unsupported field type; question remains unresolved".into();
         }
-        None
     }
     pub fn paste(&mut self, text: &str) {
+        // A paste onto the question card can only be the written answer.
+        let written = super::is_ask(&self.row)
+            && self.row.fields.get(self.field).is_some_and(|field| {
+                fields::custom(field)
+                    && matches!(
+                        fields::input(field),
+                        Ok(fields::Input::Choice | fields::Input::Multi)
+                    )
+            });
+        if written && !self.custom_edit && self.editable() {
+            self.edit_custom(true);
+        }
         if !self.editable()
             || !self.row.fields.get(self.field).is_some_and(|field| {
                 self.custom_edit
@@ -429,59 +480,82 @@ impl Draft {
         let Some(field) = self.row.fields.get(self.field) else {
             return;
         };
-        let options = self.choice_values(field);
-        if options.is_empty() || !key.modifiers.is_empty() && key.modifiers != KeyModifiers::SHIFT {
+        // The last row writes a custom answer, where the field takes one.
+        let rows = self.choice_values(field).len() + usize::from(fields::custom(field));
+        if rows == 0 || !key.modifiers.is_empty() && key.modifiers != KeyModifiers::SHIFT {
             return;
         }
         let cursor = self.choices.entry(field.key.clone()).or_default();
         match key.code {
-            KeyCode::Up => *cursor = (*cursor + options.len() - 1) % options.len(),
-            KeyCode::Down => *cursor = (*cursor + 1) % options.len(),
+            KeyCode::Up => *cursor = (*cursor + rows - 1) % rows,
+            KeyCode::Down => *cursor = (*cursor + 1) % rows,
             KeyCode::Home => *cursor = 0,
-            KeyCode::End => *cursor = options.len() - 1,
+            KeyCode::End => *cursor = rows - 1,
             KeyCode::Delete | KeyCode::Backspace => {
                 *cursor = 0;
                 self.values.remove(&field.key);
             }
             KeyCode::Char(' ') | KeyCode::Enter => {
-                let Some(value) = options.get(*cursor).map(String::as_str) else {
-                    return;
-                };
-                if field.kind == "multiselect" {
-                    let mut items = match self.values.get(&field.key) {
-                        Some(FormValue::Texts(items)) => items.clone(),
-                        _ => Vec::new(),
-                    };
-                    if items.iter().any(|item| item == value) {
-                        items.retain(|item| item != value);
-                    } else {
-                        items.push(value.to_owned());
-                    }
-                    if items.len() > fields::MAX_OPTIONS
-                        || items.iter().map(String::len).sum::<usize>() > MAX_ANSWER
-                    {
-                        self.note = "Selections exceed 64 KiB; draft kept".into();
-                        return;
-                    }
-                    self.values
-                        .insert(field.key.clone(), FormValue::Texts(items));
-                } else {
-                    self.values
-                        .insert(field.key.clone(), FormValue::Text(value.to_owned()));
+                let row = *cursor;
+                // Enter confirms: it never takes back one of several answers.
+                let kept = key.code == KeyCode::Enter
+                    && matches!(
+                        (self.values.get(&field.key), self.choice_values(field).get(row)),
+                        (Some(FormValue::Texts(items)), Some(value)) if items.contains(value)
+                    );
+                if !kept {
+                    self.choose(row);
                 }
+                return;
             }
+            _ if super::is_ask(&self.row) => {}
             _ => {
                 self.note = "Choose an offered option with ↑/↓ and Space; Ctrl+S answers".into();
             }
         }
-        let last = self.choice_values(field).len().saturating_sub(1);
-        if let Some(cursor) = self.choices.get_mut(&field.key) {
-            *cursor = (*cursor).min(last);
-        }
-        self.scroll = 0;
+        self.reveal();
     }
 
-    fn commit_custom(&mut self) {
+    /// Choose the option at `row`: the one answer, or one of several, where
+    /// choosing it again takes it back. The row after them writes an answer.
+    pub(super) fn choose(&mut self, row: usize) {
+        let Some(field) = self.row.fields.get(self.field) else {
+            return;
+        };
+        let key = field.key.clone();
+        let Some(value) = self.choice_values(field).get(row).cloned() else {
+            if fields::custom(field) {
+                self.edit_custom(true);
+            }
+            return;
+        };
+        let answer = if field.kind == "multiselect" {
+            let mut items = match self.values.get(&key) {
+                Some(FormValue::Texts(items)) => items.clone(),
+                _ => Vec::new(),
+            };
+            if items.contains(&value) {
+                items.retain(|item| *item != value);
+            } else {
+                items.push(value);
+            }
+            if items.len() > fields::MAX_OPTIONS
+                || items.iter().map(String::len).sum::<usize>() > MAX_ANSWER
+            {
+                self.note = "Selections exceed 64 KiB; draft kept".into();
+                return;
+            }
+            FormValue::Texts(items)
+        } else {
+            FormValue::Text(value)
+        };
+        self.values.insert(key.clone(), answer);
+        let last = self.choice_values(field).len().saturating_sub(1);
+        self.choices.insert(key, row.min(last));
+        self.reveal();
+    }
+
+    pub(super) fn commit_custom(&mut self) {
         let Some(field) = self.row.fields.get(self.field) else {
             return;
         };
@@ -502,6 +576,13 @@ impl Draft {
             self.note = "Too many custom selections; draft kept".into();
             return;
         }
+        if super::is_ask(&self.row) {
+            // The editor stays open on an answer the question refuses.
+            if let Err(error) = fields::validate_value(field, &value) {
+                self.note = error.to_string();
+                return;
+            }
+        }
         if value.to_json().to_string().len() > MAX_ANSWER {
             self.note = "Custom selections exceed 64 KiB; draft kept".into();
             return;
@@ -516,8 +597,17 @@ impl Draft {
             .position(|entry| entry == &text)
             .unwrap_or(0);
         self.choices.insert(field.key.clone(), cursor);
-        self.scroll = 0;
-        self.note = "Custom value chosen; Ctrl+S answers, Ctrl+E edits custom text".into();
+        self.note = if super::is_ask(&self.row) {
+            if field.kind == "multiselect" {
+                // The kept answer has its own row; the next one starts blank.
+                self.inputs.remove(&field.key);
+            }
+            ""
+        } else {
+            "Custom value chosen; Ctrl+S answers, Ctrl+E edits custom text"
+        }
+        .into();
+        self.reveal();
     }
 
     pub(super) fn choice_values(&self, field: &FormField) -> Vec<String> {

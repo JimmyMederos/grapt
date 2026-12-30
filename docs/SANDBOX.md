@@ -7,6 +7,10 @@ silently falls back to a plain process or changes filesystem ACLs.
 Windows uses MXC on Windows 11 build 26100.9278 or newer, at Medium integrity
 without an administrator prompt. Linux uses bubblewrap as described below.
 
+If Windows refuses to prepare the sandbox (error `0x80070005`, access denied), no
+command ran. Open a folder your account owns rather than a Windows system folder
+such as `System32`, and do not start Grapt inside another sandbox.
+
 Customize or explicitly disable it in your user configuration or profile's `grapt.jsonc`:
 
 ```jsonc

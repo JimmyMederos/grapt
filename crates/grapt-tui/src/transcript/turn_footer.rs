@@ -10,18 +10,36 @@ use unicode_width::UnicodeWidthStr;
 
 mod completion;
 
+#[cfg(test)]
 pub(crate) fn reply(footer: &AssistantFooter, width: u16, palette: Palette) -> Vec<Line<'static>> {
     lines(footer, width, palette, completion(footer, palette))
 }
 
-/// The reply footer as painted, with its cached share focused or not.
+/// The reply footer as painted, and where its chips sit.
 pub(crate) fn painted(
     footer: &AssistantFooter,
     width: u16,
     palette: Palette,
-    focused: bool,
-) -> (Vec<Line<'static>>, Option<CachedAt>) {
-    layout(footer, width, palette, completion(footer, palette), focused)
+    offers: Offers,
+) -> (Vec<Line<'static>>, Chips) {
+    layout(footer, width, palette, completion(footer, palette), offers)
+}
+
+/// A part of a reply's footer that can be chosen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Chip {
+    /// `[ Copy ]`, which copies the whole reply.
+    Copy,
+    /// The cached share, which opens the reply's details.
+    Cached,
+}
+
+/// What a footer shows besides its reply's numbers.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Offers {
+    /// Whether the reply has text to copy.
+    pub copy: bool,
+    pub focused: Option<Chip>,
 }
 
 pub(crate) fn completion(footer: &AssistantFooter, palette: Palette) -> Option<Span<'static>> {
@@ -98,31 +116,38 @@ fn concise_usage(footer: &AssistantFooter) -> String {
     parts.join(" · ")
 }
 
-/// Where a footer's `98% cached` sits: its row, and its columns from the
-/// footer's left edge. Clicking there opens this reply's details.
+/// Where a footer's chip sits: its row, and its columns from the footer's
+/// left edge.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct CachedAt {
+pub(crate) struct ChipAt {
+    pub chip: Chip,
     pub row: usize,
     pub columns: std::ops::Range<u16>,
 }
 
+/// The chips a footer shows, in reading order.
+pub(crate) type Chips = Vec<ChipAt>;
+
+const COPY: &str = "[ Copy ]";
+
+#[cfg(test)]
 pub fn lines(
     footer: &AssistantFooter,
     width: u16,
     palette: Palette,
     completion: Option<Span<'static>>,
 ) -> Vec<Line<'static>> {
-    layout(footer, width, palette, completion, false).0
+    layout(footer, width, palette, completion, Offers::default()).0
 }
 
-/// The footer rows, and where its cached share sits when it shows one.
+/// The footer rows, and where the chips they show sit.
 pub(crate) fn layout(
     footer: &AssistantFooter,
     width: u16,
     palette: Palette,
     completion: Option<Span<'static>>,
-    focused: bool,
-) -> (Vec<Line<'static>>, Option<CachedAt>) {
+    offers: Offers,
+) -> (Vec<Line<'static>>, Chips) {
     let style = palette.normal().fg(palette.muted);
     let mut spans = Vec::new();
     if let Some(completion) = completion {
@@ -143,17 +168,43 @@ pub(crate) fn layout(
     } else {
         markdown::wrap(vec![Line::from(spans)], inner)
     };
-    let mut cached = None;
+    let mut chips = Chips::new();
+    let chosen = |chip, style: ratatui::style::Style| {
+        if offers.focused == Some(chip) {
+            style.add_modifier(Modifier::UNDERLINED)
+        } else {
+            style
+        }
+    };
+    if offers.copy && COPY.width() <= usize::from(inner) {
+        let last = rows.last().map_or(0, Line::width);
+        let gap = if last == 0 { 0 } else { 2 };
+        if rows.is_empty() || last + gap + COPY.width() > usize::from(inner) {
+            rows.push(Line::default());
+        }
+        let row = rows.len() - 1;
+        let gap = if rows[row].spans.is_empty() { 0 } else { gap };
+        let start = indent + u16::try_from(rows[row].width() + gap).unwrap_or(0);
+        rows[row].spans.push(Span::styled(" ".repeat(gap), style));
+        rows[row]
+            .spans
+            .push(Span::styled(COPY, chosen(Chip::Copy, style)));
+        chips.push(ChipAt {
+            chip: Chip::Copy,
+            row,
+            columns: start..start + u16::try_from(COPY.width()).unwrap_or(0),
+        });
+    }
     if let Some(percent) = CacheShare::of(footer).percent() {
         let text = format!("{percent} cached");
         let cells = text.width();
-        let mut chip = palette
-            .normal()
-            .fg(palette.slate())
-            .add_modifier(Modifier::BOLD);
-        if focused {
-            chip = chip.add_modifier(Modifier::UNDERLINED);
-        }
+        let chip = chosen(
+            Chip::Cached,
+            palette
+                .normal()
+                .fg(palette.slate())
+                .add_modifier(Modifier::BOLD),
+        );
         if cells <= usize::from(inner) {
             // Flush right on the last row when it has room beside the text;
             // otherwise on a row of its own.
@@ -167,7 +218,8 @@ pub(crate) fn layout(
             rows[row].spans.push(Span::styled(" ".repeat(gap), style));
             rows[row].spans.push(Span::styled(text, chip));
             let start = indent + u16::try_from(usize::from(inner) - cells).unwrap_or(0);
-            cached = Some(CachedAt {
+            chips.push(ChipAt {
+                chip: Chip::Cached,
                 row,
                 columns: start..start + u16::try_from(cells).unwrap_or(0),
             });
@@ -178,7 +230,7 @@ pub(crate) fn layout(
             .insert(0, Span::styled(" ".repeat(indent as usize), style));
     }
     rows.push(Line::default());
-    (rows, cached)
+    (rows, chips)
 }
 
 /// This reply's own request details, pinned to its message: its model, time,

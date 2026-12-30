@@ -15,12 +15,15 @@ that narrowing the query can reveal more matches: each search scans at most
 ## Assistant questions
 
 When the assistant calls `request_user_input`, its questions open in the input
-band. Use Up/Down to move and Space or Enter to choose an option. For a question
-that allows several choices, Space toggles each selection. Ctrl+E opens Other;
-type your own answer and press Enter to choose it.
+band, one at a time. Click an option, or use Up/Down and press Enter to choose it.
+A question that takes one answer then shows the next. For a question that allows
+several, a click or Space toggles each option, and Enter goes on. **Other** opens
+a line for your own answer; press Enter to keep it.
 
-Tab and Shift+Tab move between questions. Ctrl+S sends all answers and lets the
-assistant continue. Escape declines the questions. A disconnected user leaves
+**Back** and **Next**, or Shift+Tab and Tab, move between questions and keep every
+answer. **Submit**, or Enter on the last question, sends all answers and lets the
+assistant continue. **Decline** or Escape declines them. While you type your own
+answer, Escape returns to the options. A disconnected user leaves
 no live question to replay on reconnection. Headless and `run` sessions without
 a person return `no_user_available` immediately so the assistant can continue
 with an assumption or explain what is blocked.

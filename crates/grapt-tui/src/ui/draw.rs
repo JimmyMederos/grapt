@@ -117,6 +117,7 @@ impl Ui {
     fn draw_frame(&mut self, frame: &mut Frame<'_>) {
         let area = frame.area();
         let p = self.palette;
+        self.forms.unpainted();
         frame.render_widget(Block::default().style(p.normal()), area);
         if self.connect.visible()
             && self.permissions.permission.is_none()
@@ -152,7 +153,7 @@ impl Ui {
             recovery.len() + policy_rows,
             switcher_rows,
             self.activity.active(),
-            self.question_band_height(area.height),
+            self.question_band_height(area),
             crate::ui::chrome::footer_height(self, area.width),
         );
         if let Some(policy) = policy {

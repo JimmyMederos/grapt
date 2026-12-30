@@ -166,6 +166,8 @@ mod record {
         Ok(data)
     }
 }
+#[cfg(test)]
+mod copy_tests;
 #[cfg(any(windows, test))]
 mod record_input;
 mod selection;

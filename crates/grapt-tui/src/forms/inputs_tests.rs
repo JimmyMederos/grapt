@@ -249,3 +249,20 @@ fn every_option_description_line_is_reachable_in_a_short_viewport() -> Result {
     }
     Ok(())
 }
+
+/// Enter on a chosen item of a server's form keeps it, as on the question card.
+#[test]
+fn enter_never_takes_back_one_of_several_choices() -> Result {
+    let options = json!({"options":[{"value":"a","label":"A"},{"value":"b","label":"B"}]});
+    let mut board = board(vec![field("many", "multiselect", true, options)?])?;
+    for code in [KeyCode::Char(' '), KeyCode::Down, KeyCode::Char(' ')] {
+        board.key(key(code));
+    }
+    board.key(key(KeyCode::Enter));
+    let many = |board: &Board| board.drafts[0].values.get("many").cloned();
+    let both = FormValue::Texts(vec!["a".into(), "b".into()]);
+    assert_eq!(many(&board), Some(both));
+    board.key(key(KeyCode::Char(' ')));
+    assert_eq!(many(&board), Some(FormValue::Texts(vec!["a".into()])));
+    Ok(())
+}

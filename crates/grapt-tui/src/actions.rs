@@ -23,7 +23,7 @@ pub fn run(action: Action, ui: &mut Ui, backend: &Backend) -> Result<bool, SendE
     }
     if !matches!(
         action,
-        Action::Palette | Action::Questions | Action::Theme | Action::Connect
+        Action::Palette | Action::Questions | Action::Theme | Action::Connect | Action::CopyReply
     ) {
         dismiss_views(ui);
     }
@@ -84,6 +84,12 @@ pub fn run(action: Action, ui: &mut Ui, backend: &Backend) -> Result<bool, SendE
             let focused = !ui.forms.focused;
             dismiss_views(ui);
             ui.forms.focused = focused;
+        }
+        Action::CopyReply => {
+            if let Some(reply) = ui.last_reply() {
+                ui.clipboard
+                    .request(crate::clipboard::Action::CopyReply(reply));
+            }
         }
         Action::Help => ui.modal = Some(ui::ActiveModal::Shortcuts(crate::shortcuts::Pane)),
         Action::Editor => ui.input.editor_requested = true,

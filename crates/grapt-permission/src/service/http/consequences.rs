@@ -1,6 +1,6 @@
 //! One tool effect is admitted only after every semantic consequence is allowed.
 use super::*;
-use crate::command_safety::ShellDialect;
+use crate::command_safety::ShellCall;
 
 impl PermissionHttpState {
     /// Return distinct sessions that recorded a tool permission rejection after
@@ -49,7 +49,7 @@ impl PermissionHttpState {
         resources: &[String],
         consequences: Option<&[PermissionConsequence]>,
         after_rejection: bool,
-        shell: Option<ShellDialect>,
+        shell: Option<&ShellCall>,
     ) -> Result<PermissionCreateEffect, PermissionHttpError> {
         self.evaluate_tool_consequences(
             store,
@@ -80,7 +80,7 @@ impl PermissionHttpState {
         metadata: Option<&Value>,
         consequences: Option<&[PermissionConsequence]>,
         after_rejection: bool,
-        shell: Option<ShellDialect>,
+        shell: Option<&ShellCall>,
     ) -> Result<(PermissionCreateEffect, Value), PermissionHttpError> {
         if let Some(consequences) = consequences {
             validate_consequences(action, resources, save, consequences)?;
@@ -282,18 +282,18 @@ fn validate_consequences(
 
 /// Whether `action` on `resources` may take a file away from its path. A shell
 /// command says so in its text, not in its action; `shell` reads that text.
-fn removes_files(action: &str, resources: &[String], shell: Option<ShellDialect>) -> bool {
+fn removes_files(action: &str, resources: &[String], shell: Option<&ShellCall>) -> bool {
     matches!(action, "fs.delete" | "fs.move")
         || (matches!(action, "shell" | crate::INTEGRATION_COMMAND_ACTION)
             && resources
                 .iter()
-                .any(|command| crate::command_safety::removes_files_in(command, shell)))
+                .any(|command| crate::command_safety::call_removes_files(command, shell)))
 }
 
 fn check_consequence_denies(
     layers: crate::preset::Layers<'_>,
     consequences: &[PermissionConsequence],
-    shell: Option<ShellDialect>,
+    shell: Option<&ShellCall>,
     owner_floor: &mut bool,
     removes_files: &mut bool,
 ) -> Result<(), PermissionHttpError> {

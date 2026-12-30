@@ -43,6 +43,8 @@ pub struct HistoryStatus {
     /// The last published gap, used to age the notice between backend updates.
     pub stream_gap: bool,
     pub browsing: bool,
+    /// The live conversation's newest reply, while an older page is shown.
+    pub live_reply: Vec<grapt_client::SharedSlice>,
 }
 
 impl Default for Session {

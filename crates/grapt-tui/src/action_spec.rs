@@ -18,6 +18,8 @@ pub enum Action {
     Report(crate::usage_report::Tab),
     Theme,
     Questions,
+    /// The newest reply, whole, to the clipboard.
+    CopyReply,
     Help,
     Editor,
     Vim,
@@ -60,6 +62,7 @@ impl Action {
             },
             Self::Theme => "theme",
             Self::Questions => "questions",
+            Self::CopyReply => "copy_reply",
             Self::Help => "help",
             Self::Editor => "editor",
             Self::Vim => "vim",
@@ -188,6 +191,7 @@ pub const SPECS: &[Spec] = &[
         Some(KeyCode::F(6)),
         NONE
     ),
+    spec!(CopyReply, "Copy last response", Some("copy"), None, NONE),
     spec!(
         Help,
         "Help and shortcuts",
@@ -360,6 +364,7 @@ pub fn group(action: Action) -> &'static str {
         | Action::Usage
         | Action::Report(_)
         | Action::Questions
+        | Action::CopyReply
         | Action::Checkpoints
         | Action::Projects => "Session",
         Action::Models | Action::Agents => "Agent",

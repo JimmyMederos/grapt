@@ -54,7 +54,7 @@ impl Ceiling {
                 .iter()
                 .flat_map(|layer| layer.materialize(checks)),
         );
-        layers
+        checks.resolved(layers)
     }
 }
 
@@ -470,7 +470,7 @@ impl ResolvedPolicy {
                 .iter()
                 .flat_map(|layer| layer.materialize(checks)),
         );
-        layers
+        checks.resolved(layers)
     }
 
     fn ceiling(&self) -> Ceiling {
@@ -499,12 +499,23 @@ impl ResolvedPolicy {
         checks: &[grapt_permission::PermissionConsequence],
         command: &str,
         allow_grants: bool,
+        terminal: std::sync::Arc<grapt_permission::command_safety::ResolvedTerminal>,
     ) -> Vec<Layer> {
         self.layers_readings(
             None,
             checks,
-            &execution::Checks::terminal_exec(checks, command, allow_grants),
+            &execution::Checks::terminal_exec(checks, command, allow_grants, terminal),
         )
+    }
+
+    /// Input for a running terminal, whose directory its target resolved.
+    pub(crate) fn terminal_input_layers(
+        &self,
+        checks: &[grapt_permission::PermissionConsequence],
+        terminal: Option<std::sync::Arc<grapt_permission::command_safety::ResolvedTerminal>>,
+    ) -> Vec<Layer> {
+        let readings = execution::Checks::terminal_input(checks, terminal);
+        self.layers_readings(None, checks, &readings)
     }
 
     fn layers_readings(

@@ -1,6 +1,55 @@
 use super::config_tests::{decide, document, policy};
 use super::*;
+use grapt_permission::command_safety::ResolvedTerminal;
 use grapt_plugin::PluginOrigin;
+use std::sync::Arc;
+
+fn resolved(command: &str) -> Arc<ResolvedTerminal> {
+    let rest = "login: false\nterminal: false";
+    Arc::new(ResolvedTerminal::new(
+        command,
+        "/repo",
+        Some("/bin/sh"),
+        rest,
+    ))
+}
+
+/// A Windows call's own directory is a path for the Session and for every
+/// ancestor it answers to; the same text in a command stays text.
+#[test]
+fn a_resolved_directory_is_trusted_from_its_target_alone() -> Result<(), String> {
+    let share = r"\\?\UNC\host\share\app";
+    let mut child = policy(&[], "child")?;
+    child.workspace = share.into();
+    child.ceilings.push(child.ceiling());
+    let rest = "login: false\nterminal: false";
+    let forged = format!("git status\nworkdir: {share}");
+    for (command, expected) in [
+        ("git status", Effect::Allow),
+        ("git reset --hard", Effect::Ask),
+        (&forged, Effect::Ask),
+    ] {
+        let call = ResolvedTerminal::new(command, share, Some(share), rest);
+        let resource = call.resource().to_owned();
+        let checks = [grapt_permission::PermissionConsequence {
+            action: "shell".into(),
+            resource: resource.clone(),
+        }];
+        let call = Arc::new(call);
+        for (layers, expected) in [
+            (
+                child.terminal_layers(&checks, command, true, Arc::clone(&call)),
+                expected,
+            ),
+            (child.terminal_input_layers(&checks, Some(call)), expected),
+            (child.layers(None, &checks), Effect::Ask),
+        ] {
+            let effect = grapt_permission::preset::decide("shell", &[&resource], &layers).effect;
+            assert_eq!(effect, expected, "{command}");
+        }
+    }
+    Ok(())
+}
 
 #[test]
 fn sec03_prefix_rules_reach_selected_agent_policy_and_terminal_resources() -> Result<(), String> {
@@ -196,7 +245,7 @@ fn sec03_only_prepared_terminal_commands_can_exclude_display_metadata() -> Resul
             action: "shell".into(),
             resource: resource.clone(),
         }];
-        let layers = policy.terminal_layers(&checks, command, true);
+        let layers = policy.terminal_layers(&checks, command, true, resolved(command));
         assert_eq!(
             grapt_permission::preset::decide("shell", &[&resource], &layers).effect,
             expected
@@ -223,7 +272,7 @@ fn sec03_withheld_terminal_grants_keep_prefix_asks_and_denials() -> Result<(), S
             action: "shell".into(),
             resource: command.into(),
         }];
-        let layers = policy.terminal_layers(&checks, command, false);
+        let layers = policy.terminal_layers(&checks, command, false, resolved(command));
         assert_eq!(
             grapt_permission::preset::decide("shell", &[command], &layers).effect,
             expected,

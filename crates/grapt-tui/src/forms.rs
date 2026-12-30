@@ -2,6 +2,7 @@
 //! Copyright 2025 OpenAI. Apache-2.0; see licenses/openai-codex/
 //! Modified by Grapt: canonical session forms, explicit settlement and bounded drafts.
 mod ask;
+mod card;
 mod choice_draw;
 mod choices {
     //! Selection controls for elicitation forms.
@@ -152,6 +153,11 @@ pub struct Board {
     selected: usize,
     pub focused: bool,
     omitted: usize,
+    /// What the last frame of the question card painted that takes a click.
+    /// Any change empties it, so a click never lands on a row that has moved.
+    hits: Vec<(ratatui::layout::Rect, card::Press)>,
+    /// A decision a click made, until the loop sends it.
+    clicked: Option<Request>,
 }
 impl std::fmt::Debug for Board {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -211,6 +217,7 @@ impl Board {
         {
             return false;
         }
+        self.hits.clear();
         self.reconcile_drafts(&rows, selected.as_ref());
         // Existing answer drafts own their bounded slots. Newly discovered
         // questions never evict an edited or unconfirmed question off-screen.
@@ -311,8 +318,14 @@ impl Board {
 
     pub fn key(&mut self, key: crossterm::event::KeyEvent) -> Option<Request> {
         use crossterm::event::{KeyCode, KeyModifiers};
+        self.hits.clear();
         if key.code == KeyCode::Esc {
             if self.input_band() {
+                let draft = self.drafts.get_mut(self.selected)?;
+                if draft.custom_edit && draft.editable() {
+                    draft.edit_custom(false);
+                    return None;
+                }
                 return self
                     .drafts
                     .get_mut(self.selected)?
@@ -339,7 +352,40 @@ impl Board {
         }
         self.drafts.get_mut(self.selected)?.key(key)
     }
+    /// Forget where the card was painted: until it is painted again, no
+    /// click can mean any part of it.
+    pub fn unpainted(&mut self) {
+        self.hits.clear();
+    }
+
+    /// Press what the question card painted at `point`.
+    pub fn click(&mut self, point: ratatui::layout::Position) {
+        let hit = self.hits.iter().find(|(area, _)| area.contains(point));
+        let Some(press) = hit.map(|(_, press)| *press) else {
+            return;
+        };
+        self.hits.clear();
+        if let Some(draft) = self.drafts.get_mut(self.selected) {
+            self.clicked = draft.press(press);
+        }
+    }
+
+    /// The decision the last click made, once.
+    pub fn take_clicked(&mut self) -> Option<Request> {
+        self.clicked.take()
+    }
+
+    /// Scroll the question card by `rows`, down when positive.
+    pub fn wheel(&mut self, rows: isize) {
+        self.hits.clear();
+        if let Some(draft) = self.drafts.get_mut(self.selected) {
+            draft.follow = false;
+            draft.scroll = draft.scroll.saturating_add_signed(rows);
+        }
+    }
+
     pub fn paste(&mut self, text: &str) {
+        self.hits.clear();
         if let Some(draft) = self.drafts.get_mut(self.selected) {
             draft.paste(text);
         }
@@ -357,6 +403,7 @@ impl Board {
         {
             return false;
         }
+        self.hits.clear();
         let selected = self
             .drafts
             .get(self.selected)

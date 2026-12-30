@@ -60,7 +60,8 @@ fn a_press_from_before_a_resize_selects_nothing_after_it() {
     ui.selection.capture(&canvas, ui.layout.transcript_area);
     report(b"\x1b[<32;6;3M", &mut ui);
     let area = ui.layout.transcript_area;
-    ui.selection.paint(&mut canvas.clone(), area, ui.palette);
+    ui.selection
+        .paint(&mut canvas.clone(), area, &ui.transcript, ui.palette);
     report(b"\x1b[<0;6;3m", &mut ui);
     assert!(ui.clipboard.take_request().is_none());
 }

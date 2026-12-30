@@ -104,6 +104,8 @@ pub use write_target::WriteTarget;
 
 #[cfg(unix)]
 mod aliases;
+#[cfg(any(windows, test))]
+mod launch_refusal;
 mod links;
 #[cfg(target_os = "linux")]
 mod linux;

@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::tools::sandbox::CommandEnd;
+use grapt_permission::command_safety::ResolvedTerminal;
 use grapt_runtime::BoundedToolInput;
 use grapt_tools::local::terminal::state::{CleanupState, PipeState, ShellTerminal};
 use grapt_types::{OperationId, SessionId, ToolFailureReason};
@@ -112,14 +113,17 @@ impl TerminalRegistry {
         } else {
             let (section, line) = entry.input_line(&spec.chars);
             spec.line = Some(line);
+            let resolved = Arc::new(ResolvedTerminal::new(
+                &entry.spec.command,
+                &path_text(&entry.spec.cwd),
+                None,
+                &format!("stdin: {}{section}", spec.chars),
+            ));
+            let resource = resolved.resource().to_owned();
+            spec.resolved = Some(resolved);
             (
                 "shell".to_owned(),
-                format!(
-                    "{}\nworkdir: {}\nstdin: {}{section}",
-                    entry.spec.command,
-                    path_text(&entry.spec.cwd),
-                    spec.chars,
-                ),
+                resource,
                 arguments::process_capability(root, &entry.spec),
             )
         };

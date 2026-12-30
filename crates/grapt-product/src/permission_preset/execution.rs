@@ -6,7 +6,9 @@
 //! existing permission effects and no grant from a partly unmatched expression.
 use super::*;
 use grapt_config::ConfigValue;
+use grapt_permission::command_safety::ResolvedTerminal;
 use grapt_permission::prefix::PrefixPattern;
+use std::sync::Arc;
 
 #[derive(Debug, thiserror::Error)]
 pub(super) enum ExecutionRuleError {
@@ -131,6 +133,8 @@ pub(super) fn decision(rules: &[PrefixRule], commands: &[Vec<String>]) -> Option
 pub(super) struct Checks<'a> {
     consequences: &'a [grapt_permission::PermissionConsequence],
     allow_grants: bool,
+    /// The terminal call being decided, as its target resolved it.
+    terminal: Option<Arc<ResolvedTerminal>>,
     shell: Vec<(
         &'a grapt_permission::PermissionConsequence,
         grapt_permission::command_safety::CommandReading,
@@ -142,6 +146,7 @@ impl<'a> Checks<'a> {
         Self {
             consequences: checks,
             allow_grants: true,
+            terminal: None,
             shell: checks
                 .iter()
                 .filter(|check| check.action == "shell")
@@ -161,10 +166,12 @@ impl<'a> Checks<'a> {
         checks: &'a [grapt_permission::PermissionConsequence],
         command: &str,
         allow_grants: bool,
+        terminal: Arc<ResolvedTerminal>,
     ) -> Self {
         Self {
             consequences: checks,
             allow_grants,
+            terminal: Some(terminal),
             shell: checks
                 .iter()
                 .filter(|check| check.action == "shell")
@@ -176,6 +183,24 @@ impl<'a> Checks<'a> {
                 })
                 .collect(),
         }
+    }
+
+    /// Input typed into a running terminal keeps every ordinary reading; only
+    /// the directory it runs in is known to be a path.
+    pub(super) fn terminal_input(
+        checks: &'a [grapt_permission::PermissionConsequence],
+        terminal: Option<Arc<ResolvedTerminal>>,
+    ) -> Self {
+        Self {
+            terminal,
+            ..Self::new(checks)
+        }
+    }
+
+    /// `layers`, deciding this call by what its target resolved.
+    pub(super) fn resolved(&self, layers: Vec<Layer>) -> Vec<Layer> {
+        let own = |layer: Layer| layer.with_terminal(self.terminal.as_ref());
+        layers.into_iter().map(own).collect()
     }
 
     pub(super) fn rules(&self, rules: &[PrefixRule]) -> Vec<Rule> {

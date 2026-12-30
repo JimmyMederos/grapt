@@ -87,6 +87,19 @@ fn usage_key(key: event::KeyEvent, ui: &mut Ui) -> bool {
     true
 }
 
+/// Send the decision a key or a click made on a question, if it made one.
+fn send_answer(request: Option<crate::forms::Request>, ui: &mut Ui, backend: &Backend) {
+    if let Some(Err(error)) = request.map(|request| send(backend, Command::Form(request))) {
+        ui.forms.send_failed(error.to_string());
+    }
+}
+
+/// Send the decision the last click on the question card made, if any.
+pub(crate) fn send_clicked(ui: &mut Ui, backend: &Backend) {
+    let request = ui.forms.take_clicked();
+    send_answer(request, ui, backend);
+}
+
 pub(super) fn modal_key(
     key: event::KeyEvent,
     action: Option<crate::actions::Action>,
@@ -176,11 +189,8 @@ pub(super) fn modal_key(
         return crate::actions::run(crate::actions::Action::Questions, ui, backend).map(Some);
     }
     if ui.forms.focused {
-        if let Some(request) = ui.forms.key(key) {
-            if let Err(error) = send(backend, Command::Form(request)) {
-                ui.forms.send_failed(error.to_string());
-            }
-        }
+        let request = ui.forms.key(key);
+        send_answer(request, ui, backend);
         return Ok(Some(false));
     }
     Ok(None)

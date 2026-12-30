@@ -410,7 +410,14 @@ fn spawn_stdio(request: &ShellRequest, stdio: StdioMode) -> Result<Child, SpawnF
     };
     let child = BaseContainerRunner::new()
         .spawn(&execution, &mut logger, stdio)
-        .map_err(|error| SpawnFailure::refused(error.error_message, true))?;
+        .map_err(|error| {
+            let windows = std::env::var_os("SystemRoot").map(std::path::PathBuf::from);
+            crate::launch_refusal::from_backend(
+                error.error_message,
+                &request.policy.writable_roots,
+                windows.as_deref(),
+            )
+        })?;
     // The logger may contain command/environment data; never publish it.
     Ok(Child(child))
 }

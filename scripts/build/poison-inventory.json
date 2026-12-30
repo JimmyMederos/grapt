@@ -3744,7 +3744,7 @@
   },
   {
    "file": "crates/grapt-product/src/tools/terminal/arguments.rs",
-   "line": 143,
+   "line": 147,
    "function": "decode_exec",
    "guard": null,
    "kind": "unresolved",
@@ -3762,7 +3762,7 @@
   },
   {
    "file": "crates/grapt-product/src/tools/terminal/arguments.rs",
-   "line": 162,
+   "line": 166,
    "function": "decode_stdin",
    "guard": null,
    "kind": "unresolved",

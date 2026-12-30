@@ -43,6 +43,8 @@ pub struct TranscriptUpdate {
     pub reset: bool,
     pub reconcile: bool,
     pub browsing: bool,
+    /// The live conversation's newest reply, while an older page is shown.
+    pub live_reply: Vec<SharedSlice>,
     pub start: usize,
     pub rows: Vec<SharedSlice>,
     pub patches: Vec<(usize, SharedSlice)>,
@@ -67,6 +69,11 @@ impl TranscriptUpdate {
             reset: delta.reset,
             reconcile,
             browsing: client.browsing_history(),
+            live_reply: client
+                .view()
+                .filter(|_| client.browsing_history())
+                .map(|view| crate::transcript::view::last_reply_rows(&view.slices).to_vec())
+                .unwrap_or_default(),
             start: delta.start,
             rows: delta.rows,
             patches: delta.patches,

@@ -8,6 +8,18 @@ use grapt_client::{
     wire::FormState, Accepted, Client, ClientError, Connection, Done, FormAt, FormCall,
 };
 
+const ANSWERED: &str = "Answer confirmed";
+const CANCELLED: &str = "Cancellation confirmed";
+
+/// The connection status a settled reply leaves. A decision that simply went
+/// through is nothing to warn of; anything else is said.
+pub(in crate::backend) fn status(reply: &Reply) -> String {
+    match reply.note.as_str() {
+        ANSWERED | CANCELLED => "Connected".into(),
+        note => note.into(),
+    }
+}
+
 /// What a transaction settles with: the state it read, its note, and
 /// whether a matching validation receipt refused the decision.
 type Settled = Result<(Option<FormState>, String, bool), FormRefusal>;
@@ -219,7 +231,7 @@ fn confirm<C: Connection>(
         }
         (Ok(state), Some(message)) => Ok((
             Some(state),
-            format!("Answer refused: {message}. Edit the draft, then Ctrl+S answers"),
+            format!("Answer refused: {message}. Edit the draft and submit it again"),
             true,
         )),
         (Ok(state), None) => Ok((
@@ -255,9 +267,9 @@ fn settled_note(request: &Request, before: &FormState, state: &FormState) -> &'s
             "Decision recorded; live MCP waiter delivery is unconfirmed"
         }
     } else if matches!(request.decision, Some(Decision::Answer(_))) {
-        "Answer confirmed"
+        ANSWERED
     } else {
-        "Cancellation confirmed"
+        CANCELLED
     }
 }
 

@@ -2131,3 +2131,70 @@ fn classify_reads_what_cmd_hands_on_as_deeply() {
         assert_eq!(check(allowed), None, "{allowed}");
     }
 }
+
+/// Windows resolves the directory and shell of every terminal command to a
+/// verbatim path, whose `?` reads as a pattern in text anyone may have written.
+#[test]
+fn only_a_call_s_own_resolved_paths_lose_their_verbatim_prefix() {
+    let rest = "login: false\nterminal: false";
+    let shells = [r"C:\x.exe", r"\\?\C:\x.exe"];
+    for (workspace, workdir) in [
+        (r"C:\work\repo", r"\\?\C:\work\repo"),
+        (r"\\?\C:\work\repo", r"\\?\c:\work\repo\a"),
+        (r"C:\Windows", r"\\?\C:\Windows"),
+        (r"\\host\share\app", r"\\?\UNC\host\share\app"),
+    ] {
+        for shell in shells {
+            let judge = |command: &str| {
+                let call = ResolvedTerminal::new(command, workdir, Some(shell), rest);
+                // The same text without its call is read as strictly as ever.
+                assert!(classify(call.resource(), Some(workspace)).is_some());
+                classify_call(call.resource(), Some(&call), Some(workspace))
+            };
+            for command in ["git status", "cargo test", "echo hi > out.txt"] {
+                assert_eq!(judge(command), None, "{command} in {workdir}");
+            }
+            for command in ["Remove-Item -Recurse -Force src", "git reset --hard"] {
+                assert!(judge(command).is_some(), "{command} in {workdir}");
+            }
+        }
+    }
+}
+
+#[test]
+fn forged_and_unsettled_verbatim_paths_still_ask() {
+    let workspace = Some(r"C:\work\repo");
+    let root = r"\\?\C:\work\repo";
+    let judge = |command: &str, workdir: &str| {
+        let call = ResolvedTerminal::new(command, workdir, Some("/bin/sh"), "login: false");
+        classify_call(call.resource(), Some(&call), workspace)
+    };
+    assert_eq!(judge("echo hi > out.txt", root), None);
+    // Labels, shells and paths written into the command are only its text.
+    for forged in [
+        format!("echo hi\nworkdir: {root}"),
+        format!("echo hi\nshell: {root}"),
+        format!("{root}\\a.exe"),
+        r"\\?\UNC\host\share\app\x.exe".to_owned(),
+    ] {
+        assert!(judge(&forged, root).is_some(), "{forged}");
+    }
+    // No resolver returns these, so their prefix is never taken off; a
+    // directory outside the workspace still makes writes ask.
+    for tail in [r"\*\bar", r"\a?bar", r"\..", r"\.\a", "; rm -rf src"] {
+        let workdir = format!("{root}{tail}");
+        assert!(judge("echo hi > out.txt", &workdir).is_some(), "{workdir}");
+    }
+    for workdir in [
+        r"\\?\C:\Windows",
+        r"\\?\UNC\host\share",
+        r"\\?\Volume{0}\app",
+    ] {
+        assert!(judge("echo hi > out.txt", workdir).is_some(), "{workdir}");
+    }
+    // A call speaks for its own resource and for no other.
+    let call = ResolvedTerminal::new("git status", root, None, "stdin: ls");
+    let other = format!("git status\nworkdir: {root}\nstdin: pwd");
+    assert_eq!(classify_call(call.resource(), Some(&call), workspace), None);
+    assert!(classify_call(&other, Some(&call), workspace).is_some());
+}

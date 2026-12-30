@@ -27,6 +27,7 @@ mod lexer;
 mod prefix;
 mod rules;
 mod targets;
+mod terminal;
 mod unfinished;
 mod windows;
 mod workspace;
@@ -34,6 +35,8 @@ mod wrappers;
 
 pub use dialect::ShellDialect;
 pub use prefix::{posix_commands, simple_commands, CommandReading};
+pub(crate) use terminal::call_removes_files;
+pub use terminal::{classify_call, ResolvedTerminal, ShellCall};
 pub use windows::literal_windows_command;
 
 use dialect::{program_name, ShellDialect as Dialect};

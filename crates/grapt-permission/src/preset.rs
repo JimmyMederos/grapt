@@ -15,6 +15,9 @@
 //! Within one layer the last matching rule wins.
 //! Explicit bypass skips all permission layers.
 
+use crate::command_safety::{classify_call, ResolvedTerminal};
+use std::sync::Arc;
+
 /// What a permission decision does with a call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Effect {
@@ -42,8 +45,12 @@ enum Matcher {
     /// Exact command bytes, without path or wildcard normalization.
     Literal,
     /// Any shell command the classifier finds destructive, judged against
-    /// the Session's workspace when one is known.
-    Destructive { workspace: Option<String> },
+    /// the Session's workspace when one is known. `terminal` is the call
+    /// being decided, when its directory and shell were resolved.
+    Destructive {
+        workspace: Option<String>,
+        terminal: Option<Arc<ResolvedTerminal>>,
+    },
 }
 
 impl Rule {
@@ -86,6 +93,7 @@ impl Rule {
             effect,
             matcher: Matcher::Destructive {
                 workspace: workspace.map(str::to_owned),
+                terminal: None,
             },
         }
     }
@@ -390,6 +398,16 @@ pub struct Layer {
 }
 
 impl Layer {
+    /// Decide `terminal`'s own resource by the paths it resolved.
+    pub fn with_terminal(mut self, terminal: Option<&Arc<ResolvedTerminal>>) -> Self {
+        for rule in &mut self.rules {
+            if let Matcher::Destructive { terminal: own, .. } = &mut rule.matcher {
+                *own = terminal.cloned();
+            }
+        }
+        self
+    }
+
     /// Planning constrains even a Session with an explicit bypass preset.
     pub fn plan() -> Self {
         Self {
@@ -494,9 +512,10 @@ fn find_rule<'a>(action: &str, resource: &str, rules: &'a [Rule]) -> Option<&'a 
                     &grapt_types::path::comparison_key(resource),
                 ),
                 Matcher::Pattern => wildcard(&rule.resource, resource),
-                Matcher::Destructive { workspace } => {
-                    crate::command_safety::classify(resource, workspace.as_deref()).is_some()
-                }
+                Matcher::Destructive {
+                    workspace,
+                    terminal,
+                } => classify_call(resource, terminal.as_deref(), workspace.as_deref()).is_some(),
             }
     })
 }
