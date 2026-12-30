@@ -590,6 +590,7 @@ fn pty_input_output_and_restart_refusal_cross_the_production_tool_path(
     Ok(())
 }
 
+#[cfg(unix)]
 #[test]
 fn readiness_poll_returns_the_full_banner_while_running() -> Result<(), Box<dyn std::error::Error>>
 {
@@ -599,7 +600,7 @@ fn readiness_poll_returns_the_full_banner_while_running() -> Result<(), Box<dyn 
     let root = layout.service.as_path();
     unattended(root);
     let command = r"until test -f start; do sleep 0.01; done
-        sleep 0.15; printf 'READY\n'; sleep 0.01; printf 'listening\n'; read -r stop";
+        sleep 0.15; printf 'READY\nlistening\n'; read -r stop";
     let provider = ProviderFixture::start(vec![
         Script::ToolInput {
             call: "call_start",

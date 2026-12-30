@@ -88,7 +88,7 @@ async fn supervise(entry: Arc<Entry>, control: Arc<Mutex<process::Control>>) {
         observed,
         requested,
         mut failure,
-    } = wait_for_exit(&entry, &control).await;
+    } = wait_for_exit(&entry, || poll_control(&control)).await;
     let observed = match observed {
         Some(exit) => Some(exit),
         None => stop_and_reap(&control, &mut failure).await,
@@ -260,7 +260,10 @@ struct WaitOutcome {
 
 /// Poll the process until it exits, the run is cancelled, its lifetime
 /// expires or observation fails.
-async fn wait_for_exit(entry: &Entry, control: &Arc<Mutex<process::Control>>) -> WaitOutcome {
+async fn wait_for_exit<F>(entry: &Entry, mut poll: impl FnMut() -> F) -> WaitOutcome
+where
+    F: std::future::Future<Output = Result<Option<process::ExitObservation>, ObservationError>>,
+{
     let lifetime = tokio::time::sleep(Duration::from_millis(entry.spec.timeout_ms));
     tokio::pin!(lifetime);
     let mut requested = None;
@@ -281,7 +284,7 @@ async fn wait_for_exit(entry: &Entry, control: &Arc<Mutex<process::Control>>) ->
         // process queries nor postpone the fallback for inherited open pipes.
         let eof = !drained && lock(&entry.observation).readers == 0;
         if eof || tokio::time::Instant::now() >= next_poll {
-            match poll_control(control).await {
+            match poll().await {
                 Ok(Some(exit)) => break Some(exit),
                 Ok(None) => (),
                 Err(error) => {
@@ -399,4 +402,31 @@ impl TerminalRegistry {
     {
         self.shells.run_helper_owned(session, work).await
     }
+}
+
+#[cfg(test)]
+#[tokio::test(start_paused = true)]
+async fn eof_wakes_the_exit_poll_once_then_backs_off() -> Result<(), Box<dyn std::error::Error>> {
+    let registry = TerminalRegistry::default();
+    let entry = tests::waiting_entry(&registry, std::path::Path::new("."))?;
+    lock(&entry.observation).readers = 1;
+    let start = tokio::time::Instant::now();
+    let mut polls = Vec::new();
+    let wait = wait_for_exit(&entry, || {
+        polls.push(start.elapsed().as_millis());
+        assert!(polls.len() <= 7, "excessive exit polling: {polls:?}");
+        std::future::ready(Ok(None))
+    });
+    let events = async {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        entry.changed.notify_waiters();
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        read_output(&entry, Box::new(std::io::empty()));
+        tokio::time::sleep(Duration::from_millis(140)).await;
+        entry.cancel();
+    };
+    let (outcome, ()) = tokio::join!(wait, events);
+    assert_eq!(polls, [0, 20, 25, 35, 55, 95, 145]);
+    assert!(matches!(outcome.requested, Some(ShellTerminal::Cancelled)));
+    Ok(())
 }

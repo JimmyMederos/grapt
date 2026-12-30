@@ -54,7 +54,6 @@ fn stdin_spec(operation: OperationId, chars: &str, wait_ms: u64, cursor: Option<
     }
 }
 
-#[cfg(unix)]
 fn json(bytes: &[u8]) -> Result<serde_json::Value, String> {
     serde_json::from_slice(bytes).map_err(|error| error.to_string())
 }
@@ -87,45 +86,48 @@ async fn await_output(entry: &Entry, expected: &str) -> Result<(), String> {
     .map_err(|_| format!("fixture output {expected:?} was not observed within five seconds"))?
 }
 
+/// Wait for the child's marker without acknowledging the initial page.
+#[cfg(unix)]
+async fn start_ready(
+    registry: &TerminalRegistry,
+    owner: &SessionId,
+    id: &OperationId,
+    request: ExecSpec,
+    marker: &str,
+) -> Result<Delivery, Box<dyn std::error::Error>> {
+    let (bytes, delivery) = registry
+        .exec(owner, id.clone(), request)
+        .await
+        .map_err(failure)?;
+    let first = json(&bytes)?;
+    assert_eq!(first["status"], "running", "{first}");
+    assert_eq!(first["done"], false);
+    let entry = registry.lookup(owner, id).await?;
+    await_output(&entry, marker).await?;
+    Ok(delivery)
+}
+
 #[cfg(unix)]
 async fn settled_report(entry: &Entry) -> Result<serde_json::Value, String> {
-    match tokio::time::timeout(Duration::from_secs(30), async {
-        loop {
-            let changed = entry.changed.notified();
-            tokio::pin!(changed);
-            changed.as_mut().enable();
-            let (bytes, _) = observe(entry, 0, 40_000, Some(0), false)
-                .await
-                .map_err(|error| error.to_string())?;
-            let report = json(&bytes)?;
-            if report["done"] == true {
-                return Ok(report);
-            }
-            changed.await;
-        }
-    })
-    .await
-    {
-        Ok(result) => result,
-        Err(_) => {
-            entry.cancel();
-            Err("shell fixture did not settle within thirty seconds; cancelled owned entry".into())
+    let wait = observe(entry, 30_000, 40_000, Some(0), false);
+    if let Ok(result) = tokio::time::timeout(Duration::from_secs(30), wait).await {
+        let (bytes, _) = result.map_err(|error| error.to_string())?;
+        let report = json(&bytes)?;
+        if report["done"] == true {
+            return Ok(report);
         }
     }
+    entry.cancel();
+    Err("shell fixture did not settle within thirty seconds; cancelled owned entry".into())
 }
 
 #[cfg(unix)]
 #[tokio::test(start_paused = true)]
-async fn shell_fixture_completion_deadline_cancels_its_owned_entry() -> Result<(), String> {
+async fn shell_fixture_completion_deadline_cancels_its_owned_entry(
+) -> Result<(), Box<dyn std::error::Error>> {
     let scratch = super::super::tests::Scratch::new()?;
     let registry = TerminalRegistry::default();
-    let entry = registry
-        .reserve(
-            session("ses_shell_deadline")?,
-            operation("op_shell_deadline")?,
-            spec(&scratch.0, "exit 31", false)?,
-        )
-        .map_err(|error| error.to_string())?;
+    let entry = waiting_entry(&registry, &scratch.0)?;
     let error = settled_report(&entry)
         .await
         .err()
@@ -249,19 +251,24 @@ async fn reservations_and_foreign_handles_obey_session_and_global_bounds() -> Re
     Ok(())
 }
 
-#[cfg(unix)]
+pub(super) fn waiting_entry(
+    registry: &TerminalRegistry,
+    root: &Path,
+) -> Result<Arc<Entry>, Box<dyn std::error::Error>> {
+    Ok(registry.reserve(
+        session("ses_wait")?,
+        operation("op_wait")?,
+        spec(root, "exit 31", false)?,
+    )?)
+}
+
 #[tokio::test(start_paused = true)]
 async fn readiness_preserves_pages_and_respects_both_wait_deadlines(
 ) -> Result<(), Box<dyn std::error::Error>> {
     use tokio::time::Instant;
 
-    let scratch = tempfile::tempdir()?;
     let registry = TerminalRegistry::default();
-    let entry = registry.reserve(
-        session("ses_wait")?,
-        operation("op_wait")?,
-        spec(scratch.path(), "printf ready", false)?,
-    )?;
+    let entry = waiting_entry(&registry, Path::new("."))?;
     let start = Instant::now();
     let publish = async {
         tokio::time::sleep(Duration::from_millis(230)).await;
@@ -281,6 +288,73 @@ async fn readiness_preserves_pages_and_respects_both_wait_deadlines(
     let (default, _) = observe(&entry, 5_000, 40, Some(cursor), false).await?;
     assert_eq!(json(&default)?["output"], "next");
     assert_eq!(start.elapsed(), Duration::from_millis(5_250));
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn readiness_coalesces_from_the_first_complete_scalar_until_settled_or_50ms(
+) -> Result<(), Box<dyn std::error::Error>> {
+    for settle in [false, true] {
+        let registry = TerminalRegistry::default();
+        let entry = waiting_entry(&registry, Path::new("."))?;
+        let publish = |bytes: &[u8]| {
+            lock(&entry.observation).output.append(bytes)?;
+            entry.changed.notify_waiters();
+            Ok::<_, &'static str>(())
+        };
+        publish(&[0xf0])?;
+        let start = tokio::time::Instant::now();
+        let burst = async {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            publish(&[0x9f, 0x98, 0x80])?;
+            if settle {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+                let mut data = lock(&entry.observation);
+                data.exit = Some(ShellTerminal::Exited(0));
+                data.pipe = PipeState::Drained;
+                data.cleanup = CleanupState::Complete;
+                entry.changed.notify_waiters();
+            } else {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                publish(b"second")?;
+            }
+            Ok::<_, &'static str>(())
+        };
+        let (result, sent) = tokio::join!(observe(&entry, 5_000, 40, None, true), burst);
+        sent?;
+        let report = json(&result?.0)?;
+        assert_eq!(report["output"], if settle { "😀" } else { "😀second" });
+        assert_eq!(report["done"], settle);
+        assert_eq!(
+            start.elapsed(),
+            Duration::from_millis(if settle { 110 } else { 150 })
+        );
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn closed_streams_do_not_end_a_running_process() -> Result<(), Box<dyn std::error::Error>> {
+    let scratch = super::super::tests::Scratch::new()?;
+    let registry = TerminalRegistry::default();
+    let owner = session("ses_closed_streams")?;
+    let id = operation("op_closed_streams")?;
+    let mut request = spec(&scratch.0, "exec >&- 2>&-; exec /bin/sleep 30", false)?;
+    request.wait_ms = 1_000;
+    let (bytes, delivery) = registry
+        .exec(&owner, id.clone(), request)
+        .await
+        .map_err(failure)?;
+    let report = json(&bytes)?;
+    assert_eq!(report["pipe"], "drained", "{report}");
+    assert_eq!(report["status"], "running");
+    let entry = registry.lookup(&owner, &id).await?;
+    delivery.captured();
+    entry.cancel();
+    let stopped = settled_report(&entry).await?;
+    assert_eq!(stopped["status"], "cancelled");
+    assert_eq!(stopped["cleanup"], "complete");
     Ok(())
 }
 
@@ -309,24 +383,15 @@ async fn short_command_returns_full_output_and_confirmed_cleanup() -> Result<(),
 
 #[cfg(unix)]
 #[tokio::test]
-async fn real_pty_accepts_input_and_keeps_retryable_output_after_exit() -> Result<(), String> {
+async fn real_pty_accepts_input_and_keeps_retryable_output_after_exit(
+) -> Result<(), Box<dyn std::error::Error>> {
     let scratch = super::super::tests::Scratch::new()?;
     let registry = TerminalRegistry::default();
     let owner = session("ses_interactive")?;
     let id = operation("op_interactive")?;
     let command = "test -t 0 && test -t 1 || exit 17; printf 'ready> '; IFS= read -r word; printf '\\nreply=%s\\n' \"$word\"";
-    let (first, delivery) = registry
-        .exec(&owner, id.clone(), spec(&scratch.0, command, true)?)
-        .await
-        .map_err(failure)?;
-    let first = json(&first)?;
-    assert_eq!(first["status"], "running");
-    let entry = registry
-        .lookup(&owner, &id)
-        .await
-        .map_err(|error| error.to_string())?;
-    await_output(&entry, "ready>").await?;
-    assert_eq!(first["done"], false);
+    let request = spec(&scratch.0, command, true)?;
+    let delivery = start_ready(&registry, &owner, &id, request, "ready>").await?;
     delivery.captured();
     let request = stdin_spec(id.clone(), "hello\n", 5_000, None);
     let (last, delivery) = registry.stdin(&owner, &request).await.map_err(failure)?;
@@ -357,26 +422,13 @@ async fn real_pty_accepts_input_and_keeps_retryable_output_after_exit() -> Resul
 #[cfg(unix)]
 #[tokio::test]
 async fn background_timeout_retains_output_and_does_not_confuse_exit_with_drain(
-) -> Result<(), String> {
+) -> Result<(), Box<dyn std::error::Error>> {
     let scratch = super::super::tests::Scratch::new()?;
     let registry = TerminalRegistry::default();
     let owner = session("ses_background")?;
     let id = operation("op_background")?;
     let request = spec(&scratch.0, "printf before; /bin/sleep 30", false)?;
-    let (first, delivery) = registry
-        .exec(&owner, id.clone(), request)
-        .await
-        .map_err(failure)?;
-    assert_eq!(json(&first)?["status"], "running");
-    await_output(
-        registry
-            .lookup(&owner, &id)
-            .await
-            .map_err(|error| error.to_string())?
-            .as_ref(),
-        "before",
-    )
-    .await?;
+    let delivery = start_ready(&registry, &owner, &id, request, "before").await?;
     delivery.captured();
     let poll = stdin_spec(id, "", 15_000, Some(0));
     let (last, delivery) = registry.stdin(&owner, &poll).await.map_err(failure)?;
@@ -393,28 +445,13 @@ async fn background_timeout_retains_output_and_does_not_confuse_exit_with_drain(
 #[cfg(unix)]
 #[tokio::test]
 async fn discarded_spawn_result_stops_the_process_and_does_not_advance_output_cursor(
-) -> Result<(), String> {
+) -> Result<(), Box<dyn std::error::Error>> {
     let scratch = super::super::tests::Scratch::new()?;
     let registry = TerminalRegistry::default();
     let owner = session("ses_discarded")?;
     let id = operation("op_discarded")?;
-    let (_first, delivery) = registry
-        .exec(
-            &owner,
-            id.clone(),
-            spec(&scratch.0, "printf saved; /bin/sleep 10", false)?,
-        )
-        .await
-        .map_err(failure)?;
-    await_output(
-        registry
-            .lookup(&owner, &id)
-            .await
-            .map_err(|error| error.to_string())?
-            .as_ref(),
-        "saved",
-    )
-    .await?;
+    let request = spec(&scratch.0, "printf saved; /bin/sleep 10", false)?;
+    let delivery = start_ready(&registry, &owner, &id, request, "saved").await?;
     drop(delivery);
     let poll = stdin_spec(id, "", 5_000, None);
     let (last, delivery) = registry.stdin(&owner, &poll).await.map_err(failure)?;
@@ -857,18 +894,12 @@ async fn child_exit_with_a_held_stdout_reports_incomplete_cleanup_until_io_close
 }
 
 #[tokio::test]
-async fn cancelled_reservation_cannot_start_a_later_process() -> Result<(), String> {
+async fn cancelled_reservation_cannot_start_a_later_process(
+) -> Result<(), Box<dyn std::error::Error>> {
     let scratch = super::super::tests::Scratch::new()?;
     let registry = TerminalRegistry::default();
-    let owner = session("ses_cancelled_start")?;
-    let entry = registry
-        .reserve(
-            owner.clone(),
-            operation("op_cancelled_start")?,
-            spec(&scratch.0, "exit 31", false)?,
-        )
-        .map_err(|error| error.to_string())?;
-    registry.close_session(&owner);
+    let entry = waiting_entry(&registry, &scratch.0)?;
+    registry.close_session(&entry.session);
     assert!(supervise::start(Arc::clone(&entry), entry.spec.clone()).is_err());
     assert!(
         lock(&entry.control).is_none(),
@@ -1055,7 +1086,7 @@ fn cancelling_a_queued_spawn_releases_its_session_reservation() -> Result<(), St
 #[cfg(unix)]
 #[tokio::test]
 async fn a_retry_cursor_past_the_observed_output_names_the_latest_returned_cursor(
-) -> Result<(), String> {
+) -> Result<(), Box<dyn std::error::Error>> {
     // The fixture emits exactly OUTPUT and nothing else, so waiting for the
     // whole string pins the observed total before any cursor is judged.
     const OUTPUT: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -1063,27 +1094,12 @@ async fn a_retry_cursor_past_the_observed_output_names_the_latest_returned_curso
     let registry = TerminalRegistry::default();
     let owner = session("ses_cursor_reject")?;
     let id = operation("op_cursor_reject")?;
-    let (_first, delivery) = registry
-        .exec(
-            &owner,
-            id.clone(),
-            spec(
-                &scratch.0,
-                &format!("printf '{OUTPUT}'; /bin/sleep 30"),
-                false,
-            )?,
-        )
-        .await
-        .map_err(failure)?;
-    await_output(
-        registry
-            .lookup(&owner, &id)
-            .await
-            .map_err(|error| error.to_string())?
-            .as_ref(),
-        OUTPUT,
-    )
-    .await?;
+    let request = spec(
+        &scratch.0,
+        &format!("printf '{OUTPUT}'; /bin/sleep 30"),
+        false,
+    )?;
+    let delivery = start_ready(&registry, &owner, &id, request, OUTPUT).await?;
     delivery.captured();
     // One successful poll makes the latest returned cursor deterministic:
     // it is the full fixture total whether the first response captured the

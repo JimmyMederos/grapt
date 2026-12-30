@@ -65,7 +65,15 @@ process.
 ```
 
 Send a line once, then poll with `chars: ""` if more output is needed. Empty
-polls never rerun the command and wait 5–300 seconds; writes wait 250–30000 ms.
+polls never rerun the command. By default they wait 5–300 seconds, or until
+the process finishes and cleanup settles. Writes wait 250–30000 ms.
+
+For a server banner or interactive prompt, set `return_on_output=true`.
+The call returns immediately for unread output and groups newly arriving
+output for up to 50 ms within the wait deadline. Empty polls in this mode
+accept `yield_time_ms` from 250 to 300000 ms (default 5000). Prefer a single
+long wait to repeated short polls. Check the returned text for readiness.
+
 A single write is bounded at 64 KiB. If input delivery fails or is cancelled,
 the service stops the process rather than risking a repeated write. Do not
 resend input whose delivery is uncertain.

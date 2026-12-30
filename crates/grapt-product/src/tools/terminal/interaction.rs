@@ -14,8 +14,8 @@ use tokio::sync::oneshot;
 #[cfg(windows)]
 use super::windows_diagnostics;
 use super::{
-    arguments, process, report, supervise, CleanupFailure, Entry, ExecSpec, Input, StdinSpec,
-    Supervision, TerminalAccessError, TerminalRegistry, DRAIN_GRACE,
+    arguments, process, report, supervise, CleanupFailure, Entry, ExecSpec, Input, Observation,
+    StdinSpec, Supervision, TerminalAccessError, TerminalRegistry, DRAIN_GRACE,
 };
 use crate::tools::{
     bare_invoke_capability, lock, mcp_call, path_text, sandbox, EffectTarget, PreparedEffect,
@@ -442,6 +442,67 @@ pub(super) async fn settle_spawn_failure(
 /// How much of a failed command's latest output is searched for its cause.
 const RECENT_OUTPUT: usize = 16 * 1024;
 
+impl Observation {
+    /// An open pipe can end in a partial UTF-8 scalar that the page holds
+    /// back. Waking on its first byte would repeatedly return the same cursor.
+    fn page_advances(&self, cursor: u64, bound: usize) -> bool {
+        self.output.total() > cursor
+            && self
+                .output
+                .page(cursor, bound, self.pipe.is_settled())
+                .is_ok_and(|page| page.cursor > cursor)
+    }
+
+    fn settled(&self) -> bool {
+        self.exit.is_some()
+            && self.pipe.is_settled()
+            && (self.cleanup() == CleanupState::Complete || self.observed_cleanup_error().is_some())
+    }
+}
+
+/// Wait for a reportable page, keeping the cursor fixed until delivery.
+async fn wait_for_page(
+    entry: &Entry,
+    wait_ms: u64,
+    bound: usize,
+    cursor: Option<u64>,
+    return_on_output: bool,
+) -> u64 {
+    let mut deadline = tokio::time::Instant::now() + Duration::from_millis(wait_ms);
+    let start = {
+        let data = lock(&entry.observation);
+        let start = cursor.unwrap_or(data.cursor);
+        // A buffered page is already available for pagination or replay.
+        // Only a fresh burst needs time to coalesce.
+        if return_on_output && data.page_advances(start, bound) {
+            return start;
+        }
+        start
+    };
+    let mut coalescing = false;
+    loop {
+        let changed = entry.changed.notified();
+        tokio::pin!(changed);
+        changed.as_mut().enable();
+        {
+            let data = lock(&entry.observation);
+            if data.settled() {
+                break;
+            }
+            if return_on_output && !coalescing && data.page_advances(start, bound) {
+                deadline = deadline.min(tokio::time::Instant::now() + Duration::from_millis(50));
+                coalescing = true;
+            }
+        }
+        if tokio::time::Instant::now() >= deadline
+            || tokio::time::timeout_at(deadline, changed).await.is_err()
+        {
+            break;
+        }
+    }
+    start
+}
+
 pub(super) async fn observe(
     entry: &Entry,
     wait_ms: u64,
@@ -449,39 +510,7 @@ pub(super) async fn observe(
     cursor: Option<u64>,
     return_on_output: bool,
 ) -> Result<(Vec<u8>, u64), TerminalOutputError> {
-    let mut deadline = tokio::time::Instant::now() + Duration::from_millis(wait_ms);
-    let (start_cursor, buffered) = {
-        let data = lock(&entry.observation);
-        let start = cursor.unwrap_or(data.cursor);
-        (start, return_on_output && data.output.total() > start)
-    };
-    if !buffered {
-        loop {
-            let changed = entry.changed.notified();
-            tokio::pin!(changed);
-            changed.as_mut().enable();
-            {
-                let data = lock(&entry.observation);
-                if data.exit.is_some()
-                    && data.pipe.is_settled()
-                    && (data.cleanup() == CleanupState::Complete
-                        || data.observed_cleanup_error().is_some())
-                {
-                    break;
-                }
-                if return_on_output && data.output.total() > start_cursor {
-                    // Group a burst into one page without extending either deadline.
-                    deadline =
-                        deadline.min(tokio::time::Instant::now() + Duration::from_millis(50));
-                }
-            }
-            if tokio::time::Instant::now() >= deadline
-                || tokio::time::timeout_at(deadline, changed).await.is_err()
-            {
-                break;
-            }
-        }
-    }
+    let start_cursor = wait_for_page(entry, wait_ms, bound, cursor, return_on_output).await;
     entry.persist_end().await;
     let data = lock(&entry.observation);
     let page = data
