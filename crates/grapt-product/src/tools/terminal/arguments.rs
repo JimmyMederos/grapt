@@ -21,6 +21,7 @@ tool_arguments! {
     pub(in crate::tools) struct StdinArguments => WRITE_STDIN {
         required session_id: NonEmptyString,
         optional chars: String,
+        optional return_on_output: bool,
         optional yield_time_ms: BoundedU64<250, 300_000>,
         optional max_output_tokens: BoundedU64<1, 16_384>,
         optional cursor: OutputCursor,
@@ -83,6 +84,7 @@ pub(in crate::tools) struct ExecSpec {
 pub(in crate::tools) struct StdinSpec {
     pub operation: grapt_types::OperationId,
     pub chars: String,
+    pub return_on_output: bool,
     pub wait_ms: u64,
     pub page_bytes: usize,
     pub cursor: Option<u64>,
@@ -163,13 +165,18 @@ pub(super) fn decode_stdin(input: &BoundedToolInput) -> Result<StdinSpec, Termin
     if chars.len() > 64 * 1024 {
         return Err(TerminalInputError::StdinTooLarge);
     }
-    let wait_ms = match (chars.is_empty(), args.yield_time_ms.map(BoundedU64::get)) {
-        (true, value) => value.unwrap_or(5_000).clamp(5_000, 300_000),
-        (false, value) => value.unwrap_or(250).clamp(250, 30_000),
+    let return_on_output = args.return_on_output.unwrap_or(false);
+    let requested = args.yield_time_ms.map(BoundedU64::get);
+    let wait_ms = if chars.is_empty() {
+        let minimum = if return_on_output { 250 } else { 5_000 };
+        requested.unwrap_or(5_000).clamp(minimum, 300_000)
+    } else {
+        requested.unwrap_or(250).clamp(250, 30_000)
     };
     Ok(StdinSpec {
         operation,
         chars,
+        return_on_output,
         wait_ms,
         page_bytes: page_bytes(args.max_output_tokens),
         cursor: args.cursor.map(OutputCursor::get),
@@ -256,20 +263,42 @@ impl ExecSpec {
 mod tests {
     use super::*;
 
+    use serde_json::json;
+
+    fn decode(mut args: serde_json::Value) -> Result<StdinSpec, Box<dyn std::error::Error>> {
+        args["session_id"] = "op_wait".into();
+        let input = BoundedToolInput::new(serde_json::to_vec(&args)?)?;
+        Ok(decode_stdin(&input)?)
+    }
+
     #[test]
-    fn advertised_integer_bounds_do_not_narrow_returned_terminal_cursors() -> Result<(), String> {
+    fn stdin_wait_bounds() -> Result<(), Box<dyn std::error::Error>> {
+        assert_eq!(decode(json!({"yield_time_ms":250}))?.wait_ms, 5_000);
+        for (ready, ms, wait) in [
+            (false, 1_000, 5_000),
+            (false, 300_000, 300_000),
+            (true, 250, 250),
+            (true, 1_000, 1_000),
+            (true, 300_000, 300_000),
+        ] {
+            let spec = decode(json!({"return_on_output":ready, "yield_time_ms":ms}))?;
+            assert_eq!((spec.return_on_output, spec.wait_ms), (ready, wait));
+        }
+        let mut args = json!({"return_on_output":true});
+        assert_eq!(decode(args.clone())?.wait_ms, 5_000);
+        args["chars"] = "x".into();
+        assert_eq!(decode(args.clone())?.wait_ms, 250);
+        args["yield_time_ms"] = 300_000.into();
+        assert_eq!(decode(args)?.wait_ms, 30_000);
+        Ok(())
+    }
+
+    #[test]
+    fn advertised_integer_bounds_do_not_narrow_returned_terminal_cursors(
+    ) -> Result<(), Box<dyn std::error::Error>> {
         for cursor in [0, 1_u64 << 53, u64::MAX] {
-            let encoded = serde_json::to_vec(&serde_json::json!({
-                "session_id": "op_schema_cursor", "cursor": cursor,
-            }))
-            .map_err(|error| error.to_string())?;
-            let input = BoundedToolInput::new(encoded).map_err(|error| error.to_string())?;
-            assert_eq!(
-                decode_stdin(&input)
-                    .map_err(|error| error.to_string())?
-                    .cursor,
-                Some(cursor)
-            );
+            let spec = decode(json!({"cursor": cursor}))?;
+            assert_eq!(spec.cursor, Some(cursor));
         }
         Ok(())
     }

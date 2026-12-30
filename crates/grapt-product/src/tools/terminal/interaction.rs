@@ -14,8 +14,8 @@ use tokio::sync::oneshot;
 #[cfg(windows)]
 use super::windows_diagnostics;
 use super::{
-    arguments, process, report, supervise, CleanupFailure, Entry, ExecSpec, Input, StdinSpec,
-    Supervision, TerminalAccessError, TerminalRegistry, DRAIN_GRACE,
+    arguments, process, report, supervise, CleanupFailure, Entry, ExecSpec, Input, Observation,
+    StdinSpec, Supervision, TerminalAccessError, TerminalRegistry, DRAIN_GRACE,
 };
 use crate::tools::{
     bare_invoke_capability, lock, mcp_call, path_text, sandbox, EffectTarget, PreparedEffect,
@@ -189,9 +189,15 @@ impl TerminalRegistry {
                 .await);
             }
         }
-        let (bytes, cursor) = observe(&entry, entry.spec.wait_ms, entry.spec.page_bytes, None)
-            .await
-            .map_err(mcp_call::EffectFailure::caused_by)?;
+        let (bytes, cursor) = observe(
+            &entry,
+            entry.spec.wait_ms,
+            entry.spec.page_bytes,
+            None,
+            false,
+        )
+        .await
+        .map_err(mcp_call::EffectFailure::caused_by)?;
         delivery.cursor = cursor;
         Ok((bytes, delivery))
     }
@@ -289,9 +295,15 @@ impl TerminalRegistry {
                 interrupt_fallback(&entry);
             }
         }
-        let (bytes, cursor) = observe(&entry, spec.wait_ms, spec.page_bytes, spec.cursor)
-            .await
-            .map_err(mcp_call::EffectFailure::caused_by)?;
+        let (bytes, cursor) = observe(
+            &entry,
+            spec.wait_ms,
+            spec.page_bytes,
+            spec.cursor,
+            spec.return_on_output,
+        )
+        .await
+        .map_err(mcp_call::EffectFailure::caused_by)?;
         delivery.cursor = cursor;
         Ok((bytes, delivery))
     }
@@ -430,36 +442,80 @@ pub(super) async fn settle_spawn_failure(
 /// How much of a failed command's latest output is searched for its cause.
 const RECENT_OUTPUT: usize = 16 * 1024;
 
+impl Observation {
+    /// An open pipe can end in a partial UTF-8 scalar that the page holds
+    /// back. Waking on its first byte would repeatedly return the same cursor.
+    fn page_advances(&self, cursor: u64, bound: usize) -> bool {
+        self.output.total() > cursor
+            && self
+                .output
+                .page(cursor, bound, self.pipe.is_settled())
+                .is_ok_and(|page| page.cursor > cursor)
+    }
+
+    fn settled(&self) -> bool {
+        self.exit.is_some()
+            && self.pipe.is_settled()
+            && (self.cleanup() == CleanupState::Complete || self.observed_cleanup_error().is_some())
+    }
+}
+
+/// Wait for a reportable page, keeping the cursor fixed until delivery.
+async fn wait_for_page(
+    entry: &Entry,
+    wait_ms: u64,
+    bound: usize,
+    cursor: Option<u64>,
+    return_on_output: bool,
+) -> u64 {
+    let mut deadline = tokio::time::Instant::now() + Duration::from_millis(wait_ms);
+    let start = {
+        let data = lock(&entry.observation);
+        let start = cursor.unwrap_or(data.cursor);
+        // A buffered page is already available for pagination or replay.
+        // Only a fresh burst needs time to coalesce.
+        if return_on_output && data.page_advances(start, bound) {
+            return start;
+        }
+        start
+    };
+    let mut coalescing = false;
+    loop {
+        let changed = entry.changed.notified();
+        tokio::pin!(changed);
+        changed.as_mut().enable();
+        {
+            let data = lock(&entry.observation);
+            if data.settled() {
+                break;
+            }
+            if return_on_output && !coalescing && data.page_advances(start, bound) {
+                deadline = deadline.min(tokio::time::Instant::now() + Duration::from_millis(50));
+                coalescing = true;
+            }
+        }
+        if tokio::time::Instant::now() >= deadline
+            || tokio::time::timeout_at(deadline, changed).await.is_err()
+        {
+            break;
+        }
+    }
+    start
+}
+
 pub(super) async fn observe(
     entry: &Entry,
     wait_ms: u64,
     bound: usize,
     cursor: Option<u64>,
+    return_on_output: bool,
 ) -> Result<(Vec<u8>, u64), TerminalOutputError> {
-    let _elapsed = tokio::time::timeout(Duration::from_millis(wait_ms), async {
-        loop {
-            let changed = entry.changed.notified();
-            tokio::pin!(changed);
-            changed.as_mut().enable();
-            let settled = {
-                let data = lock(&entry.observation);
-                data.exit.is_some()
-                    && data.pipe.is_settled()
-                    && (data.cleanup() == CleanupState::Complete
-                        || data.observed_cleanup_error().is_some())
-            };
-            if settled {
-                break;
-            }
-            changed.await;
-        }
-    })
-    .await;
+    let start_cursor = wait_for_page(entry, wait_ms, bound, cursor, return_on_output).await;
     entry.persist_end().await;
     let data = lock(&entry.observation);
     let page = data
         .output
-        .page(cursor.unwrap_or(data.cursor), bound, data.pipe.is_settled())
+        .page(start_cursor, bound, data.pipe.is_settled())
         .map_err(TerminalOutputError::Page)?;
     let next = page.cursor;
     let end = match &data.exit {

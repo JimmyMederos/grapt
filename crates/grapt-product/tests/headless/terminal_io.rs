@@ -167,34 +167,19 @@ fn contained_ctrl_c_preserves_the_command_handler_and_exit_status(
 fn assert_contained_command_started(
     provider: &ProviderFixture,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    {
-        let bodies = locked(&provider.bodies);
-        let continued: serde_json::Value =
-            serde_json::from_str(bodies.last().ok_or("startup continuation absent")?)?;
-        let raw = continued["input"]
-            .as_array()
-            .ok_or("startup continuation input absent")?
-            .iter()
-            .find(|item| {
-                item["type"] == "function_call_output" && item["call_id"] == "call_contained_start"
-            })
-            .and_then(|item| item["output"].as_str())
-            .ok_or("contained startup outcome absent")?;
-        let initial: serde_json::Value = serde_json::from_str(raw)
-            .map_err(|_| format!("Contained command refused before interruption: {raw}"))?;
-        assert!(
-            initial["ran"] == true
-                && initial["enforcement"]["kind"] == "platform_sandbox"
-                && initial["enforcement"]["backend"] == "bwrap",
-            "Contained command refused before interruption: {raw}"
-        );
-        assert!(
-            initial["output"]
-                .as_str()
-                .is_some_and(|output| output.contains("POLICY_CHECKS_PASSED")),
-            "{initial}"
-        );
-    }
+    let initial = provider_tool_output(provider, "call_contained_start")?;
+    assert!(
+        initial["ran"] == true
+            && initial["enforcement"]["kind"] == "platform_sandbox"
+            && initial["enforcement"]["backend"] == "bwrap",
+        "Contained command refused before interruption: {initial}"
+    );
+    assert!(
+        initial["output"]
+            .as_str()
+            .is_some_and(|output| output.contains("POLICY_CHECKS_PASSED")),
+        "{initial}"
+    );
     Ok(())
 }
 
@@ -212,19 +197,7 @@ fn assert_contained_command_interrupt_result(
     );
     wait_calls(&provider.calls, 4);
     permission_residuals::wait_session_idle(address, &session);
-    let bodies = locked(&provider.bodies);
-    let continued: serde_json::Value =
-        serde_json::from_str(bodies.last().ok_or("continuation absent")?)?;
-    let raw = continued["input"]
-        .as_array()
-        .ok_or("continuation input absent")?
-        .iter()
-        .find(|item| {
-            item["type"] == "function_call_output" && item["call_id"] == "call_contained_interrupt"
-        })
-        .and_then(|item| item["output"].as_str())
-        .ok_or("interrupt outcome absent")?;
-    let outcome: serde_json::Value = serde_json::from_str(raw)?;
+    let outcome = provider_tool_output(provider, "call_contained_interrupt")?;
     assert_eq!(outcome["exit_code"], 23, "{outcome}");
     assert!(
         outcome["output"]
@@ -234,7 +207,6 @@ fn assert_contained_command_interrupt_result(
     );
     assert_eq!(outcome["enforcement"]["backend"], "bwrap", "{outcome}");
     assert_eq!(outcome["cleanup"], "complete", "{outcome}");
-    drop(bodies);
     Ok(())
 }
 
@@ -478,22 +450,29 @@ fn grant_exact_sandbox_write(
     Ok(grant.clone())
 }
 
-#[cfg(target_os = "linux")]
-fn provider_tool_output(
+fn provider_tool_text(
     provider: &ProviderFixture,
     call_id: &str,
-) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+) -> Result<String, Box<dyn std::error::Error>> {
     let bodies = locked(&provider.bodies);
     let continued: serde_json::Value =
         serde_json::from_str(bodies.last().ok_or("Tool continuation absent")?)?;
-    let output = continued["input"]
+    continued["input"]
         .as_array()
         .ok_or("Tool continuation input absent")?
         .iter()
         .find(|row| row["type"] == "function_call_output" && row["call_id"] == call_id)
         .and_then(|row| row["output"].as_str())
-        .ok_or("Tool continuation output absent")?;
-    serde_json::from_str(output)
+        .map(str::to_owned)
+        .ok_or_else(|| format!("Tool continuation output absent for {call_id}").into())
+}
+
+fn provider_tool_output(
+    provider: &ProviderFixture,
+    call_id: &str,
+) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    let output = provider_tool_text(provider, call_id)?;
+    serde_json::from_str(&output)
         .map_err(|error| format!("tool output was not JSON ({error}): {output}").into())
 }
 
@@ -573,18 +552,7 @@ fn pty_input_output_and_restart_refusal_cross_the_production_tool_path(
         r#"{"text":"run the interactive command"}"#,
     );
     permission_residuals::wait_session_idle(address, &session);
-    let bodies = locked(&provider.bodies).clone();
-    let continued: serde_json::Value = serde_json::from_str(&bodies[2])?;
-    let result = continued["input"]
-        .as_array()
-        .ok_or("continuation input absent")?
-        .iter()
-        .find(|item| {
-            item["type"] == "function_call_output" && item["call_id"] == "call_terminal_input"
-        })
-        .and_then(|item| item["output"].as_str())
-        .ok_or("terminal input result absent")?;
-    let result: serde_json::Value = serde_json::from_str(result)?;
+    let result = provider_tool_output(&provider, "call_terminal_input")?;
     assert_eq!(result["exit_code"], 0);
     assert_eq!(result["done"], true);
     assert!(result["output"]
@@ -610,22 +578,71 @@ fn pty_input_output_and_restart_refusal_cross_the_production_tool_path(
     );
     permission_residuals::wait_session_idle(address, &session);
     assert_eq!(provider.calls.load(Ordering::SeqCst), 5);
-    let bodies = locked(&provider.bodies).clone();
-    let refused: serde_json::Value = serde_json::from_str(&bodies[4])?;
-    let outcome = refused["input"]
-        .as_array()
-        .ok_or("refusal input absent")?
-        .iter()
-        .find(|item| {
-            item["type"] == "function_call_output" && item["call_id"] == "call_terminal_reopen"
-        })
-        .and_then(|item| item["output"].as_str())
-        .ok_or("reopened terminal outcome absent")?;
+    let outcome = provider_tool_text(&provider, "call_terminal_reopen")?;
     assert!(
         outcome.contains("terminal exited with status 0"),
         "{outcome}"
     );
     assert!(outcome.contains("no input was delivered"), "{outcome}");
+    child.stop_after_witness(root);
+    drop(child);
+    process_fixture::cleanup(&base);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn readiness_poll_returns_the_full_banner_while_running() -> Result<(), Box<dyn std::error::Error>>
+{
+    let _journey = process_journey_custody();
+    let base = root("terminal-readiness");
+    let layout = process_fixture::SiblingWorkspace::prepare(&base, 200_000);
+    let root = layout.service.as_path();
+    unattended(root);
+    let command = r"until test -f start; do sleep 0.01; done
+        sleep 0.15; printf 'READY\nlistening\n'; read -r stop";
+    let provider = ProviderFixture::start(vec![
+        Script::ToolInput {
+            call: "call_start",
+            tool: "exec_command",
+            arguments: serde_json::json!({"cmd":command,"yield_time_ms":250,"timeout_ms":15_000}),
+        },
+        Script::ForRequest(|body| Script::ToolInput {
+            call: "call_ready",
+            tool: "write_stdin",
+            arguments: serde_json::json!({"chars":"","yield_time_ms":5_000,"return_on_output":true,
+                "session_id":provider_fixture::terminal_provider::operation_from_body(body, "call_start").ok()}),
+        }),
+        Script::TerminalInput {
+            call: "call_stop",
+            source_call: "call_start",
+            chars: "stop\n",
+        },
+        Script::Success,
+    ]);
+    let mut child = layout.spawn(provider.address);
+    let address = await_ready(root, &mut child);
+    let session = create_in(address, &layout.workspace);
+    json(
+        address,
+        "POST",
+        &format!("/api/session/{session}/prompt"),
+        r#"{"text":"wait for readiness"}"#,
+    );
+    // Release the child only once exec_command has returned its session_id.
+    wait_calls(&provider.calls, 2);
+    let start = tokio::time::Instant::now();
+    fs::write(layout.workspace.join("start"), "")?;
+    wait_calls(&provider.calls, 3);
+    let elapsed = start.elapsed();
+    permission_residuals::wait_session_idle(address, &session);
+    let ready = provider_tool_output(&provider, "call_ready")?;
+    assert_eq!(ready["output"], "READY\nlistening\n", "{ready}");
+    assert_eq!(ready["done"], false);
+    assert!(elapsed < Duration::from_millis(1_500), "{elapsed:?}");
+    let stopped = provider_tool_output(&provider, "call_stop")?;
+    assert_eq!(stopped["cleanup"], "complete", "{stopped}");
+    assert_eq!(stopped["output"], "");
     child.stop_after_witness(root);
     drop(child);
     process_fixture::cleanup(&base);

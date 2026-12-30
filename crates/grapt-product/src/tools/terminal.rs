@@ -83,7 +83,7 @@ pub(crate) fn exec_description(environment: &shell_environment::Environment) -> 
         }
     )
 }
-pub(super) const STDIN_DESCRIPTION: &str = "Poll exec_command or send chars (empty polls). Poll wait 5..300s; write 250..30000ms. Opaque. Pass back exactly the output_cursor from the most recent response to continue; do not add page lengths or compute it. Handles expire on eviction/restart: use history; never rerun. Failed/cancelled input stops process; never replay uncertain input. Windows Ctrl-C stops the owned job without PTY; tty=true sends console Ctrl-C.";
+pub(super) const STDIN_DESCRIPTION: &str = "Poll exec_command (empty chars) or send input. Poll 5..300s, write 250..30000ms. For dev server readiness or prompts, return_on_output=true returns on unread output (poll minimum 250ms). Avoid tight empty polls. Pass the latest output_cursor back unchanged as cursor. Handles expire on eviction/restart. Use history, never rerun. Failed/cancelled input stops process. Never replay uncertain input. Windows Ctrl-C stops the owned job without PTY. tty=true sends console Ctrl-C.";
 
 const DRAIN_GRACE: Duration = Duration::from_secs(2);
 pub(super) use grapt_tools::local::terminal::STOP_SETTLE_BOUND;

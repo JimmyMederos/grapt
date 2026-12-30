@@ -298,6 +298,28 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn terminal_lenses_preserve_return_on_output() -> Result<(), Box<dyn std::error::Error>> {
+        use grapt_types::tool_lens::{LensId, LensPin};
+        let stdin = crate::tools::definitions()
+            .into_iter()
+            .find(|tool| tool.name == "write_stdin")
+            .ok_or("missing write_stdin")?;
+        let schema: serde_json::Value = serde_json::from_str(&stdin.input_schema)?;
+        assert_eq!(schema["properties"]["return_on_output"]["type"], "boolean");
+        for (id, version) in [
+            (LensId::Canonical, LensVersion::V2),
+            (LensId::OpenAi, LensVersion::V1),
+            (LensId::OpenAiShell, LensVersion::V1),
+        ] {
+            let pin = LensPin::new(id, version, HostShell::PosixSh);
+            let lens =
+                compile_builtin_lens_for_pin(pin, ProtocolFamily::OpenAiResponses, false, None)?;
+            assert!(lens.definitions().contains(&stdin), "{pin}");
+        }
+        Ok(())
+    }
+
     fn test_pol(
         preset: grapt_permission::preset::Preset,
         mode: grapt_types::SessionMode,
