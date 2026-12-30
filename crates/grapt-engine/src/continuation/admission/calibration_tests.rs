@@ -1204,52 +1204,95 @@ fn rebuild_filters_pre_cut_unknown_notices_and_minimum_excludes_mail() -> Result
     Ok(())
 }
 
-/// The next epoch's instructions stand in for this one's and for its updates.
-/// What a hook put beside them stays, and one that rewrote them is sized with
-/// what they grow by instead.
+/// The next epoch's instructions stand in for this one's and for its updates,
+/// as the hook that treated these leaves them.
 #[test]
 fn a_rebuild_opens_with_the_next_epochs_instructions() -> Result<(), String> {
     let failure = |error| format!("{error:?}");
-    let text = |text: &str| user_message(text.into());
-    let history = [text("summary")];
-    let sized = |opening: &[&str], start, overlay: &[&str], prefix| -> Result<_, String> {
+    // `runtime` items close a layered prefix; the rest are instructions.
+    let text = |text: &str| {
+        let role = match text.starts_with("runtime") {
+            true => MessageRole::RuntimeContext,
+            false => MessageRole::System,
+        };
+        let content = text.into();
+        CodexInputItem::Message(InputMessage { role, content })
+    };
+    let items = |texts: &[&str]| texts.iter().map(|item| text(item)).collect::<Vec<_>>();
+    let slot = |opening: &[&str], overlay: &[&str]| -> Result<_, String> {
         let slot = DiagnosisSlot::default();
         slot.record_encoding(grapt_provider::RequestEncoding::default());
         let mut request = coding("")?;
-        *input_mut(&mut request) = opening.iter().map(|item| text(item)).collect();
-        slot.record_request(&request, start).map_err(failure)?;
-        slot.record_overlay(overlay.iter().map(|item| text(item)).collect(), Vec::new());
-        slot.record_next_prefix(prefix);
-        slot.rebuilt_wire_bytes(&history).map_err(failure)
+        *input_mut(&mut request) = items(opening);
+        input_mut(&mut request).push(user_message("old".into()));
+        slot.record_request(&request, opening.len())
+            .map_err(failure)?;
+        slot.record_overlay(items(overlay), Vec::new());
+        Ok(slot)
     };
-    let next = || NextPrefix {
-        open: vec![text("rules"), text("date"), text("session")],
-        next: vec![text("new rules"), text("date and session")],
-        absorbed: vec![text("update")],
-        growth: vec![text("growth")],
-    };
-    let plain = NextPrefix::default;
-    let open = [
-        "hook before",
-        "rules",
-        "date",
-        "session",
-        "hook after",
-        "old",
+    let older = ["rules", "date", "session"];
+    let layered = ["rules", "base", "runtime facts"];
+    let migrated = ["rules", "runtime date and session"];
+    let updated = ["new rules", "base", "runtime facts"];
+    let cases: [[&[&str]; 4]; 9] = [
+        // Untouched, or with parts a hook put around them.
+        [&older, &migrated, &older, &migrated],
+        [
+            &older,
+            &migrated,
+            &["before", "rules", "date", "session", "after"],
+            &["before", "rules", "after", "runtime date and session"],
+        ],
+        // A hook's addition stands ahead of the closing runtime item.
+        [
+            &layered,
+            &updated,
+            &["rules", "base", "added", "runtime facts"],
+            &["new rules", "base", "added", "runtime facts"],
+        ],
+        // What a hook dropped returns in the item that now holds it.
+        [&older, &migrated, &["rules", "session"], &migrated],
+        // An instruction that stays is one the hook drops or rewrites again.
+        [
+            &layered,
+            &updated,
+            &["rules", "runtime facts"],
+            &["new rules", "runtime facts"],
+        ],
+        [
+            &layered,
+            &layered,
+            &["rules", "edited", "runtime facts"],
+            &["rules", "edited", "runtime facts"],
+        ],
+        // One that changes is counted beside what the hook made of the old.
+        [
+            &layered,
+            &updated,
+            &["edited", "base", "runtime facts"],
+            &["edited", "new rules", "base", "runtime facts"],
+        ],
+        // A hook that left nothing, and a request that opened with nothing.
+        [&older, &migrated, &[], &["runtime date and session"]],
+        [&[], &migrated, &[], &migrated],
     ];
-    let rebuilt = ["hook before", "new rules", "date and session", "hook after"];
-    assert_eq!(
-        sized(&open, 5, &["update", "notice"], next())?,
-        sized(&rebuilt, 4, &["notice"], plain())?
-    );
-    assert_eq!(
-        sized(&["edited", "date", "session"], 3, &["update"], next())?,
-        sized(
-            &["edited", "date", "session", "growth"],
-            4,
-            &["update"],
-            plain()
-        )?
-    );
+    for [open, next, hooked, rebuilt] in cases {
+        let sized = slot(hooked, &["update", "notice"])?;
+        sized.record_next_prefix(NextPrefix {
+            open: items(open),
+            next: items(next),
+            absorbed: items(&["update"]),
+        });
+        let expected = slot(rebuilt, &["notice"])?;
+        let history = [user_message("summary".into())];
+        assert_eq!(
+            sized.rebuilt_wire_bytes(&history).map_err(failure)?,
+            expected.rebuilt_wire_bytes(&history).map_err(failure)?,
+            "{hooked:?}"
+        );
+        let coding = lock(&sized.0).rebuildable().ok_or("no request")?;
+        let opening = &input(&coding.request)[..coding.history_start];
+        assert_eq!(opening, items(rebuilt));
+    }
     Ok(())
 }

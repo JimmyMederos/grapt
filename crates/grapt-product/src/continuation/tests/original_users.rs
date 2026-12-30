@@ -771,7 +771,7 @@ fn a_hook_that_removes_read_history_leaves_no_note_naming_it() -> Result<(), Str
         );
         if removed {
             plan =
-                plan.with_hook_tools(|tools| tools.retain(|tool| tool.name != READ_HISTORY_TOOL));
+                plan.with_hook_edit(|_, tools| tools.retain(|tool| tool.name != READ_HISTORY_TOOL));
         }
         let planned = plan
             .plan(step, 1, grapt_runtime::HistoryGeneration::new(1))

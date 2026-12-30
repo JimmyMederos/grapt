@@ -115,12 +115,32 @@ pub(super) fn apply_session_context_hook(
         input.extend(notices);
         return Ok(());
     };
-    let (transformed, updated_tools) = project(&value)?;
+    take_hooked(
+        &value,
+        (structural, &original_messages),
+        input,
+        tools,
+        boundary,
+    )?;
+    input.extend(notices);
+    Ok(())
+}
+
+/// Send what a hook made of the context [`project_context_input`] showed it.
+fn take_hooked(
+    value: &serde_json::Value,
+    (structural, original_messages): (bool, &serde_json::Value),
+    input: &mut Vec<grapt_provider::CodexInputItem>,
+    tools: &mut Vec<grapt_provider::ToolDefinition>,
+    boundary: &mut RequestBoundary,
+) -> Result<(), ContextHookError> {
+    let transformed = transformed_input(input, value, structural, original_messages)?;
+    let updated_tools = updated_tools(tools, value)?;
     let old_prefix = system_prefix_len(input);
     // Each returned part is one prefix item. Counting roles instead would
     // take in an update that opens the history once the runtime item is gone.
     let new_prefix = value["system"].as_array().map_or(0, Vec::len);
-    let messages_unchanged = value.get("messages") == Some(&original_messages);
+    let messages_unchanged = value.get("messages") == Some(original_messages);
     let unchanged = unchanged_positions(input, &transformed, old_prefix, new_prefix);
     boundary.after_hook(old_prefix, new_prefix, structural, unchanged);
     boundary.turn_end = if messages_unchanged {
@@ -129,9 +149,34 @@ pub(super) fn apply_session_context_hook(
         transformed.len()
     };
     *input = transformed;
-    input.extend(notices);
     *tools = updated_tools;
     Ok(())
+}
+
+/// What a plugin's context hook does to the system parts and tools it is shown.
+#[cfg(test)]
+pub(crate) type HookEdit =
+    fn(&mut Vec<serde_json::Value>, &mut Vec<grapt_provider::ToolDefinition>);
+
+#[cfg(test)]
+pub(super) fn apply_edit(
+    edit: HookEdit,
+    input: &mut Vec<grapt_provider::CodexInputItem>,
+    tools: &mut Vec<grapt_provider::ToolDefinition>,
+    boundary: &mut RequestBoundary,
+) -> Result<(), ContextHookError> {
+    let (mut system, messages, structural) = project_context_input(input);
+    edit(&mut system, tools);
+    let value = serde_json::json!({
+        "system":system, "messages":messages, "tools":project_tools(tools)?,
+    });
+    take_hooked(
+        &value,
+        (structural, &value["messages"]),
+        input,
+        tools,
+        boundary,
+    )
 }
 
 /// The notices naming each skipped plugin's missing context. Send adds them

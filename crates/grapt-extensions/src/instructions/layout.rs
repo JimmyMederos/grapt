@@ -197,13 +197,6 @@ impl PrefixShape {
         }
     }
 
-    /// What a prefix gains when it is first arranged in layers, for sizing:
-    /// the runtime item's own framing, whose role also has every instruction
-    /// beside it sized as `developer`. The other shapes only reorder.
-    pub(super) fn layered_framing(self) -> Option<CodexInputItem> {
-        (self == Self::RuntimeContext).then(|| runtime_context(""))
-    }
-
     pub(super) fn project(self, items: &[CodexInputItem], marks: Marks) -> Vec<CodexInputItem> {
         match (self, marks.runtime) {
             (Self::RuntimeContext, Some(start)) => {
@@ -475,39 +468,6 @@ mod tests {
         Ok(())
     }
 
-    /// The first layered epoch of an older Session is sized with the framing
-    /// its prefix gains, though the record itself is never shown.
-    #[test]
-    fn the_first_layered_epoch_is_sized_with_its_framing() -> TestResult {
-        use PrefixShape::{RuntimeContext, Whole, WithoutSession};
-        let held_back = [value(PREFIX_LAYOUT_KEY, LAYERED_PREFIX)?];
-        for epochs in [true, false] {
-            let older = epoch_of(None, Vec::new(), &held_back)?;
-            let (update, growth) = older.next_epoch(epochs, RuntimeContext);
-            assert!(update.is_empty(), "{update:?}");
-            let growth = sent(&growth);
-            assert!(
-                matches!(growth[..], [(MessageRole::RuntimeContext, text)]
-                    if text.starts_with(RUNTIME_LABEL)),
-                "{growth:?}"
-            );
-            for shape in [Whole, WithoutSession] {
-                assert_eq!(older.next_epoch(epochs, shape), (&[][..], Vec::new()));
-            }
-            let layered = epoch_of(Some(LAYERED_PREFIX), Vec::new(), &held_back)?;
-            assert_eq!(layered.next_epoch(epochs, RuntimeContext).1, []);
-        }
-        // What the new epoch takes beside the record is rendered as it sends it.
-        let held_back = [held_back[0].clone(), value("core/date", "tomorrow")?];
-        let older = epoch_of(None, Vec::new(), &held_back)?;
-        let (update, _) = older.next_epoch(true, RuntimeContext);
-        assert!(matches!(
-            sent(update)[..],
-            [(MessageRole::RuntimeContext, _)]
-        ));
-        Ok(())
-    }
-
     /// What a compaction is sized with is what the epoch it begins sends, item
     /// for item: the values the open epoch replaced, and those it holds back.
     #[test]
@@ -558,7 +518,7 @@ mod tests {
                     for epochs in [true, false] {
                         assert_eq!(open.next_prefix(epochs, shape), next.prefix(epochs, shape));
                         let expected = if epochs { &update[..] } else { &[] };
-                        assert_eq!(open.next_epoch(epochs, shape).0, expected);
+                        assert_eq!(open.next_update(epochs), expected);
                     }
                 }
             }

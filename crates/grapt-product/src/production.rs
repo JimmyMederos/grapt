@@ -64,6 +64,8 @@ pub(crate) use crate::providers::limits::ProductionProviderLimits;
 
 mod context_hook;
 mod image_input;
+#[cfg(test)]
+pub(crate) use context_hook::HookEdit;
 use context_hook::{apply_session_context_hook, ContextHook};
 
 enum PlanContext {
@@ -135,9 +137,9 @@ pub(crate) struct ProductPlan {
     /// This execution's Codex sticky-routing token, shared by its requests.
     codex_turn: grapt_provider::CodexTurn,
     output_continuation: output_continuation::State,
-    /// Stands in for a context hook's edit of the tool list in tests.
+    /// Stands in for a context hook in tests.
     #[cfg(test)]
-    hook_tools: Option<fn(&mut Vec<grapt_provider::ToolDefinition>)>,
+    hook_edit: Option<HookEdit>,
 }
 
 /// Where a plan's requests go: the family, the bootstrap target issued before
@@ -401,8 +403,8 @@ impl ProductPlan {
             apply_session_context_hook(hook, target, input, tools, boundary)?;
         }
         #[cfg(test)]
-        if let Some(edit) = self.hook_tools {
-            edit(tools);
+        if let Some(edit) = self.hook_edit {
+            context_hook::apply_edit(edit, input, tools, boundary)?;
         }
         Ok(())
     }
@@ -461,13 +463,10 @@ impl ProductPlan {
         self
     }
 
-    /// Stand in for a context hook that edits the tool list with `edit`.
+    /// Stand in for a context hook that makes `edit`.
     #[cfg(test)]
-    pub(crate) fn with_hook_tools(
-        mut self,
-        edit: fn(&mut Vec<grapt_provider::ToolDefinition>),
-    ) -> Self {
-        self.hook_tools = Some(edit);
+    pub(crate) fn with_hook_edit(mut self, edit: HookEdit) -> Self {
+        self.hook_edit = Some(edit);
         self
     }
 
@@ -506,7 +505,7 @@ impl ProductPlan {
             codex_turn: grapt_provider::CodexTurn::default(),
             output_continuation: output_continuation::State::default(),
             #[cfg(test)]
-            hook_tools: None,
+            hook_edit: None,
         }
     }
 
@@ -540,7 +539,7 @@ impl ProductPlan {
             codex_turn: grapt_provider::CodexTurn::default(),
             output_continuation: output_continuation::State::default(),
             #[cfg(test)]
-            hook_tools: None,
+            hook_edit: None,
         }
     }
 

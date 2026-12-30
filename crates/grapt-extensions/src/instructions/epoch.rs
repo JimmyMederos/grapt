@@ -16,10 +16,6 @@ use std::collections::BTreeMap;
 pub(super) struct NextEpoch {
     /// The update appended to a baseline that still holds the old values.
     update: Vec<CodexInputItem>,
-    /// By how much each value outgrows the one it replaces in the prefix.
-    growth: Vec<CodexInputItem>,
-    /// Whether it is the first to arrange its prefix in layers.
-    layers: bool,
     /// The baseline a compaction promotes, which `update` then follows.
     initial: (Vec<CodexInputItem>, Marks),
     /// The values it holds once it has taken `update`.
@@ -35,7 +31,6 @@ impl NextEpoch {
         // The record itself says nothing to the model, so look before the
         // filter below drops it.
         let layout = open.after(held_back);
-        let layers = layout != open && layout == PrefixLayout::Layered;
         let baseline: Vec<_> = current
             .iter()
             .map(|(key, value)| ResolvedInstruction {
@@ -51,22 +46,8 @@ impl NextEpoch {
             .filter(|change| keep(change))
             .cloned()
             .collect();
-        let growth = held_back.iter().filter_map(|change| match change {
-            InstructionChange::Value(next) => {
-                let held = current.get(&next.key).map_or(0, String::len);
-                (next.value.len() > held).then(|| {
-                    // Only its size is read, so a cut inside a character
-                    // counts the whole value.
-                    let grown = next.value.get(held..).unwrap_or(&next.value);
-                    message(grown.to_owned())
-                })
-            }
-            InstructionChange::Removed { .. } => None,
-        });
         Self {
-            growth: growth.collect(),
             update: changes(&held_back, layout),
-            layers,
             initial: initial_messages(&baseline, layout),
             current: current_messages(&taken, layout),
         }
@@ -285,22 +266,14 @@ impl PreparedInstructions {
         }
     }
 
-    /// What a request whose prefix is [`Self::prefix`] of `epochs` gains once
-    /// a compaction begins the next epoch, for sizing the request it leaves:
-    /// the update beside its history, then what its prefix grows by.
-    /// A first layered prefix also grows by its `shape`'s framing. The growth
-    /// is for a prefix a hook rewrote; [`Self::next_prefix`] replaces any other.
-    pub fn next_epoch(
-        &self,
-        epochs: bool,
-        shape: PrefixShape,
-    ) -> (&[CodexInputItem], Vec<CodexInputItem>) {
-        let next = &self.next_epoch;
-        let framing = shape.layered_framing().filter(|_| next.layers);
+    /// What a request gains beside its history once a compaction begins the
+    /// next epoch, for sizing the request it leaves. A prefix that no update
+    /// follows takes those changes in [`Self::next_prefix`] instead.
+    pub fn next_update(&self, epochs: bool) -> &[CodexInputItem] {
         if epochs {
-            (&next.update, framing.into_iter().collect())
+            &self.next_epoch.update
         } else {
-            (&[], next.growth.iter().cloned().chain(framing).collect())
+            &[]
         }
     }
 

@@ -316,7 +316,7 @@ impl super::diagnosis::DiagnosisState {
     /// request, or else the trimmed request kept only for sizing, or else
     /// the instructions and tools of a plan refused before its request. Its
     /// leading instructions are those the next instruction epoch begins with.
-    fn rebuildable(&self) -> Option<super::diagnosis::CodingRequest> {
+    pub(super) fn rebuildable(&self) -> Option<super::diagnosis::CodingRequest> {
         let planned = self.request.as_ref().or(self.sizing.as_ref());
         let mut coding = planned.or(self.envelope.as_ref())?.clone();
         if let Some(tools) = &self.next_tools {
@@ -331,30 +331,51 @@ impl super::diagnosis::DiagnosisState {
 }
 
 impl super::diagnosis::NextPrefix {
-    /// Open `coding` as the next epoch does. What a hook put before or after
-    /// the instructions stays.
+    /// Open `coding` as the next epoch does, once a hook has treated those
+    /// instructions as it treated these: what it added stays, and an
+    /// instruction it removed or rewrote is not sent again unless it changes.
     fn replace_in(&self, coding: &mut super::diagnosis::CodingRequest) {
         let input = input_mut(&mut coding.request);
         // A start past the input is refused when the history is replaced.
-        let Some(opening) = input.get(..coding.history_start) else {
+        if coding.history_start > input.len() {
             return;
-        };
-        let width = self.open.len();
-        let found = (width > 0)
-            .then(|| opening.windows(width).position(|run| run == self.open))
-            .flatten();
-        let (start, width, items) = match found {
-            Some(start) => (start, width, &self.next),
-            None => (coding.history_start, 0, &self.growth),
-        };
-        input.splice(start..start + width, items.iter().cloned());
-        coding.history_start = coding.history_start - width + items.len();
-        if found.is_some() {
-            for update in &self.absorbed {
-                if let Some(at) = coding.overlay.iter().position(|item| item == update) {
-                    coding.overlay.remove(at);
-                }
+        }
+        let history = input.split_off(coding.history_start);
+        let mut hooked: Vec<_> = self.open.iter().collect();
+        let sent: Vec<_> = std::mem::take(input)
+            .into_iter()
+            .map(|item| {
+                let at = hooked.iter().position(|open| **open == item);
+                (at.map(|at| hooked.remove(at)).is_some(), item)
+            })
+            .collect();
+        let (mut closing, mut next): (Vec<_>, Vec<_>) = (self.next.iter())
+            .filter(|item| !hooked.contains(item))
+            .cloned()
+            .partition(runtime_context);
+        for (replaced, item) in sent {
+            if !replaced {
+                input.push(item);
+                continue;
+            }
+            input.append(&mut next);
+            if runtime_context(&item) {
+                input.append(&mut closing);
+            }
+        }
+        input.append(&mut next);
+        input.append(&mut closing);
+        coding.history_start = input.len();
+        input.extend(history);
+        for update in &self.absorbed {
+            if let Some(at) = coding.overlay.iter().position(|item| item == update) {
+                coding.overlay.remove(at);
             }
         }
     }
+}
+
+fn runtime_context(item: &CodexInputItem) -> bool {
+    matches!(item, CodexInputItem::Message(message)
+        if message.role == grapt_provider::MessageRole::RuntimeContext)
 }

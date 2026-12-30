@@ -126,9 +126,6 @@ pub struct NextPrefix {
     pub next: Vec<CodexInputItem>,
     /// The open epoch's updates, which `next` already holds.
     pub absorbed: Vec<CodexInputItem>,
-    /// What to add instead where a hook rewrote `open`, so nothing says which
-    /// of its items `next` replaces: both are then counted.
-    pub growth: Vec<CodexInputItem>,
 }
 
 /// The history a coding request can carry: nothing after the Session head
@@ -475,6 +472,12 @@ impl DiagnosisSlot {
     /// there.
     pub fn record_next_prefix(&self, prefix: NextPrefix) {
         super::lock(&self.0).next_prefix = prefix;
+    }
+
+    /// Record that the request opens with `open` instead, because its history
+    /// replays a signature made under another form of its instructions.
+    pub fn record_open_prefix(&self, open: Vec<CodexInputItem>) {
+        super::lock(&self.0).next_prefix.open = open;
     }
 
     pub fn record_next_tools(&self, tools: Vec<ToolDefinition>) {

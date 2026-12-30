@@ -368,15 +368,13 @@ impl ProductPlan {
         let shape = PrefixShape::for_family(self.route.family);
         let (epoch_update, prefix) = instructions
             .map(|prepared| {
-                let (update, growth) = prepared.next_epoch(epochs, shape);
                 let updates = prepared.update_items().into_iter().filter(|_| epochs);
                 let prefix = NextPrefix {
                     open: prepared.prefix(epochs, shape),
                     next: prepared.next_prefix(epochs, shape),
                     absorbed: updates.map(|(_, item)| item).collect(),
-                    growth,
                 };
-                (update, prefix)
+                (prepared.next_update(epochs), prefix)
             })
             .unwrap_or_default();
         self.record_next_tools(

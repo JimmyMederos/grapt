@@ -595,6 +595,8 @@ impl ProductPlan {
         let (planned, legacy) = read.map_err(|structural| self.structural_refusal(&structural))?;
         if legacy {
             *epochs = false;
+            let open = self.instruction_prefix(instructions, false);
+            self.admission.diagnosis.record_open_prefix(open);
         }
         Ok(planned)
     }

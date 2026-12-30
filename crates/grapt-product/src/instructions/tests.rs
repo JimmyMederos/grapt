@@ -891,8 +891,10 @@ fn workspace_is_sampled_for_the_next_epoch_without_changing_the_open_one() -> Te
     let warm = refresh(true)?;
     assert_eq!(first.initial, warm.initial);
     assert_eq!(initial, facts()?);
-    let next = |epochs| warm.next_epoch(epochs, PrefixShape::Whole);
-    assert!(says(next(true).0, "Git repository: yes") && !next(false).1.is_empty());
+    let next = warm.next_prefix(false, PrefixShape::Whole);
+    assert!([warm.next_update(true), &next]
+        .iter()
+        .all(|next| says(next, "Git repository: yes")));
     compact(&fixture, "evt_workspace_compacted", 2_000)?;
     let compacted = refresh(true)?;
     let updated = facts()?;
@@ -928,7 +930,7 @@ fn a_hook_removing_shell_tools_preserves_the_workspace_prefix() -> TestResult {
             |plan| {
                 let plan = plan.with_shell_environment(environment);
                 if filter {
-                    plan.with_hook_tools(|tools| {
+                    plan.with_hook_edit(|_, tools| {
                         tools.retain(|tool| !matches!(tool.name.as_str(), "shell" | "exec_command"))
                     })
                 } else {
@@ -1070,23 +1072,65 @@ fn a_window_attached_after_a_cross_host_resume_waits_for_the_next_epoch() -> Tes
     Ok(())
 }
 
-/// Whether one runtime item holds what names the directory, day and Session.
+/// The next epoch of [`upgraded`], still an earlier Grapt's and on the old base.
+fn begun_earlier(choice: LensChoice) -> TestResult<Fixture> {
+    let fixture = upgraded(choice)?;
+    compact(&fixture, "evt_sized_first", 2_000)?;
+    let base = SourceObservation::AvailableForEpoch {
+        key: key("core/base")?,
+        value: InstructionValue::Text(OLD_BASE.to_owned()),
+    };
+    fixture.record("evt_sized_begun", 2_001, vec![base])?;
+    Ok(fixture)
+}
+
+/// Whether the opening closes on one runtime item that holds what names the
+/// directory, day and Session.
 fn is_layered(items: &[CodexInputItem]) -> bool {
-    let facts = ["Working directory: ", "UTC date: ", "Session ID: ses_"];
-    items.iter().any(|item| match item {
-        CodexInputItem::Message(item) if item.role == MessageRole::RuntimeContext => {
-            facts.iter().all(|fact| item.content.contains(fact))
-        }
-        _ => false,
+    let place = ["Working directory: ", "Current UTC date: "];
+    let opening = items.iter().map_while(|item| match item {
+        CodexInputItem::Message(item) if item.role.is_instruction() => Some(item),
+        _ => None,
+    });
+    opening.last().is_some_and(|last| {
+        last.role == MessageRole::RuntimeContext
+            && last.content.contains("Session ID: ses_scc_instructions")
+            && place.iter().all(|fact| last.content.contains(fact))
     })
+}
+
+type SizedModel = (grapt_provider::ProtocolFamily, &'static str, &'static str);
+
+/// The request `fixture` plans for "hello", its encoded bytes, and the bytes
+/// a compaction that left only "hello" is sized with.
+fn sized(
+    fixture: &Fixture,
+    (family, provider, model): SizedModel,
+    durable: bool,
+    configure: impl FnOnce(crate::production::ProductPlan) -> crate::production::ProductPlan,
+) -> TestResult<(grapt_provider::ProviderRequest, u64, u64)> {
+    use crate::continuation::{admission::DiagnosisSlot, DurableContinuation};
+    let slot = DiagnosisSlot::default();
+    let (continuation, _scratch) = DurableContinuation::empty_for_test("sized-epoch")?;
+    let targets = crate::production::tests::projection_targets_for_model(family, provider, model)?;
+    let context = durable.then_some(continuation);
+    let (published, route) = (Default::default(), (family, targets));
+    let request = plan_in(fixture, published, route, context, slot.clone(), configure)?;
+    let history = [CodexInputItem::Message(InputMessage {
+        role: MessageRole::User,
+        content: "hello".into(),
+    })];
+    let sized = slot
+        .rebuilt_wire_bytes(&history)
+        .map_err(|error| format!("{error:?}"))?;
+    let sent = grapt_provider::RequestEncoding::default().wire_bytes(&request)?;
+    Ok((request, sent, sized.ok_or("no recorded request")?))
 }
 
 /// The request a compaction leaves carries what its new epoch takes. The one
 /// before it is sized with that, so what admission accepted still fits.
 #[test]
 fn a_compaction_is_sized_with_what_its_new_epoch_takes() -> TestResult {
-    use crate::continuation::{admission::DiagnosisSlot, DurableContinuation};
-    use crate::production::tests::projection_targets_for_model;
     use grapt_provider::ProtocolFamily::{AnthropicMessages, ChatGptCodex};
     use ModelToolFamily::{Claude, GptCodex};
     let codex = (ChatGptCodex, "openai", "gpt-5-codex");
@@ -1097,53 +1141,59 @@ fn a_compaction_is_sized_with_what_its_new_epoch_takes() -> TestResult {
     let anthropic = lens(LensId::Anthropic, host, Claude);
     // A provider that takes updates keeps the old base beside the new one.
     // The others carry the new one in its place, ahead of the conversation.
-    for ((family, provider, model), choice, durable) in [
+    for (model, choice, durable) in [
         (codex, canonical, true),
         (codex, canonical, false),
         (claude, anthropic, true),
     ] {
-        let fixture = upgraded(choice)?;
-        compact(&fixture, "evt_sized_first", 2_000)?;
-        // An epoch an earlier Grapt began, so its baseline is the old base.
-        let base = SourceObservation::AvailableForEpoch {
-            key: key("core/base")?,
-            value: InstructionValue::Text(OLD_BASE.to_owned()),
-        };
-        fixture.record("evt_sized_begun", 2_001, vec![base])?;
-        let history = [CodexInputItem::Message(InputMessage {
-            role: MessageRole::User,
-            content: "hello".into(),
-        })];
-        let sized = || -> TestResult<(grapt_provider::ProviderRequest, u64)> {
-            let slot = DiagnosisSlot::default();
-            let (continuation, _scratch) = DurableContinuation::empty_for_test("sized-epoch")?;
-            let targets = projection_targets_for_model(family, provider, model)?;
-            let context = durable.then_some(continuation);
-            let route = (family, targets);
-            let request = plan_in(
-                &fixture,
-                Default::default(),
-                route,
-                context,
-                slot.clone(),
-                |plan| plan,
-            )?;
-            let bytes = slot
-                .rebuilt_wire_bytes(&history)
-                .map_err(|error| format!("{error:?}"))?;
-            Ok((request, bytes.ok_or("no recorded request")?))
-        };
-        let (open, expected) = sized()?;
+        let fixture = begun_earlier(choice)?;
+        let (open, _, expected) = sized(&fixture, model, durable, |plan| plan)?;
         let shown = says(open.items(), OLD_BASE) && !says(open.items(), SURFACE);
         assert!(shown && !is_layered(open.items()));
         compact(&fixture, "evt_sized_second", 3_000)?;
-        let (sent, _) = sized()?;
-        assert_eq!(is_layered(sent.items()), family == ChatGptCodex);
-        let actual = grapt_provider::RequestEncoding::default().wire_bytes(&sent)?;
+        let (sent, actual, _) = sized(&fixture, model, durable, |plan| plan)?;
+        assert_eq!(is_layered(sent.items()), model == codex);
         let new = held(&fixture, "core/base")?.ok_or("base")?;
         assert!(new.len() > OLD_BASE.len() + 1_000);
         assert_eq!(held(&fixture, "core/surface")?.as_deref(), Some(SURFACE));
-        assert_eq!(expected, actual, "{model} durable {durable}: sized, sent");
+        assert_eq!(expected, actual, "{model:?} durable {durable}: sized, sent");
+    }
+    Ok(())
+}
+
+/// A context hook edits the next epoch's opening as it edits this one's, so
+/// the sizing carries what it added and never less than what it lets through.
+#[test]
+fn a_compaction_is_sized_with_what_a_context_hook_leaves() -> TestResult {
+    const PLACE: &str = "Instruction source core/environment:";
+    let drops: crate::production::HookEdit = |system, _| {
+        system.retain(|part| part["text"].as_str().is_none_or(|t| !t.starts_with(PLACE)));
+    };
+    let adds: crate::production::HookEdit =
+        |system, _| system.push(serde_json::json!({"text":"HOOK RULE"}));
+    let codex = (
+        grapt_provider::ProtocolFamily::ChatGptCodex,
+        "openai",
+        "gpt-5",
+    );
+    let choice = auto_lens(ModelToolFamily::GptCodex);
+    for (older, added) in [(true, false), (true, true), (false, false), (false, true)] {
+        let fixture = begun_earlier(choice)?;
+        if !older {
+            compact(&fixture, "evt_layered", 2_500)?;
+        }
+        let edit = if added { adds } else { drops };
+        let plan = || sized(&fixture, codex, true, |plan| plan.with_hook_edit(edit));
+        plan()?;
+        std::fs::write(fixture.root.join("project/AGENTS.md"), "MID-EPOCH RULE")?;
+        let (open, _, expected) = plan()?;
+        assert_eq!(is_layered(open.items()), !older);
+        assert_eq!(says(open.items(), PLACE), !older || added);
+        compact(&fixture, "evt_hooked", 3_000)?;
+        let (sent, actual, _) = plan()?;
+        assert!(is_layered(sent.items()) && says(sent.items(), "MID-EPOCH RULE"));
+        assert_eq!(says(sent.items(), "HOOK RULE"), added);
+        assert_eq!(expected, actual, "older {older}, added {added}");
     }
     Ok(())
 }
@@ -1585,8 +1635,8 @@ fn stateengine_tracks_the_effective_lens_and_an_upgrade_keeps_the_old_base() -> 
     let first = plan_published(&fixture, publication("stateengine", tools.clone(), false)?)?;
     assert!(!offers(&first, &tools[0].name));
     let pending = refresh(canonical, &both)?;
-    let next = |epochs| pending.next_epoch(epochs, PrefixShape::Whole);
-    for items in [next(true).0, &next(false).1] {
+    let next = pending.next_prefix(false, PrefixShape::Whole);
+    for items in [pending.next_update(true), &next] {
         assert!(says(items, "mcp__stateengine__atlas"));
         assert!(!says(items, "schema") && !says(items, "MCP catalog update"));
     }
