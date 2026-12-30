@@ -115,10 +115,32 @@ pub(super) fn apply_session_context_hook(
         input.extend(notices);
         return Ok(());
     };
-    let (transformed, updated_tools) = project(&value)?;
+    take_hooked(
+        &value,
+        (structural, &original_messages),
+        input,
+        tools,
+        boundary,
+    )?;
+    input.extend(notices);
+    Ok(())
+}
+
+/// Send what a hook made of the context [`project_context_input`] showed it.
+fn take_hooked(
+    value: &serde_json::Value,
+    (structural, original_messages): (bool, &serde_json::Value),
+    input: &mut Vec<grapt_provider::CodexInputItem>,
+    tools: &mut Vec<grapt_provider::ToolDefinition>,
+    boundary: &mut RequestBoundary,
+) -> Result<(), ContextHookError> {
+    let transformed = transformed_input(input, value, structural, original_messages)?;
+    let updated_tools = updated_tools(tools, value)?;
     let old_prefix = system_prefix_len(input);
-    let new_prefix = system_prefix_len(&transformed);
-    let messages_unchanged = value.get("messages") == Some(&original_messages);
+    // Each returned part is one prefix item. Counting roles instead would
+    // take in an update that opens the history once the runtime item is gone.
+    let new_prefix = value["system"].as_array().map_or(0, Vec::len);
+    let messages_unchanged = value.get("messages") == Some(original_messages);
     let unchanged = unchanged_positions(input, &transformed, old_prefix, new_prefix);
     boundary.after_hook(old_prefix, new_prefix, structural, unchanged);
     boundary.turn_end = if messages_unchanged {
@@ -127,9 +149,34 @@ pub(super) fn apply_session_context_hook(
         transformed.len()
     };
     *input = transformed;
-    input.extend(notices);
     *tools = updated_tools;
     Ok(())
+}
+
+/// What a plugin's context hook does to the system parts and tools it is shown.
+#[cfg(test)]
+pub(crate) type HookEdit =
+    fn(&mut Vec<serde_json::Value>, &mut Vec<grapt_provider::ToolDefinition>);
+
+#[cfg(test)]
+pub(super) fn apply_edit(
+    edit: HookEdit,
+    input: &mut Vec<grapt_provider::CodexInputItem>,
+    tools: &mut Vec<grapt_provider::ToolDefinition>,
+    boundary: &mut RequestBoundary,
+) -> Result<(), ContextHookError> {
+    let (mut system, messages, structural) = project_context_input(input);
+    edit(&mut system, tools);
+    let value = serde_json::json!({
+        "system":system, "messages":messages, "tools":project_tools(tools)?,
+    });
+    take_hooked(
+        &value,
+        (structural, &value["messages"]),
+        input,
+        tools,
+        boundary,
+    )
 }
 
 /// The notices naming each skipped plugin's missing context. Send adds them
@@ -296,15 +343,31 @@ fn match_unchanged<T: PartialEq>(old: &[T], new: &[T]) -> Vec<Option<usize>> {
     map
 }
 
-pub(super) fn system_prefix_len(input: &[grapt_provider::CodexInputItem]) -> usize {
-    input
+/// The items a hook is shown as `system`: a layered prefix through its runtime
+/// context, or else every leading System message.
+fn system_prefix_len(input: &[grapt_provider::CodexInputItem]) -> usize {
+    let leading = input
         .iter()
         .take_while(|item| {
-            matches!(item,
-        grapt_provider::CodexInputItem::Message(message)
-            if message.role == grapt_provider::MessageRole::System)
+            matches!(item, grapt_provider::CodexInputItem::Message(message)
+                if message.role.is_instruction())
         })
-        .count()
+        .count();
+    input[..leading]
+        .iter()
+        .position(|item| runtime_context(item).is_some())
+        .map_or(leading, |runtime| runtime + 1)
+}
+
+fn runtime_context(item: &grapt_provider::CodexInputItem) -> Option<&str> {
+    match item {
+        grapt_provider::CodexInputItem::Message(message)
+            if message.role == grapt_provider::MessageRole::RuntimeContext =>
+        {
+            Some(&message.content)
+        }
+        _ => None,
+    }
 }
 
 fn project_context_input(
@@ -316,15 +379,14 @@ fn project_context_input(
     let prefix_len = system_prefix_len(input);
     for (index, item) in input.iter().enumerate() {
         match item {
-            grapt_provider::CodexInputItem::Message(message)
-                if index < prefix_len && message.role == grapt_provider::MessageRole::System =>
-            {
+            grapt_provider::CodexInputItem::Message(message) if index < prefix_len => {
                 system.push(serde_json::json!({"type":"text","text":message.content}));
             }
             grapt_provider::CodexInputItem::Message(message) => {
                 messages.push(serde_json::json!({
                     "role":match message.role {
-                        grapt_provider::MessageRole::System => "system",
+                        grapt_provider::MessageRole::System
+                        | grapt_provider::MessageRole::RuntimeContext => "system",
                         grapt_provider::MessageRole::User => "user",
                         grapt_provider::MessageRole::Assistant => "assistant",
                     },
@@ -356,12 +418,22 @@ fn transformed_input(
     if structural && value.get("messages") != Some(original_messages) {
         return Err(ContextHookError::StructuralRewrite);
     }
+    let prefix_len = system_prefix_len(input);
+    // The runtime context keeps its place at the end of the prefix, after any
+    // instruction a hook adds. A part the hook rewrote may now carry its own
+    // instructions, so it is sent with their authority.
+    let runtime = input[..prefix_len].last().and_then(runtime_context);
+    let mut closing = None;
     let mut transformed = Vec::new();
     for part in transformed_system {
         let text = part
             .get("text")
             .and_then(serde_json::Value::as_str)
             .ok_or(ContextHookError::SystemPart)?;
+        if closing.is_none() && runtime == Some(text) {
+            closing = input[..prefix_len].last().cloned();
+            continue;
+        }
         transformed.push(grapt_provider::CodexInputItem::Message(
             grapt_provider::InputMessage {
                 role: grapt_provider::MessageRole::System,
@@ -369,10 +441,11 @@ fn transformed_input(
             },
         ));
     }
+    transformed.extend(closing);
     if structural {
         // Instruction epochs are System messages in the history tail. A hook
         // may transform the initial prefix without moving or deleting those epochs.
-        transformed.extend(input.iter().skip(system_prefix_len(input)).cloned());
+        transformed.extend(input.iter().skip(prefix_len).cloned());
     } else {
         for message in transformed_messages {
             let role = match message.get("role").and_then(serde_json::Value::as_str) {
@@ -441,6 +514,44 @@ mod tests {
         );
         value["messages"] = json!([]);
         assert!(transformed_input(&input, &value, structural, &original_messages).is_err());
+        Ok(())
+    }
+
+    /// The runtime context stays last behind what a hook adds, and an update
+    /// opening the history stays history whether or not the hook keeps it.
+    #[test]
+    fn a_hook_keeps_the_runtime_context_closing_a_layered_prefix() -> Result<(), Box<dyn Error>> {
+        let message = |role, text: &str| {
+            let content = text.to_owned();
+            CodexInputItem::Message(InputMessage { role, content })
+        };
+        let system = |text| message(MessageRole::System, text);
+        let runtime = message(MessageRole::RuntimeContext, "runtime");
+        let history = [system("update"), CodexInputItem::AssistantResponseStart];
+        let input = [&[system("base"), runtime.clone()], &history[..]].concat();
+        let (shown, messages, structural) = project_context_input(&input);
+        assert_eq!(shown.len(), 2);
+        let messages = serde_json::Value::Array(messages);
+        for (returned, prefix) in [
+            (
+                vec!["base", "runtime"],
+                vec![system("base"), runtime.clone()],
+            ),
+            (
+                vec!["base", "runtime", "added"],
+                vec![system("base"), system("added"), runtime],
+            ),
+            (
+                vec!["base", "edited"],
+                vec![system("base"), system("edited")],
+            ),
+            (vec!["base"], vec![system("base")]),
+        ] {
+            let parts: Vec<_> = returned.iter().map(|text| json!({"text":text})).collect();
+            let value = json!({"system":parts,"messages":messages});
+            let sent = transformed_input(&input, &value, structural, &messages)?;
+            assert_eq!(sent, [prefix, history.to_vec()].concat());
+        }
         Ok(())
     }
 

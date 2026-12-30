@@ -112,11 +112,20 @@ pub(super) struct DiagnosisState {
     pub(super) envelope: Option<CodingRequest>,
     /// How send prepares image input for the plan's target.
     pub(super) normaliser: Option<InputNormaliser>,
-    /// What this plan's leading instructions grow by once a compaction begins
-    /// the next instruction epoch.
-    pub(super) prefix_growth: Vec<CodexInputItem>,
+    /// What a compaction makes of this plan's leading instructions.
+    pub(super) next_prefix: NextPrefix,
     /// The complete reconciled header after compaction, for sizing only.
     pub(super) next_tools: Option<Vec<ToolDefinition>>,
+}
+
+/// The instructions a request opens with once a compaction begins the next
+/// instruction epoch, beside those this plan opened it with.
+#[derive(Clone, Debug, Default)]
+pub struct NextPrefix {
+    pub open: Vec<CodexInputItem>,
+    pub next: Vec<CodexInputItem>,
+    /// The open epoch's updates, which `next` already holds.
+    pub absorbed: Vec<CodexInputItem>,
 }
 
 /// The history a coding request can carry: nothing after the Session head
@@ -406,7 +415,8 @@ impl DiagnosisSlot {
         Ok(())
     }
 
-    /// Keep the instructions and tools before `history_start` in `request`
+    /// Keep the instructions and tools before `history_start` in `request`,
+    /// as the next instruction epoch sends them
     /// ([`DiagnosisState::envelope`]); a request without that many items
     /// leaves none, and a `/compact` then keeps its history.
     pub fn record_envelope(
@@ -456,12 +466,18 @@ impl DiagnosisSlot {
         }
     }
 
-    /// Record what a compaction adds to the leading instructions of whichever
+    /// Record what a compaction makes of the leading instructions of the
     /// request this plan is sized from. It is kept apart from the overlay,
     /// which follows the history: not every protocol takes a System message
     /// there.
-    pub fn record_prefix_growth(&self, growth: Vec<CodexInputItem>) {
-        super::lock(&self.0).prefix_growth = growth;
+    pub fn record_next_prefix(&self, prefix: NextPrefix) {
+        super::lock(&self.0).next_prefix = prefix;
+    }
+
+    /// Record that the request opens with `open` instead, because its history
+    /// replays a signature made under another form of its instructions.
+    pub fn record_open_prefix(&self, open: Vec<CodexInputItem>) {
+        super::lock(&self.0).next_prefix.open = open;
     }
 
     pub fn record_next_tools(&self, tools: Vec<ToolDefinition>) {

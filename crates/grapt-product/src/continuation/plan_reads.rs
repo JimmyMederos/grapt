@@ -45,7 +45,7 @@ impl ContinuationRead<'_, '_> {
         &self,
         prompt: &str,
         continuation_required: bool,
-        updates: &[grapt_session::instruction::InstructionUpdate],
+        updates: &[(grapt_types::EventSeq, CodexInputItem)],
     ) -> Result<(request_context::PlannedRecoveryContext, bool), ContextError> {
         let legacy = |history: &request_context::PlannedRecoveryContext| {
             history.0.iter().any(|item| {

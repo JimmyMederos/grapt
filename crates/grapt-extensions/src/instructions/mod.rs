@@ -6,7 +6,7 @@ use std::fmt;
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
 
-use grapt_provider::{CodexInputItem, InputMessage, MessageRole};
+use grapt_provider::CodexInputItem;
 use grapt_session::instruction::{InstructionValue, SourceObservation};
 use grapt_types::InstructionKey;
 use serde::Serialize;
@@ -14,6 +14,7 @@ use serde::Serialize;
 mod builtin_epoch;
 pub mod epoch;
 mod imports;
+mod layout;
 mod lens_epoch;
 mod refresh_error;
 mod rules;
@@ -22,7 +23,7 @@ pub mod tool_epoch;
 mod workspace;
 
 pub use builtin_epoch::{BuiltinEpoch, StateEngine};
-pub use epoch::update as epoch_update;
+pub use layout::{PrefixLayout, PrefixShape};
 pub use lens_epoch::{LensChoice, LensEpoch};
 pub use refresh_error::{InstructionsError, RefreshError};
 use source::{read_file, read_scoped_relative};
@@ -230,8 +231,9 @@ pub struct PreparedInstructions {
     pub initial: Vec<CodexInputItem>,
     pub updates: Vec<grapt_session::instruction::InstructionUpdate>,
     pub notices: Vec<CodexInputItem>,
-    initial_session_index: Option<usize>,
-    current_session_index: Option<usize>,
+    layout: PrefixLayout,
+    initial_marks: layout::Marks,
+    current_marks: layout::Marks,
     standalone_child_context: Option<String>,
     next_epoch: epoch::NextEpoch,
 }

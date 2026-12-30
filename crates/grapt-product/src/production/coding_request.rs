@@ -1,6 +1,7 @@
 //! Build an ordinary coding request before choosing whether to send it.
 use super::*;
 use crate::continuation::StructuralAdmission;
+use crate::instructions::PrefixShape;
 use grapt_engine::continuation::user_input::DurableRecovery;
 use grapt_session::inbox::operation_mail::OperationMailBatch;
 
@@ -480,7 +481,9 @@ impl ProductPlan {
         epochs: bool,
     ) -> Vec<grapt_provider::CodexInputItem> {
         instructions
-            .map(|instructions| instructions.prefix(epochs, !self.route.family.is_anthropic()))
+            .map(|instructions| {
+                instructions.prefix(epochs, PrefixShape::for_family(self.route.family))
+            })
             .unwrap_or_default()
     }
 
@@ -553,7 +556,7 @@ impl ProductPlan {
                 .is_some_and(crate::hooks::LifecyclePlan::stop_continuation_started);
         let updates = instructions
             .filter(|_| *epochs)
-            .map_or_else(Vec::new, |instructions| instructions.updates.clone());
+            .map_or_else(Vec::new, |instructions| instructions.update_items());
         let diagnosis = self.admission.diagnosis.clone();
         let read = continuation.read_for_plan(move |continuation| {
             if let Some(structural) = continuation
@@ -592,6 +595,8 @@ impl ProductPlan {
         let (planned, legacy) = read.map_err(|structural| self.structural_refusal(&structural))?;
         if legacy {
             *epochs = false;
+            let open = self.instruction_prefix(instructions, false);
+            self.admission.diagnosis.record_open_prefix(open);
         }
         Ok(planned)
     }

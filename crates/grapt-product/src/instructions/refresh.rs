@@ -216,6 +216,7 @@ fn append_recorded_observations(
         (true, false) => SourceObservation::AvailableAtEpochStart { key, value },
         (false, _) => SourceObservation::RemovedAtEpochStart { key },
     });
+    observations.push(PrefixLayout::observation()?);
     if let Some(lens_obs) = lens_epoch.observation()? {
         observations.push(lens_obs);
     }

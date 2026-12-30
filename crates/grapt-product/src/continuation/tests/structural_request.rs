@@ -7,7 +7,7 @@
 use super::sustained_defects::product_plan;
 use super::*;
 use grapt_runtime::AttemptPlan;
-use grapt_types::CompactionId;
+use grapt_types::{CompactionId, EventSeq};
 
 fn plan_at(
     plan: &mut crate::production::ProductPlan,
@@ -426,10 +426,8 @@ async fn a_native_epoch_request_drops_its_updates_only_for_a_legacy_signature() 
             state: AdapterState::retain(state.to_string()).map_err(|e| e.to_string())?,
         };
         respond(&fixture, 2, vec![opened, closed]).await?;
-        let updates = [grapt_session::instruction::InstructionUpdate {
-            seq: grapt_types::EventSeq::new(super::sustained_defects::head(&fixture)? + 1),
-            changes: Vec::new(),
-        }];
+        let head = super::sustained_defects::head(&fixture)?;
+        let updates = [(EventSeq::new(head + 1), system_text("new rules"))];
         let (native, with, without) = fixture
             .continuation(fixture.input.clone())?
             .read_projection(move |reader| {
@@ -440,15 +438,9 @@ async fn a_native_epoch_request_drops_its_updates_only_for_a_legacy_signature() 
                 Ok::<_, ContextError>((native, plan(&updates)?, plan(&[])?))
             })
             .map_err(|error| error.to_string())?;
-        assert_ne!(
-            with.0, without.0,
-            "{kind}: the update is not in the request"
-        );
-        assert_eq!(
-            native,
-            (if legacy { without } else { with }, legacy),
-            "{kind}"
-        );
+        assert_ne!(with.0, without.0, "{kind}: the update is not sent");
+        let expected = (if legacy { without } else { with }, legacy);
+        assert_eq!(native, expected, "{kind}");
     }
     Ok(())
 }

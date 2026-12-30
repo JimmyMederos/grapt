@@ -147,10 +147,10 @@ fn assert_fixed_prefix(family: Family, initial: &Value, later: &Value) {
             .as_array()
             .unwrap_or_else(|| panic!("input missing"))
             .iter()
-            .take_while(|item| item["role"] == "system")
+            .take_while(|item| item["role"] == "developer")
             .cloned()
             .collect();
-        assert!(!prefix.is_empty(), "no canonical System prefix");
+        assert!(!prefix.is_empty(), "no canonical instruction prefix");
         let next = later["input"]
             .as_array()
             .unwrap_or_else(|| panic!("input missing"));

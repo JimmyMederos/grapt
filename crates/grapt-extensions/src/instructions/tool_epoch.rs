@@ -53,11 +53,16 @@ impl SessionTools {
     }
 }
 
-/// Tool records the request encodes itself, never shown as instructions.
+/// Records that shape the request itself, never shown as instructions.
 pub(super) fn metadata(key: &str) -> bool {
     matches!(
         key,
-        FROZEN | CURRENT | STATEENGINE | super::builtin_epoch::KEY | super::lens_epoch::KEY
+        FROZEN
+            | CURRENT
+            | STATEENGINE
+            | super::builtin_epoch::KEY
+            | super::lens_epoch::KEY
+            | grapt_session::instruction::PREFIX_LAYOUT_KEY
     )
 }
 

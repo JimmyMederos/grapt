@@ -123,20 +123,24 @@ impl Fixture {
             .ok_or_else(|| "missing baseline".to_owned())
     }
 }
-fn text(prepared: &PreparedInstructions) -> String {
-    let mut items = prepared.current.clone();
-    items.extend(prepared.notices.clone());
-    items
-        .iter()
+/// What `items` say, each of them a System message.
+fn system_texts(items: &[CodexInputItem]) -> Vec<&str> {
+    (items.iter())
         .map(|item| match item {
-            CodexInputItem::Message(message) => {
-                assert_eq!(message.role, MessageRole::System);
-                message.content.as_str()
-            }
-            _ => panic!("instruction source produced a tool item"),
+            CodexInputItem::Message(item) if item.role == MessageRole::System => &item.content[..],
+            _ => panic!("instruction was not System text: {item:?}"),
         })
-        .collect::<Vec<_>>()
+        .collect()
+}
+fn text(prepared: &PreparedInstructions) -> String {
+    [&prepared.current[..], &prepared.notices]
+        .map(|items| system_texts(items).join("\n"))
         .join("\n")
+}
+/// What the open epoch's updates say, in order.
+fn updates(prepared: &PreparedInstructions) -> Vec<CodexInputItem> {
+    let items = prepared.update_items().into_iter();
+    items.map(|(_, item)| item).collect()
 }
 
 #[test]
@@ -277,10 +281,8 @@ fn skd_oversized_instructions_are_unavailable_not_truncated() -> TestResult {
     let after = text(&fixture.effective.refresh()?);
     assert!(after.contains("last good rule"));
     assert!(after.contains("bounded regular file"));
-    assert!(
-        !after.contains(&"x".repeat(1024)),
-        "an oversized file leaked into the request"
-    );
+    let leaked = after.contains(&"x".repeat(1024));
+    assert!(!leaked, "an oversized file leaked into the request");
     Ok(())
 }
 
@@ -341,12 +343,9 @@ fn skd_project_instructions_refuse_in_scope_sibling_and_dangling_symlinks() -> T
         fixture.root.join("project/sibling/real-rules.txt"),
         fixture.root.join("project/sub/AGENTS.override.md"),
     )?;
-    let after_sibling = text(&fixture.effective.refresh()?);
-    assert!(!after_sibling.contains("sibling linked rule"));
-    assert!(
-        after_sibling.contains("must not be a symlink"),
-        "{after_sibling}"
-    );
+    let sibling = text(&fixture.effective.refresh()?);
+    assert!(!sibling.contains("sibling linked rule"));
+    assert!(sibling.contains("must not be a symlink"), "{sibling}");
 
     // Dangling symlink must also be refused before its target is ever created.
     std::fs::remove_file(fixture.root.join("project/sub/AGENTS.override.md"))?;
@@ -354,11 +353,8 @@ fn skd_project_instructions_refuse_in_scope_sibling_and_dangling_symlinks() -> T
         fixture.root.join("project/sibling/future-target.txt"),
         fixture.root.join("project/sub/AGENTS.md"),
     )?;
-    let after_dangling = text(&fixture.effective.refresh()?);
-    assert!(
-        after_dangling.contains("must not be a symlink"),
-        "{after_dangling}"
-    );
+    let dangling = text(&fixture.effective.refresh()?);
+    assert!(dangling.contains("must not be a symlink"), "{dangling}");
     Ok(())
 }
 
@@ -654,11 +650,8 @@ fn a_session_keeps_its_epochs_base_bytes_and_tools_across_a_rewind() -> TestResu
     let shown = |request: &grapt_provider::ChatGptCodexRequest| {
         let input = format!("{:?}", request.input);
         let base = input.contains("read_lines reads source with line numbers.");
-        (
-            offers(request, "read_lines"),
-            offers(request, "subagent"),
-            base,
-        )
+        let [lines, subagent] = ["read_lines", "subagent"].map(|name| offers(request, name));
+        (lines, subagent, base)
     };
     let current = Fixture::new()?;
     assert_eq!(
@@ -669,11 +662,8 @@ fn a_session_keeps_its_epochs_base_bytes_and_tools_across_a_rewind() -> TestResu
     let legacy = Fixture::new()?;
     let base =
         builtin_epoch::base_for_lens(LensPin::canonical_legacy(HostShell::current_default()));
-    legacy.record(
-        "evt_legacy_baseline",
-        1,
-        vec![held_value("core/base", &base)?],
-    )?;
+    let base = vec![held_value("core/base", &base)?];
+    legacy.record("evt_legacy_baseline", 1, base)?;
     rewind(&current)?;
     rewind(&legacy)?;
     // A rewind clears the instructions but not the epoch either began in.
@@ -742,20 +732,15 @@ fn a_model_switch_moves_an_auto_lens_with_its_guidance_and_date() -> TestResult 
         (4, ModelToolFamily::Gemini, "google@2+sh", "1970-01-05"),
     ] {
         fixture.effective.clock = Arc::new(Day(day));
-        let host = HostShell::PosixSh;
         let choice = auto_lens(family);
         let through = fixture.history().ok().map(|history| history.through);
         let prepared = fixture.effective.refresh_with_catalog(None, None, choice)?;
-        let pin = prepared
-            .tools
-            .lens
-            .effective_pin(&prepared.tools.epoch, host);
+        let tools = &prepared.tools;
+        let pin = tools.lens.effective_pin(&tools.epoch, HostShell::PosixSh);
         assert_eq!(pin.to_string(), lens);
         let shown = text(&prepared);
-        assert!(
-            shown.contains(&format!("Current UTC date: {date}")),
-            "{shown}"
-        );
+        let date = format!("Current UTC date: {date}");
+        assert!(shown.contains(&date), "{shown}");
         let reader = match family {
             ModelToolFamily::Claude => "and Read reads",
             ModelToolFamily::Gemini => "and read_file (Path",
@@ -767,8 +752,7 @@ fn a_model_switch_moves_an_auto_lens_with_its_guidance_and_date() -> TestResult 
         let unmoved = Some(fixture.history()?.through) == through;
         assert_eq!(unmoved, previous == Some(family), "{family:?} on day {day}");
         previous = Some(family);
-        let updates: Vec<_> = prepared.updates.iter().map(epoch_update).collect();
-        let updates = format!("{updates:?}");
+        let updates = format!("{:?}", updates(&prepared));
         assert!(!updates.contains("core/tool-lens"), "{updates}");
     }
     Ok(())
@@ -907,19 +891,18 @@ fn workspace_is_sampled_for_the_next_epoch_without_changing_the_open_one() -> Te
     let warm = refresh(true)?;
     assert_eq!(first.initial, warm.initial);
     assert_eq!(initial, facts()?);
-    assert!(says(warm.next_epoch(true).0, "Git repository: yes"));
-    assert!(!warm.next_epoch(false).1.is_empty());
+    let next = warm.next_prefix(false, PrefixShape::Whole);
+    assert!([warm.next_update(true), &next]
+        .iter()
+        .all(|next| says(next, "Git repository: yes")));
     compact(&fixture, "evt_workspace_compacted", 2_000)?;
     let compacted = refresh(true)?;
     let updated = facts()?;
-    assert!(
-        updated.contains("Git repository: yes") && updated.contains("Root instructions: loaded")
-    );
-    assert_eq!(
-        updated.contains("Sandbox: Linux (bwrap)"),
-        cfg!(target_os = "linux")
-    );
-    assert!(says(&compacted.prefix(false, true), &updated));
+    assert!(updated.contains("Git repository: yes"));
+    assert!(updated.contains("Root instructions: loaded"));
+    let sandboxed = updated.contains("Sandbox: Linux (bwrap)");
+    assert_eq!(sandboxed, cfg!(target_os = "linux"));
+    assert!(says(&compacted.prefix(false, PrefixShape::Whole), &updated));
     Ok(())
 }
 
@@ -947,7 +930,7 @@ fn a_hook_removing_shell_tools_preserves_the_workspace_prefix() -> TestResult {
             |plan| {
                 let plan = plan.with_shell_environment(environment);
                 if filter {
-                    plan.with_hook_tools(|tools| {
+                    plan.with_hook_edit(|_, tools| {
                         tools.retain(|tool| !matches!(tool.name.as_str(), "shell" | "exec_command"))
                     })
                 } else {
@@ -969,17 +952,50 @@ fn a_hook_removing_shell_tools_preserves_the_workspace_prefix() -> TestResult {
     Ok(())
 }
 
+/// SC-REL-11: a Session an earlier Grapt began keeps its warm prefix, byte
+/// for byte, until compaction or a rewind begins its next epoch.
+#[test]
+fn an_open_session_keeps_its_prefix_layout_until_its_next_epoch() -> TestResult {
+    let responses = |plan: &PreparedInstructions| plan.prefix(true, PrefixShape::RuntimeContext);
+    let layered = |plan: &PreparedInstructions| is_layered(&responses(plan)[..]);
+    let compaction = |fixture: &Fixture| compact(fixture, "evt_layout_compacted", 2_000);
+    for boundary in [&compaction as &dyn Fn(&Fixture) -> TestResult, &rewind] {
+        let mut fixture = Fixture::new()?;
+        assert!(layered(&fixture.effective.refresh()?));
+        // What the earlier Grapt left: every source, and no layout record.
+        let layout = key(grapt_session::instruction::PREFIX_LAYOUT_KEY)?;
+        let removed = SourceObservation::Removed { key: layout };
+        fixture.record("evt_earlier_layout", 1_000, vec![removed])?;
+        let earlier = epoch::prepare(fixture.history()?, [None, None, None], &[])?;
+        fixture.reopen("layout-upgrade")?;
+        for _ in 0..2 {
+            let open = fixture.effective.refresh()?;
+            assert!(!layered(&open) && open.updates.is_empty());
+            assert_eq!(responses(&open), earlier.initial);
+            assert_eq!(open.current, earlier.current);
+        }
+        boundary(&fixture)?;
+        let next = fixture.effective.refresh()?;
+        assert!(layered(&next));
+        assert_eq!(responses(&next), responses(&fixture.effective.refresh()?));
+    }
+    Ok(())
+}
+
 const OLD_BASE: &str = "the base an earlier Grapt recorded";
 
-/// An open Session as an earlier Grapt left it: its own base, no surface.
+/// An open Session as an earlier Grapt left it: its own base, no surface and
+/// no prefix layout.
 fn upgraded(choice: LensChoice) -> TestResult<Fixture> {
     let mut fixture = Fixture::new()?;
     fixture.effective.refresh_with_catalog(None, None, choice)?;
-    let base = held_value("core/base", OLD_BASE)?;
-    let workspace = SourceObservation::Removed {
-        key: key("core/workspace")?,
-    };
-    fixture.record("evt_earlier_grapt", 1_000, vec![base, workspace])?;
+    let removed = |name| key(name).map(|key| SourceObservation::Removed { key });
+    let layout = removed(grapt_session::instruction::PREFIX_LAYOUT_KEY)?;
+    let (base, workspace) = (
+        held_value("core/base", OLD_BASE)?,
+        removed("core/workspace")?,
+    );
+    fixture.record("evt_earlier_grapt", 1_000, vec![base, workspace, layout])?;
     fixture.effective.interactive = true;
     Ok(fixture)
 }
@@ -1056,12 +1072,65 @@ fn a_window_attached_after_a_cross_host_resume_waits_for_the_next_epoch() -> Tes
     Ok(())
 }
 
+/// The next epoch of [`upgraded`], still an earlier Grapt's and on the old base.
+fn begun_earlier(choice: LensChoice) -> TestResult<Fixture> {
+    let fixture = upgraded(choice)?;
+    compact(&fixture, "evt_sized_first", 2_000)?;
+    let base = SourceObservation::AvailableForEpoch {
+        key: key("core/base")?,
+        value: InstructionValue::Text(OLD_BASE.to_owned()),
+    };
+    fixture.record("evt_sized_begun", 2_001, vec![base])?;
+    Ok(fixture)
+}
+
+/// Whether the opening closes on one runtime item that holds what names the
+/// directory, day and Session.
+fn is_layered(items: &[CodexInputItem]) -> bool {
+    let place = ["Working directory: ", "Current UTC date: "];
+    let opening = items.iter().map_while(|item| match item {
+        CodexInputItem::Message(item) if item.role.is_instruction() => Some(item),
+        _ => None,
+    });
+    opening.last().is_some_and(|last| {
+        last.role == MessageRole::RuntimeContext
+            && last.content.contains("Session ID: ses_scc_instructions")
+            && place.iter().all(|fact| last.content.contains(fact))
+    })
+}
+
+type SizedModel = (grapt_provider::ProtocolFamily, &'static str, &'static str);
+
+/// The request `fixture` plans for "hello", its encoded bytes, and the bytes
+/// a compaction that left only "hello" is sized with.
+fn sized(
+    fixture: &Fixture,
+    (family, provider, model): SizedModel,
+    durable: bool,
+    configure: impl FnOnce(crate::production::ProductPlan) -> crate::production::ProductPlan,
+) -> TestResult<(grapt_provider::ProviderRequest, u64, u64)> {
+    use crate::continuation::{admission::DiagnosisSlot, DurableContinuation};
+    let slot = DiagnosisSlot::default();
+    let (continuation, _scratch) = DurableContinuation::empty_for_test("sized-epoch")?;
+    let targets = crate::production::tests::projection_targets_for_model(family, provider, model)?;
+    let context = durable.then_some(continuation);
+    let (published, route) = (Default::default(), (family, targets));
+    let request = plan_in(fixture, published, route, context, slot.clone(), configure)?;
+    let history = [CodexInputItem::Message(InputMessage {
+        role: MessageRole::User,
+        content: "hello".into(),
+    })];
+    let sized = slot
+        .rebuilt_wire_bytes(&history)
+        .map_err(|error| format!("{error:?}"))?;
+    let sent = grapt_provider::RequestEncoding::default().wire_bytes(&request)?;
+    Ok((request, sent, sized.ok_or("no recorded request")?))
+}
+
 /// The request a compaction leaves carries what its new epoch takes. The one
 /// before it is sized with that, so what admission accepted still fits.
 #[test]
 fn a_compaction_is_sized_with_what_its_new_epoch_takes() -> TestResult {
-    use crate::continuation::{admission::DiagnosisSlot, DurableContinuation};
-    use crate::production::tests::projection_targets_for_model;
     use grapt_provider::ProtocolFamily::{AnthropicMessages, ChatGptCodex};
     use ModelToolFamily::{Claude, GptCodex};
     let codex = (ChatGptCodex, "openai", "gpt-5-codex");
@@ -1072,53 +1141,59 @@ fn a_compaction_is_sized_with_what_its_new_epoch_takes() -> TestResult {
     let anthropic = lens(LensId::Anthropic, host, Claude);
     // A provider that takes updates keeps the old base beside the new one.
     // The others carry the new one in its place, ahead of the conversation.
-    for ((family, provider, model), choice, durable) in [
+    for (model, choice, durable) in [
         (codex, canonical, true),
         (codex, canonical, false),
         (claude, anthropic, true),
     ] {
-        let fixture = upgraded(choice)?;
-        compact(&fixture, "evt_sized_first", 2_000)?;
-        // An epoch an earlier Grapt began, so its baseline is the old base.
-        let base = SourceObservation::AvailableForEpoch {
-            key: key("core/base")?,
-            value: InstructionValue::Text(OLD_BASE.to_owned()),
-        };
-        fixture.record("evt_sized_begun", 2_001, vec![base])?;
-        let history = [CodexInputItem::Message(InputMessage {
-            role: MessageRole::User,
-            content: "hello".into(),
-        })];
-        let sized = || -> TestResult<(String, u64)> {
-            let slot = DiagnosisSlot::default();
-            let (continuation, _scratch) = DurableContinuation::empty_for_test("sized-epoch")?;
-            let targets = projection_targets_for_model(family, provider, model)?;
-            let context = durable.then_some(continuation);
-            let route = (family, targets);
-            let request = plan_in(
-                &fixture,
-                Default::default(),
-                route,
-                context,
-                slot.clone(),
-                |plan| plan,
-            )?;
-            let bytes = slot
-                .rebuilt_wire_bytes(&history)
-                .map_err(|error| format!("{error:?}"))?;
-            Ok((format!("{request:?}"), bytes.ok_or("no recorded request")?))
-        };
-        let (open, expected) = sized()?;
-        assert!(open.contains(OLD_BASE) && !open.contains("core/surface"));
+        let fixture = begun_earlier(choice)?;
+        let (open, _, expected) = sized(&fixture, model, durable, |plan| plan)?;
+        let shown = says(open.items(), OLD_BASE) && !says(open.items(), SURFACE);
+        assert!(shown && !is_layered(open.items()));
         compact(&fixture, "evt_sized_second", 3_000)?;
-        let (_, actual) = sized()?;
+        let (sent, actual, _) = sized(&fixture, model, durable, |plan| plan)?;
+        assert_eq!(is_layered(sent.items()), model == codex);
         let new = held(&fixture, "core/base")?.ok_or("base")?;
         assert!(new.len() > OLD_BASE.len() + 1_000);
         assert_eq!(held(&fixture, "core/surface")?.as_deref(), Some(SURFACE));
-        assert!(
-            (actual..actual + 200).contains(&expected),
-            "{model} durable {durable}: sized {expected}, sent {actual}"
-        );
+        assert_eq!(expected, actual, "{model:?} durable {durable}: sized, sent");
+    }
+    Ok(())
+}
+
+/// A context hook edits the next epoch's opening as it edits this one's, so
+/// the sizing carries what it added and never less than what it lets through.
+#[test]
+fn a_compaction_is_sized_with_what_a_context_hook_leaves() -> TestResult {
+    const PLACE: &str = "Instruction source core/environment:";
+    let drops: crate::production::HookEdit = |system, _| {
+        system.retain(|part| part["text"].as_str().is_none_or(|t| !t.starts_with(PLACE)));
+    };
+    let adds: crate::production::HookEdit =
+        |system, _| system.push(serde_json::json!({"text":"HOOK RULE"}));
+    let codex = (
+        grapt_provider::ProtocolFamily::ChatGptCodex,
+        "openai",
+        "gpt-5",
+    );
+    let choice = auto_lens(ModelToolFamily::GptCodex);
+    for (older, added) in [(true, false), (true, true), (false, false), (false, true)] {
+        let fixture = begun_earlier(choice)?;
+        if !older {
+            compact(&fixture, "evt_layered", 2_500)?;
+        }
+        let edit = if added { adds } else { drops };
+        let plan = || sized(&fixture, codex, true, |plan| plan.with_hook_edit(edit));
+        plan()?;
+        std::fs::write(fixture.root.join("project/AGENTS.md"), "MID-EPOCH RULE")?;
+        let (open, _, expected) = plan()?;
+        assert_eq!(is_layered(open.items()), !older);
+        assert_eq!(says(open.items(), PLACE), !older || added);
+        compact(&fixture, "evt_hooked", 3_000)?;
+        let (sent, actual, _) = plan()?;
+        assert!(is_layered(sent.items()) && says(sent.items(), "MID-EPOCH RULE"));
+        assert_eq!(says(sent.items(), "HOOK RULE"), added);
+        assert_eq!(expected, actual, "older {older}, added {added}");
     }
     Ok(())
 }
@@ -1151,33 +1226,27 @@ fn epoch_prefix_survives_replacement_removal_and_reopen() -> TestResult {
     let path = fixture.root.join("project/AGENTS.md");
     std::fs::write(&path, "original project rule")?;
     let first = fixture.effective.refresh()?;
-    let source_text = |items: &[CodexInputItem]| {
-        items
-            .iter()
-            .map(|item| match item {
-                CodexInputItem::Message(message) => message.content.clone(),
-                _ => panic!("instruction context contains a non-message"),
-            })
-            .collect::<Vec<_>>()
-    };
     std::fs::write(&path, "replacement project rule")?;
     let changed = fixture.effective.refresh()?;
-    assert_eq!(source_text(&first.initial), source_text(&changed.initial));
+    assert_eq!(first.initial, changed.initial);
+    system_texts(&first.initial);
     assert!(text(&changed).contains("replacement project rule"));
     assert!(!text(&changed).contains("original project rule"));
-    let update = changed.updates.last().ok_or("replacement update missing")?;
-    let tail = source_text(&[epoch_update(update)]).join("\n");
-    assert!(tail.contains("core/instructions replaces its previously supplied value"));
-    assert!(tail.contains("replacement project rule"));
+    let tail = &updates(&changed)[changed.updates.len() - 1..];
+    assert!(says(
+        tail,
+        "core/instructions replaces its previously supplied value"
+    ));
+    assert!(says(tail, "replacement project rule") && system_texts(tail).len() == 1);
     std::fs::remove_file(&path)?;
     let removed = fixture.effective.refresh()?;
-    let update = removed.updates.last().ok_or("removal update missing")?;
-    assert!(source_text(&[epoch_update(update)])
-        .join("\n")
-        .contains("no longer applies"));
+    assert!(says(
+        &updates(&removed)[removed.updates.len() - 1..],
+        "no longer applies"
+    ));
     fixture.reopen("epoch-reopen")?;
     let reopened = fixture.effective.refresh()?;
-    assert_eq!(source_text(&first.initial), source_text(&reopened.initial));
+    assert_eq!(first.initial, reopened.initial);
     assert_eq!(removed.updates, reopened.updates);
     Ok(())
 }
@@ -1196,15 +1265,8 @@ fn cache04_session_partition_uses_typed_identity_without_demoting_system_authori
             prepared.session_context(),
             Some("Session ID: ses_scc_instructions")
         );
-        let prefix = prepared.prefix(epochs, false);
-        let mut text = String::new();
-        for item in prefix {
-            let CodexInputItem::Message(message) = item else {
-                panic!("instruction was not System text")
-            };
-            assert_eq!(message.role, MessageRole::System);
-            text.push_str(&message.content);
-        }
+        let prefix = prepared.prefix(epochs, PrefixShape::WithoutSession);
+        let text = system_texts(&prefix).concat();
         assert!(text.contains("Session ID: quoted repository text"));
         assert!(!text.contains("ses_scc_instructions"));
         let whole = if epochs {
@@ -1212,7 +1274,7 @@ fn cache04_session_partition_uses_typed_identity_without_demoting_system_authori
         } else {
             &prepared.current
         };
-        assert_eq!(&prepared.prefix(epochs, true), whole);
+        assert_eq!(&prepared.prefix(epochs, PrefixShape::Whole), whole);
     }
     Ok(())
 }
@@ -1245,17 +1307,14 @@ fn mcp_tool_epoch_keeps_the_header_and_orders_changes_across_failure_and_reopen(
     let first = fixture.refresh_tools(&original, false)?;
     assert_eq!(first.tools.frozen.as_ref(), Some(&original));
     assert!(first.updates.is_empty());
-    assert!(
-        !text(&first).contains("fixture_lookup"),
-        "header metadata is not repeated in system text"
-    );
+    let repeated = text(&first).contains("fixture_lookup");
+    assert!(!repeated, "header metadata is not repeated in system text");
     let changed = fixture.refresh_tools(&replacement, false)?;
     assert_eq!(changed.tools.frozen.as_ref(), Some(&original));
     assert_eq!(first.initial, changed.initial);
     assert_eq!(changed.updates.len(), 1);
-    let update = changed.updates.first().ok_or("missing catalog update")?;
-    let CodexInputItem::Message(update_text) = epoch_update(update) else {
-        return Err("update must be a message".into());
+    let [(_, CodexInputItem::Message(update_text))] = &changed.update_items()[..] else {
+        return Err("update must be one message".into());
     };
     assert!(update_text.content.contains("MCP catalog update"));
     assert!(update_text.content.contains("new"));
@@ -1283,9 +1342,10 @@ fn mcp_tool_epoch_keeps_the_header_and_orders_changes_across_failure_and_reopen(
     let compacted = fixture.refresh_tools(&[], false)?;
     assert_eq!(compacted.tools.frozen, first.tools.frozen);
     assert!(compacted.updates.is_empty());
+    let carried = says(&compacted.initial, "MCP catalog update");
     assert!(
-        says(&compacted.initial, "MCP catalog update"),
-        "compaction must carry the current catalog into the new epoch baseline"
+        carried,
+        "the new epoch baseline must carry the current catalog"
     );
     let other = Fixture::new()?;
     assert_eq!(
@@ -1311,18 +1371,13 @@ fn production_requests_keep_the_tools_header_after_catalog_failure_and_change() 
     assert_eq!(requests[0].tools, requests[1].tools);
     assert_eq!(requests[0].tools, requests[2].tools);
     assert!(requests[0].tools.contains(&original[0]));
+    let guided = |input: &[_]| says(input, "Use fixture_lookup for exact record identifiers.");
     for request in [&requests[0], &requests[2]] {
-        assert!(says(
-            &request.input,
-            "Use fixture_lookup for exact record identifiers."
-        ));
+        assert!(guided(&request.input));
     }
     // The first server is absent from the live publication even while another
     // server's discovery is incomplete. Its old guidance must be withdrawn.
-    assert!(!says(
-        &requests[1].input,
-        "Use fixture_lookup for exact record identifiers."
-    ));
+    assert!(!guided(&requests[1].input));
     assert!(says(&requests[2].input, "MCP catalog update"));
     // The journal is the owner, so recreating it from durable facts retains the header.
     fixture.reopen("mcp-plan-reopen")?;
@@ -1331,10 +1386,7 @@ fn production_requests_keep_the_tools_header_after_catalog_failure_and_change() 
         Some(original)
     );
     let removed = planned_catalog_request(&fixture, Vec::new(), false)?;
-    assert!(!says(
-        &removed.input,
-        "Use fixture_lookup for exact record identifiers."
-    ));
+    assert!(!guided(&removed.input));
     let current = fixture.refresh_tools(&[], false)?;
     assert!(current.updates.iter().any(|update| update.changes.iter().any(
         |change| matches!(change, grapt_session::instruction::InstructionChange::Removed { key } if key.as_str() == "core/mcp-guidance")
@@ -1349,17 +1401,19 @@ fn first_failed_or_partial_mcp_discovery_recovers_after_reopen() -> TestResult {
         let first_request = planned_catalog_request(&fixture, partial.clone(), true)?;
         assert!(!offers(&first_request, "fixture_lookup"));
         let failed = fixture.refresh_tools(&partial, true)?;
+        let installed = failed.tools.frozen.is_some();
         assert!(
-            failed.tools.frozen.is_none(),
-            "a failed snapshot must never install the Session header"
+            !installed,
+            "a failed snapshot must never install the header"
         );
         assert!(text(&failed).contains("Before the first complete discovery"));
         fixture.reopen("first-failure-reopen")?;
         let complete = catalog(r#"{"type":"object"}"#);
         let recovered_request = planned_catalog_request(&fixture, complete.clone(), false)?;
+        let direct = recovered_request.tools.contains(&complete[0]);
         assert!(
-            recovered_request.tools.contains(&complete[0]),
-            "recovery must offer the direct tool on the existing Session"
+            direct,
+            "recovery must offer the tool on the existing Session"
         );
         let recovered = fixture.refresh_tools(&complete, false)?;
         assert_eq!(recovered.tools.frozen, Some(complete));
@@ -1389,11 +1443,9 @@ async fn sibling_catalogs() -> Result<
         timeouts: mcp::McpTimeouts::default(),
     };
     let pending = ["starting".to_owned()];
-    assert!(
-        crate::execution::project_catalog(&BTreeMap::new(), &pending, false, None)
-            .0
-            .refresh_failed
-    );
+    let empty = BTreeMap::new();
+    let (starting, _) = crate::execution::project_catalog(&empty, &pending, false, None);
+    assert!(starting.refresh_failed);
     let (complete, (published, unavailable)) = registry
         .with_tool_catalog_at(
             "work",
@@ -1492,7 +1544,8 @@ fn stateengine_guidance_and_header_follow_the_same_epoch() -> TestResult {
     assert!(!says(&first.input, "`se "));
     assert!(says(&first.input, "peer initialization"));
     let session = fixture.effective.session.clone();
-    let side = fixture.on_writer(move |inbox| Ok(snapshot(inbox, &session, true)?))?;
+    let side = fixture
+        .on_writer(move |inbox| Ok(snapshot(inbox, &session, PrefixShape::RuntimeContext)?))?;
     assert!(first.input.starts_with(&side) && says(&side, "peer initialization"));
     let mut changed = live.clone();
     changed
@@ -1555,11 +1608,8 @@ fn stateengine_guidance_and_header_follow_the_same_epoch() -> TestResult {
 
 #[test]
 fn stateengine_tracks_the_effective_lens_and_an_upgrade_keeps_the_old_base() -> TestResult {
-    let canonical = lens(
-        LensId::Canonical,
-        HostShell::PosixSh,
-        ModelToolFamily::GptCodex,
-    );
+    use {HostShell::PosixSh, ModelToolFamily::GptCodex};
+    let canonical = lens(LensId::Canonical, PosixSh, GptCodex);
     let fixture = upgraded(canonical)?;
     let mut tools = catalog(r#"{"title":"private peer schema"}"#);
     tools[0].name = "mcp__stateengine__atlas".into();
@@ -1585,22 +1635,17 @@ fn stateengine_tracks_the_effective_lens_and_an_upgrade_keeps_the_old_base() -> 
     let first = plan_published(&fixture, publication("stateengine", tools.clone(), false)?)?;
     assert!(!offers(&first, &tools[0].name));
     let pending = refresh(canonical, &both)?;
-    for items in [pending.next_epoch(true).0, pending.next_epoch(false).1] {
+    let next = pending.next_prefix(false, PrefixShape::Whole);
+    for items in [pending.next_update(true), &next] {
         assert!(says(items, "mcp__stateengine__atlas"));
         assert!(!says(items, "schema") && !says(items, "MCP catalog update"));
     }
     assert_eq!(held(&fixture, "core/base")?.as_deref(), Some(OLD_BASE));
     assert_eq!(held(&fixture, "core/stateengine")?, None);
-    let claude = lens(
-        LensId::Anthropic,
-        HostShell::PosixSh,
-        ModelToolFamily::Claude,
-    );
+    let claude = lens(LensId::Anthropic, PosixSh, ModelToolFamily::Claude);
     let moved = refresh(claude, &both)?;
     assert_eq!(moved.tools.stateengine, Some(tools.clone()));
     assert_eq!(moved.tools.frozen, Some(ordinary));
-    let updates =
-        |plan: &PreparedInstructions| plan.updates.iter().map(epoch_update).collect::<Vec<_>>();
     assert!(!says(&updates(&moved), "MCP catalog update"));
     let changed = refresh(claude, &tools)?;
     assert!(says(
@@ -1608,9 +1653,8 @@ fn stateengine_tracks_the_effective_lens_and_an_upgrade_keeps_the_old_base() -> 
         "Separately pinned tools are unchanged"
     ));
     let guidance = held(&fixture, "core/stateengine")?.ok_or("missing peer")?;
-    assert!(
-        guidance.contains("Glob, Grep, and Read") && guidance.contains("mcp__stateengine__atlas")
-    );
+    assert!(guidance.contains("Glob, Grep, and Read"));
+    assert!(guidance.contains("mcp__stateengine__atlas"));
     fixture
         .effective
         .refresh_with_catalog(Some((&[], false)), None, canonical)?;
@@ -1853,11 +1897,8 @@ fn mid_session_project_memory_error_emits_no_notice_once_recorded() -> TestResul
     fixture.effective.roots.project_memory =
         ProjectMemoryLoad::Unavailable("corrupt MEMORY.md".to_owned());
     let second = fixture.effective.refresh()?;
-    assert!(
-        second.notices.is_empty(),
-        "mid-session memory error must not inject a notice after session start: {:?}",
-        second.notices
-    );
+    let notices = second.notices;
+    assert!(notices.is_empty(), "added after the start: {notices:?}");
     Ok(())
 }
 

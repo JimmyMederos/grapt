@@ -199,7 +199,7 @@ fn selected_definition_keeps_its_prompt_stable_and_refuses_an_unoffered_effect(
             .as_array()
             .into_iter()
             .flatten()
-            .filter(|item| item["role"] == "system")
+            .filter(|item| item["role"] == "developer")
             .cloned()
             .collect::<Vec<_>>()
     };
@@ -427,7 +427,7 @@ fn assert_helper_request(request: &serde_json::Value) -> Result<(), Box<dyn std:
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|item| item["role"] == "system")
+        .filter(|item| item["role"] == "developer")
         .cloned()
         .collect::<Vec<_>>();
     assert!(serde_json::to_string(&system)?

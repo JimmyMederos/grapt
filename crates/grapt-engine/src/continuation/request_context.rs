@@ -263,7 +263,7 @@ pub fn request_with_instructions_recovery<S: ExposedStore>(
         ));
     }
     context.rows.sort_by_key(|(seq, _)| *seq);
-    if context.rows.windows(2).any(|rows| rows[0].0 == rows[1].0) {
+    if repeats_position(&context.rows) {
         return Err("instruction update repeats a conversation position".into());
     }
     let identity = context.identity.clone();
@@ -292,6 +292,20 @@ pub fn request_with_instructions_recovery<S: ExposedStore>(
             .collect();
     }
     Ok((input, identity, protected_from, indices, overlay))
+}
+
+/// Whether two sorted rows claim one position. Only an update's runtime facts
+/// may share one, with the instructions of that same update before them.
+fn repeats_position(rows: &[(u64, CodexInputItem)]) -> bool {
+    let role = |item: &CodexInputItem| match item {
+        CodexInputItem::Message(message) => Some(message.role),
+        _ => None,
+    };
+    rows.windows(2).any(|rows| {
+        rows[0].0 == rows[1].0
+            && (role(&rows[0].1), role(&rows[1].1))
+                != (Some(MessageRole::System), Some(MessageRole::RuntimeContext))
+    })
 }
 
 /// The promoted users through the current input, which must match the

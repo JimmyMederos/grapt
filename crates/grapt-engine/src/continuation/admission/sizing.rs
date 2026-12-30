@@ -134,8 +134,7 @@ pub(super) fn context_bytes(request: &ProviderRequest) -> crate::continuation::r
         .skip_while(|item| {
             matches!(
                 item,
-                CodexInputItem::Message(message)
-                    if message.role == grapt_provider::MessageRole::System
+                CodexInputItem::Message(message) if message.role.is_instruction()
             )
         })
         .map(context_item_sizes)

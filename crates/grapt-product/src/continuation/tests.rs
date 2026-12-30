@@ -419,6 +419,13 @@ impl FixtureGateway {
     }
 }
 
+fn system_text(content: &str) -> CodexInputItem {
+    CodexInputItem::Message(InputMessage {
+        role: MessageRole::System,
+        content: content.to_owned(),
+    })
+}
+
 /// `call`'s projection, read on `gateway`'s writer.
 fn scratch(label: &str) -> Result<Dir, String> {
     Dir::new(&format!("durable-continuation-{label}")).map_err(|error| error.to_string())

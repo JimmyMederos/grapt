@@ -430,22 +430,30 @@ impl DurableContinuation {
         continuation_required: bool,
         updates: &[grapt_session::instruction::InstructionUpdate],
     ) -> Result<(Vec<CodexInputItem>, Option<RequestContextIdentity>, usize), ContextError> {
+        let rendered = (updates.iter())
+            .map(|update| (update.seq, render_epoch_update(update)))
+            .collect();
+        self.request_with_rendered(prompt, continuation_required, rendered)
+    }
+
+    fn request_with_rendered(
+        &self,
+        prompt: &str,
+        continuation_required: bool,
+        updates: Vec<(EventSeq, CodexInputItem)>,
+    ) -> Result<(Vec<CodexInputItem>, Option<RequestContextIdentity>, usize), ContextError> {
         let this = self.clone();
-        let (prompt, updates) = (prompt.to_owned(), updates.to_vec());
+        let prompt = prompt.to_owned();
         on_test_writer(&self.gateway, move |inbox| {
             let redeemer = lock(&this.redeemer).clone();
             let config = this.config(redeemer.as_ref());
-            let rendered_updates: Vec<_> = updates
-                .iter()
-                .map(|update| (update.seq, render_epoch_update(update)))
-                .collect();
             request_context::request_with_instructions(
                 &config,
                 &EngineToolOutputHost,
                 inbox,
                 &prompt,
                 continuation_required,
-                &rendered_updates,
+                &updates,
             )
         })
         .map_err(ContextError::Failed)?

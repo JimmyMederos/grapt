@@ -1510,7 +1510,7 @@ fn read_history_follows_the_tool_list_a_hook_leaves() -> Result<(), String> {
             step,
         );
         if removed {
-            plan.hook_tools = Some(|tools| {
+            plan = plan.with_hook_edit(|_, tools| {
                 tools.retain(|tool| !matches!(tool.name.as_str(), READ_HISTORY_TOOL | "history"))
             });
         }
@@ -2755,9 +2755,9 @@ fn openai_test_policy(allow: Option<&[&str]>) -> crate::permission_preset::Resol
 
 fn openai_plan_tools(
     lens: grapt_types::tool_lens::LensId,
-    policy: crate::permission_preset::ResolvedPolicy,
+    allow: Option<&[&str]>,
     shell_desc: Option<String>,
-    hook: Option<fn(&mut Vec<grapt_provider::ToolDefinition>)>,
+    hook: Option<HookEdit>,
     text_only: bool,
     with_external: bool,
 ) -> Result<
@@ -2795,12 +2795,12 @@ fn openai_plan_tools(
         step,
     )
     .with_tool_lens(grapt_types::tool_lens::LensSelection::Pinned(lens))
-    .with_policy(policy);
+    .with_policy(openai_test_policy(allow));
     if let Some(desc) = shell_desc {
         plan = plan.with_shell_description(desc);
     }
     if let Some(edit) = hook {
-        plan = plan.with_hook_tools(edit);
+        plan = plan.with_hook_edit(edit);
     }
     if text_only {
         plan = plan.text_only();
@@ -2820,7 +2820,7 @@ fn openai_lens_coding_request_retains_shell_when_write_stdin_withheld_or_exec_in
     }
     let (no_stdin, _) = openai_plan_tools(
         LensId::OpenAi,
-        openai_test_policy(Some(&["read", "apply_patch", "exec_command", "shell"])),
+        Some(&["read", "apply_patch", "exec_command", "shell"]),
         None,
         None,
         false,
@@ -2833,13 +2833,13 @@ fn openai_lens_coding_request_retains_shell_when_write_stdin_withheld_or_exec_in
     );
     let (both, _) = openai_plan_tools(
         LensId::OpenAi,
-        openai_test_policy(Some(&[
+        Some(&[
             "read",
             "apply_patch",
             "exec_command",
             "write_stdin",
             "shell",
-        ])),
+        ]),
         None,
         None,
         false,
@@ -2851,7 +2851,7 @@ fn openai_lens_coding_request_retains_shell_when_write_stdin_withheld_or_exec_in
     );
     let (recovered, _) = openai_plan_tools(
         LensId::OpenAi,
-        openai_test_policy(None),
+        None,
         Some("x".repeat(grapt_provider::tool_eligibility::MAX_TOOL_DESCRIPTION_BYTES + 1)),
         None,
         false,
@@ -2865,22 +2865,17 @@ fn openai_lens_coding_request_retains_shell_when_write_stdin_withheld_or_exec_in
 fn openai_post_hook_restores_fallbacks_and_preserves_edits_end_to_end(
 ) -> Result<(), Box<dyn std::error::Error>> {
     use grapt_types::tool_lens::{HostShell, LensId};
-    fn drop_stdin_edit_read(tools: &mut Vec<grapt_provider::ToolDefinition>) {
+    use LensId::{OpenAi, OpenAiShell};
+    let drop_stdin_edit_read: HookEdit = |_, tools| {
         tools.retain(|t| t.name != "write_stdin");
         if let Some(read) = tools.iter_mut().find(|t| t.name == "read") {
             read.description = Some("hook-edited-read".into());
         }
-    }
+    };
     // 1. Half-terminal on openai@1 restores `shell`, preserves hook edit on `read`,
     //    keeps restored built-ins ahead of external tools, and syncs `final_vocab`.
-    let (half, vocab) = openai_plan_tools(
-        LensId::OpenAi,
-        openai_test_policy(None),
-        None,
-        Some(drop_stdin_edit_read),
-        false,
-        true,
-    )?;
+    let (half, vocab) =
+        openai_plan_tools(OpenAi, None, None, Some(drop_stdin_edit_read), false, true)?;
     let shell_pos = half.iter().position(|t| t.name == "shell").ok_or("shell")?;
     let ext_pos = half
         .iter()
@@ -2901,8 +2896,8 @@ fn openai_post_hook_restores_fallbacks_and_preserves_edits_end_to_end(
     // 2. Half-terminal on openai-shell@1 (POSIX) also restores read/glob/grep/list.
     if HostShell::current_default() == HostShell::PosixSh {
         let (shell_arm, _) = openai_plan_tools(
-            LensId::OpenAiShell,
-            openai_test_policy(None),
+            OpenAiShell,
+            None,
             None,
             Some(drop_stdin_edit_read),
             false,
@@ -2915,9 +2910,9 @@ fn openai_post_hook_restores_fallbacks_and_preserves_edits_end_to_end(
     // 3. Post-hook `apply_patch` judge-drop restores `edit`/`write`/`patch` + vocab.
     let (patch_rec, patch_vocab) = openai_plan_tools(
         LensId::OpenAi,
-        openai_test_policy(None),
         None,
-        Some(|tools| {
+        None,
+        Some(|_, tools| {
             if let Some(patch) = tools.iter_mut().find(|t| t.name == "apply_patch") {
                 patch.description = Some(String::new());
             }
@@ -2940,57 +2935,36 @@ fn openai_post_hook_blocks_escalation_intentional_removals_and_policy_bypass(
 ) -> Result<(), Box<dyn std::error::Error>> {
     use coding_request::provider_request::{openai_post_filter_drops, openai_replacement_presence};
     use grapt_types::tool_lens::{HostShell, LensId, LensPin, LensVersion};
-    fn drop_exec_keep_stdin(tools: &mut Vec<grapt_provider::ToolDefinition>) {
-        tools.retain(|t| t.name != "exec_command");
-    }
-    fn drop_exec_corrupt_stdin(tools: &mut Vec<grapt_provider::ToolDefinition>) {
+    use LensId::OpenAi;
+    let drop_exec_keep_stdin: HookEdit = |_, tools| tools.retain(|t| t.name != "exec_command");
+    let drop_exec_corrupt_stdin: HookEdit = |_, tools| {
         tools.retain(|t| t.name != "exec_command");
         if let Some(stdin) = tools.iter_mut().find(|t| t.name == "write_stdin") {
             stdin.description = Some(String::new());
         }
-    }
-    fn drop_both_terminals(tools: &mut Vec<grapt_provider::ToolDefinition>) {
+    };
+    let drop_both_terminals: HookEdit = |_, tools| {
         tools.retain(|t| !matches!(t.name.as_str(), "exec_command" | "write_stdin"));
-    }
-    fn drop_stdin_only(tools: &mut Vec<grapt_provider::ToolDefinition>) {
-        tools.retain(|t| t.name != "write_stdin");
-    }
+    };
+    let drop_stdin_only: HookEdit = |_, tools| tools.retain(|t| t.name != "write_stdin");
     let posix = HostShell::current_default() == HostShell::PosixSh;
     for hook in [
-        drop_exec_keep_stdin as fn(&mut Vec<grapt_provider::ToolDefinition>),
+        drop_exec_keep_stdin,
         drop_exec_corrupt_stdin,
         drop_both_terminals,
     ] {
-        let (tools, vocab) = openai_plan_tools(
-            LensId::OpenAi,
-            openai_test_policy(None),
-            None,
-            Some(hook),
-            false,
-            false,
-        )?;
+        let (tools, vocab) = openai_plan_tools(OpenAi, None, None, Some(hook), false, false)?;
         assert_eq!(tools.iter().any(|t| t.name == "shell"), !posix);
         assert_eq!(vocab.offers_canonical("shell"), !posix);
     }
     // `text_only` suppression must never restore tools.
-    let (text_tools, _) = openai_plan_tools(
-        LensId::OpenAi,
-        openai_test_policy(None),
-        None,
-        Some(drop_stdin_only),
-        true,
-        false,
-    )?;
+    let (text_tools, _) =
+        openai_plan_tools(OpenAi, None, None, Some(drop_stdin_only), true, false)?;
     assert!(text_tools.is_empty());
     // Restricted agent withholding `shell` must never have `shell` restored by hook recovery.
     let (restricted, restricted_vocab) = openai_plan_tools(
         LensId::OpenAi,
-        openai_test_policy(Some(&[
-            "read",
-            "apply_patch",
-            "exec_command",
-            "write_stdin",
-        ])),
+        Some(&["read", "apply_patch", "exec_command", "write_stdin"]),
         None,
         Some(drop_stdin_only),
         false,

@@ -534,10 +534,10 @@ fn assert_child_projection(
         parent_position < task_position,
         "parent context followed the child's task: {text}"
     );
-    let role = if matches!(model, None | Some("claude-haiku-5-5")) {
-        "system"
-    } else {
-        "user"
+    let role = match model {
+        None => "developer",
+        Some("claude-haiku-5-5") => "system",
+        Some(_) => "user",
     };
     let boundary = items
         .iter()
@@ -726,9 +726,14 @@ fn a_three_turn_fork_sends_its_child_only_the_last_three_turns() {
         .filter(|item| item["role"] == "user")
         .filter_map(|item| item["content"].as_str()?.get(..23))
         .filter(|text| {
-            !["<", "Agent operation result", "A helper agent you star"]
-                .iter()
-                .any(|note| text.starts_with(note))
+            ![
+                "<",
+                "Runtime context",
+                "Agent operation result",
+                "A helper agent you star",
+            ]
+            .iter()
+            .any(|note| text.starts_with(note))
         })
         .collect();
     let kept = [FIRST_PARENT, WINDOW_PARENT, WINDOW_TASK].map(|text| &text[..23]);

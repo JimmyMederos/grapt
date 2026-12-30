@@ -2,7 +2,7 @@
 use super::*;
 use grapt_provider::ToolDefinition;
 
-use crate::continuation::admission::OUTPUT_RESERVE;
+use crate::continuation::admission::{NextPrefix, OUTPUT_RESERVE};
 
 /// A fully prepared input and the choices its wire request carries.
 pub(super) struct Shaped<'a> {
@@ -365,11 +365,18 @@ impl ProductPlan {
         force_reasoning_content: bool,
         epochs: bool,
     ) -> &'a [grapt_provider::CodexInputItem] {
-        let (epoch_update, growth) =
-            instructions.map_or((&[][..], &[][..]), |prepared| prepared.next_epoch(epochs));
-        self.admission
-            .diagnosis
-            .record_prefix_growth(growth.to_vec());
+        let shape = PrefixShape::for_family(self.route.family);
+        let (epoch_update, prefix) = instructions
+            .map(|prepared| {
+                let updates = prepared.update_items().into_iter().filter(|_| epochs);
+                let prefix = NextPrefix {
+                    open: prepared.prefix(epochs, shape),
+                    next: prepared.next_prefix(epochs, shape),
+                    absorbed: updates.map(|(_, item)| item).collect(),
+                };
+                (prepared.next_update(epochs), prefix)
+            })
+            .unwrap_or_default();
         self.record_next_tools(
             instructions,
             catalog,
@@ -377,7 +384,8 @@ impl ProductPlan {
             tools,
             usize::from(web_search.is_some()),
         );
-        let mut input = self.instruction_prefix(instructions, false);
+        let mut input = prefix.next.clone();
+        self.admission.diagnosis.record_next_prefix(prefix);
         if let Some(prepared) = instructions {
             input.extend(prepared.notices.iter().cloned());
         }

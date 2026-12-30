@@ -546,6 +546,8 @@ pub(super) fn commit_selection_with_policy(
         let aggregate = AggregateId::Session(fixture.session.clone());
         let event = event.parse::<EventId>().map_err(|e| e.to_string())?;
         fixture.on_writer(move |inbox| {
+            grapt_session::instruction::InstructionService::ensure_tables(inbox.store_mut())
+                .map_err(|e| e.to_string())?;
             let held = inbox.store().held_writers();
             let tx = inbox
                 .store_mut()
@@ -557,7 +559,7 @@ pub(super) fn commit_selection_with_policy(
                 held.token(&aggregate).map_err(|e| e.to_string())?,
                 1_788_220_800_010,
                 grapt_store::compaction::CompactionAttempt::Settled(&descriptor),
-                &mut [],
+                &mut [&mut grapt_session::instruction::InstructionProjector],
             )
             .map_err(|e| e.to_string())?;
             tx.commit().map_err(|e| e.to_string())?.discard();

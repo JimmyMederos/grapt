@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use grapt_provider::{CodexInputItem, InputMessage, MessageRole, ReasoningEffort};
 use grapt_session::inbox::{ExposedStore, Inbox};
+use grapt_session::instruction::{LAYERED_PREFIX, PREFIX_LAYOUT_KEY};
 use grapt_types::{CompactionId, EventSeq};
 
 use super::{summary_messages, summary_prefix, Coverage, SummaryPreparation, SummaryReadError};
@@ -399,7 +400,8 @@ pub fn step_down<S: ExposedStore>(
 /// Whether committing this compaction leaves `InstructionHistory.initial`
 /// (the leading `system` prompt) byte-identical. When active epoch updates
 /// exist, `InstructionProjector` promotes them into `initial`, invalidating
-/// both the KV cache prefix and Anthropic/Bedrock signed thinking replays.
+/// both the KV cache prefix and Anthropic/Bedrock signed thinking replays. So
+/// does the next epoch rearranging a prefix recorded before the layered layout.
 fn instruction_baseline_stable<S: ExposedStore>(
     inbox: &Inbox<S>,
     session: &grapt_types::SessionId,
@@ -422,7 +424,13 @@ fn instruction_baseline_stable<S: ExposedStore>(
     }
     match grapt_session::instruction::InstructionService::history(inbox.store(), session) {
         Ok(None) => true,
-        Ok(Some(history)) => history.updates.is_empty() && history.skipped.is_empty(),
+        Ok(Some(history)) => {
+            history.updates.is_empty()
+                && history.skipped.is_empty()
+                && history.initial.iter().any(|held| {
+                    held.key.as_str() == PREFIX_LAYOUT_KEY && held.value == LAYERED_PREFIX
+                })
+        }
         Err(_) => false,
     }
 }

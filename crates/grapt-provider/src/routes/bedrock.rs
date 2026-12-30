@@ -26,7 +26,7 @@ fn project_messages(input: &[CodexInputItem]) -> Result<(Vec<Value>, Vec<Value>)
     let mut system = Vec::new();
     for item in input {
         if let CodexInputItem::Message(message) = item {
-            if message.role == MessageRole::System && messages.is_empty() {
+            if message.role.is_instruction() && messages.is_empty() {
                 system.push(json!({"text":message.content}));
                 continue;
             }
@@ -49,7 +49,7 @@ fn project_messages(input: &[CodexInputItem]) -> Result<(Vec<Value>, Vec<Value>)
 fn project_item(item: &CodexInputItem) -> Result<Option<(&'static str, Vec<Value>)>, &'static str> {
     let projected = match item {
         CodexInputItem::AssistantResponseStart | CodexInputItem::UserTurnStart => return Ok(None),
-        CodexInputItem::Message(message) if message.role == MessageRole::System => (
+        CodexInputItem::Message(message) if message.role.is_instruction() => (
             "user",
             vec![json!({"text":format!("[System instruction update]\n{}", message.content)})],
         ),

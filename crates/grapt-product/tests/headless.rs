@@ -682,9 +682,10 @@ fn assert_provider_requests(provider: &ProviderFixture) {
         .as_array()
         .unwrap_or_else(|| panic!("first provider input was not an array"));
     let user: Vec<_> = input.iter().filter(|item| item["role"] == "user").collect();
-    assert_eq!(user.len(), 1, "initial request must carry one user message");
+    // The runtime context, then the prompt.
+    assert_eq!(user.len(), 2, "initial request must carry one user message");
     assert_eq!(
-        user[0]["content"], "hello wire",
+        user[1]["content"], "hello wire",
         "live request content drifted before provider"
     );
     assert!(bodies[1].contains("hello live events"));

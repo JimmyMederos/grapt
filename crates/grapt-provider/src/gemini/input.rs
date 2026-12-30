@@ -58,7 +58,7 @@ pub(super) fn project(
                 }
             }
             Item::Message(message) => match message.role {
-                MessageRole::System => {
+                MessageRole::System | MessageRole::RuntimeContext => {
                     if contents.is_empty() {
                         system.push(json!({"text":message.content}));
                     } else {

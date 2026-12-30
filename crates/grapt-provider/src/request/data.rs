@@ -180,8 +180,24 @@ impl From<InputMessage> for CodexInputItem {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MessageRole {
     System,
+    /// Facts about where and when a Session runs, closing the instruction
+    /// prefix of a layered epoch. Responses routes send it as a `user` item
+    /// and its presence makes their instructions `developer` items; every
+    /// other route reads it as [`Self::System`].
+    RuntimeContext,
     User,
     Assistant,
+}
+
+impl MessageRole {
+    /// Whether the harness supplied the message as an instruction or a
+    /// runtime fact, rather than the user or the model.
+    pub fn is_instruction(self) -> bool {
+        match self {
+            Self::System | Self::RuntimeContext => true,
+            Self::User | Self::Assistant => false,
+        }
+    }
 }
 
 /// Anthropic thinking. Anthropic-only by construction — no other

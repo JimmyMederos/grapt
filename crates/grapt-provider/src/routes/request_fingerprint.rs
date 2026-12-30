@@ -83,13 +83,8 @@ impl RequestFingerprint {
         let mut instructions_bytes = bytes("instructions")?
             .checked_add(bytes("system")?)?
             .checked_add(bytes("systemInstruction")?)?;
-        for item in input {
-            if matches!(
-                item.get("role").and_then(Value::as_str),
-                Some("system" | "developer")
-            ) {
-                instructions_bytes = instructions_bytes.checked_add(hash(item)?.1)?;
-            }
+        for item in instruction_items(input) {
+            instructions_bytes = instructions_bytes.checked_add(hash(item)?.1)?;
         }
         // New wire fields participate automatically: no silent comparison hole
         // when another route adds an option. The route's object is bounded.
@@ -236,6 +231,24 @@ impl RequestFingerprint {
             RequestDelta::ComparisonBound
         }
     }
+}
+/// The input items that instruct rather than converse. The user item closing
+/// an opening developer run is that layered prefix's runtime context.
+fn instruction_items(input: &[Value]) -> impl Iterator<Item = &Value> {
+    let is = |item: &Value, name| item.get("role").and_then(Value::as_str) == Some(name);
+    let developer = input
+        .iter()
+        .take_while(|item| is(item, "developer"))
+        .count();
+    input
+        .iter()
+        .enumerate()
+        .filter(move |(index, item)| {
+            is(item, "system")
+                || is(item, "developer")
+                || (developer > 0 && *index == developer && is(item, "user"))
+        })
+        .map(|(_, item)| item)
 }
 #[derive(Default)]
 struct Hasher {

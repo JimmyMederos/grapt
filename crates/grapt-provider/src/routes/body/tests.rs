@@ -867,6 +867,7 @@ fn openai_responses_carries_reasoning_summary_and_encrypted_content_when_variant
 }
 
 mod cache;
+mod layered_prefix;
 mod native_mail;
 
 mod anthropic_search;

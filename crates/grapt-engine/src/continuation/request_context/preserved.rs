@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 
 use grapt_provider::CodexInputItem;
 use grapt_session::inbox::{ExposedStore, Inbox, PromotedMessage};
+use grapt_session::instruction::{InstructionChange, InstructionService, PREFIX_LAYOUT_KEY};
 use grapt_types::EventSeq;
 
 use crate::response_order::ResponseOrder;
@@ -52,7 +53,9 @@ pub(super) fn assemble_if_present<S: ExposedStore>(
     }) else {
         return Ok(None);
     };
-    if has_promoted_instruction_updates(inbox.store(), config.session, context.rewritten_at)? {
+    if has_promoted_instruction_updates(inbox.store(), config.session, context.rewritten_at)?
+        || rearranges_instructions(inbox.store(), config.session)
+    {
         return Ok(None);
     }
     let assembled = assemble_preserved_prefix(
@@ -128,6 +131,30 @@ pub(crate) fn has_promoted_instruction_updates(
         )
         .map_err(|error| ContextError::from(error.to_string()))?;
     Ok(count > 1)
+}
+
+/// Whether the open epoch took another prefix layout than the baseline its
+/// compaction promoted. A Grapt without the layout may have kept a prefix that
+/// this one then sends behind rearranged instructions.
+fn rearranges_instructions(
+    store: &grapt_store::write::EventStore,
+    session: &grapt_types::SessionId,
+) -> bool {
+    let history = match InstructionService::history(store, session) {
+        Ok(Some(history)) => history,
+        Ok(None) => return false,
+        Err(_) => return true,
+    };
+    let promoted = (history.initial.iter())
+        .find(|held| held.key.as_str() == PREFIX_LAYOUT_KEY)
+        .map(|held| held.value.as_str());
+    (history.updates.iter().flat_map(|update| &update.changes))
+        .map(|change| match change {
+            InstructionChange::Value(next) => (&next.key, Some(next.value.as_str())),
+            InstructionChange::Removed { key } => (key, None),
+        })
+        .rfind(|(key, _)| key.as_str() == PREFIX_LAYOUT_KEY)
+        .is_some_and(|(_, taken)| taken != promoted)
 }
 
 /// Reconstruct `[0..prefix_until)` using the exact durable projection rules so
@@ -493,12 +520,7 @@ pub(super) fn merge_overlays<S: ExposedStore>(
         crate::continuation::context_error::push_context(&mut context.rows, bytes, seq, notice)?;
     }
     context.preserved.rows.sort_by_key(|(seq, _)| *seq);
-    if context
-        .preserved
-        .rows
-        .windows(2)
-        .any(|rows| rows[0].0 == rows[1].0)
-    {
+    if super::repeats_position(&context.preserved.rows) {
         return Err("instruction update repeats a conversation position".into());
     }
     Ok(MergedOverlays {

@@ -1,54 +1,55 @@
 //! Model context uses the owner's immutable epoch baseline and ordered deltas.
 //! Copyright 2025 OpenAI (Apache-2.0).
 //! Modified: typed durable instruction keys and sequences replace text matching.
+use super::layout::{entry, message, runtime_context, Marks, PrefixLayout, PrefixShape, SESSION};
 use super::tool_epoch::{CURRENT, FROZEN, STATEENGINE};
 use super::*;
-use grapt_session::instruction::{InstructionChange, InstructionHistory, InstructionUpdate};
+use grapt_session::instruction::{
+    InstructionChange, InstructionHistory, InstructionUpdate, ResolvedInstruction,
+};
+use grapt_types::EventSeq;
 use std::collections::BTreeMap;
-
-fn message(content: String) -> CodexInputItem {
-    CodexInputItem::Message(InputMessage {
-        role: MessageRole::System,
-        content,
-    })
-}
 
 /// What the next instruction epoch adds to a request this one sends, as each
 /// prefix mode carries it. The changes themselves wait for that epoch.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) struct NextEpoch {
     /// The update appended to a baseline that still holds the old values.
     update: Vec<CodexInputItem>,
-    /// By how much each value outgrows the one it replaces in the prefix.
-    growth: Vec<CodexInputItem>,
+    /// The baseline a compaction promotes, which `update` then follows.
+    initial: (Vec<CodexInputItem>, Marks),
+    /// The values it holds once it has taken `update`.
+    current: (Vec<CodexInputItem>, Marks),
 }
 
 impl NextEpoch {
-    fn new(held_back: &[InstructionChange], current: &BTreeMap<InstructionKey, String>) -> Self {
+    fn new(
+        held_back: &[InstructionChange],
+        current: &BTreeMap<InstructionKey, String>,
+        open: PrefixLayout,
+    ) -> Self {
+        // The record itself says nothing to the model, so look before the
+        // filter below drops it.
+        let layout = open.after(held_back);
+        let baseline: Vec<_> = current
+            .iter()
+            .map(|(key, value)| ResolvedInstruction {
+                key: key.clone(),
+                value: value.clone(),
+            })
+            .collect();
+        let mut taken = current.clone();
+        take(&mut taken, held_back);
         let keep = visible(held_back, current);
         let held_back: Vec<_> = held_back
             .iter()
             .filter(|change| keep(change))
             .cloned()
             .collect();
-        if held_back.is_empty() {
-            return Self::default();
-        }
-        let growth = held_back.iter().filter_map(|change| match change {
-            InstructionChange::Value(next) => {
-                let held = current.get(&next.key).map_or(0, String::len);
-                (next.value.len() > held).then(|| {
-                    // Only its size is read, so a cut inside a character
-                    // counts the whole value.
-                    let grown = next.value.get(held..).unwrap_or(&next.value);
-                    message(grown.to_owned())
-                })
-            }
-            InstructionChange::Removed { .. } => None,
-        });
         Self {
-            update: vec![changes(&held_back)],
-            growth: growth.collect(),
+            update: changes(&held_back, layout),
+            initial: initial_messages(&baseline, layout),
+            current: current_messages(&taken, layout),
         }
     }
 }
@@ -60,42 +61,23 @@ pub fn prepare(
     notices: [Option<String>; 3],
     held_back: &[InstructionChange],
 ) -> Result<PreparedInstructions, InstructionsError> {
-    let initial_session_index = history
-        .initial
+    let baseline = history.initial;
+    let mut current: BTreeMap<_, _> = baseline
         .iter()
-        .filter(|instruction| {
-            !instruction.value.is_empty() && !super::tool_epoch::metadata(instruction.key.as_str())
-        })
-        .position(|instruction| instruction.key.as_str() == "session/id");
-    let initial = initial_messages(&history.initial);
-    let mut current: BTreeMap<_, _> = history
-        .initial
-        .into_iter()
-        .map(|instruction| (instruction.key, instruction.value))
+        .map(|instruction| (instruction.key.clone(), instruction.value.clone()))
         .collect();
     let mut updates = Vec::new();
     for mut update in history.updates {
         let keep = visible(&update.changes, &current);
-        for change in &update.changes {
-            match change {
-                InstructionChange::Value(instruction) => {
-                    current.insert(instruction.key.clone(), instruction.value.clone());
-                }
-                InstructionChange::Removed { key } => {
-                    current.remove(key);
-                }
-            }
-        }
+        take(&mut current, &update.changes);
         update.changes.retain(keep);
         if !update.changes.is_empty() {
             updates.push(update);
         }
     }
-    let next_epoch = NextEpoch::new(held_back, &current);
-    let current_session_index = current
-        .iter()
-        .filter(|(key, value)| !value.is_empty() && !super::tool_epoch::metadata(key.as_str()))
-        .position(|(key, _)| key.as_str() == "session/id");
+    let layout = PrefixLayout::recorded(&current);
+    let next_epoch = NextEpoch::new(held_back, &current, layout);
+    let (initial, initial_marks) = initial_messages(&baseline, layout);
     let frozen = current
         .iter()
         .find(|(key, _)| key.as_str() == FROZEN)
@@ -119,35 +101,22 @@ pub fn prepare(
             _ => {}
         }
     }
-    let current_tools = current
-        .iter()
-        .find(|(key, _)| key.as_str() == CURRENT)
-        .map(|(_, value)| value);
-    let tool_update = current_tools
-        .filter(|value| frozen != Some(*value))
-        .map(|value| message(super::tool_epoch::update(value)));
-    let mut bytes = tool_update.as_ref().map_or(0, |item| match item {
-        CodexInputItem::Message(message) => message.content.len(),
-        _ => 0,
-    });
-    let current = current
-        .into_iter()
-        .filter(|(key, value)| !value.is_empty() && !super::tool_epoch::metadata(key.as_str()))
-        .map(|(_, value)| {
+    let (current, current_marks) = current_messages(&current, layout);
+    let mut bytes = 0usize;
+    for item in &current {
+        if let CodexInputItem::Message(message) = item {
             bytes = bytes
-                .checked_add(value.len())
+                .checked_add(message.content.len())
                 .ok_or(InstructionsError::SizeOverflow)?;
-            if bytes > MAX_INSTRUCTION_BYTES {
-                return Err(InstructionsError::EffectiveBound);
-            }
-            Ok(message(value))
-        })
-        .collect::<Result<Vec<_>, InstructionsError>>()?;
-    let mut current = current;
-    current.extend(tool_update);
+        }
+    }
+    if bytes > MAX_INSTRUCTION_BYTES {
+        return Err(InstructionsError::EffectiveBound);
+    }
     Ok(PreparedInstructions {
-        initial_session_index,
-        current_session_index,
+        layout,
+        initial_marks,
+        current_marks,
         standalone_child_context: None,
         next_epoch,
         tools,
@@ -158,11 +127,46 @@ pub fn prepare(
     })
 }
 
+fn take(current: &mut BTreeMap<InstructionKey, String>, changes: &[InstructionChange]) {
+    for change in changes {
+        match change {
+            InstructionChange::Value(instruction) => {
+                current.insert(instruction.key.clone(), instruction.value.clone());
+            }
+            InstructionChange::Removed { key } => {
+                current.remove(key);
+            }
+        }
+    }
+}
+
+/// The effective values, for a prefix that no update follows.
+fn current_messages(
+    current: &BTreeMap<InstructionKey, String>,
+    layout: PrefixLayout,
+) -> (Vec<CodexInputItem>, Marks) {
+    let held = |name| {
+        let mut values = current.iter();
+        values.find(|(key, _)| key.as_str() == name)
+    };
+    let (frozen, tools) = (held(FROZEN), held(CURRENT));
+    let catalog = tools
+        .filter(|(_, tools)| frozen.is_none_or(|(_, frozen)| frozen != *tools))
+        .map(|(_, tools)| message(super::tool_epoch::update(tools)));
+    let sources = current
+        .iter()
+        .filter(|(key, value)| !value.is_empty() && !super::tool_epoch::metadata(key.as_str()))
+        .map(|(key, value)| (key.as_str(), value.clone()))
+        .collect();
+    layout.arrange(sources, catalog)
+}
+
 /// The epoch baseline: each visible instruction as its own system message,
-/// then the tool catalog when it differs from the frozen one.
+/// with the tool catalog when it differs from the frozen one.
 fn initial_messages(
-    initial: &[grapt_session::instruction::ResolvedInstruction],
-) -> Vec<CodexInputItem> {
+    initial: &[ResolvedInstruction],
+    layout: PrefixLayout,
+) -> (Vec<CodexInputItem>, Marks) {
     let initial_frozen = initial
         .iter()
         .find(|instruction| instruction.key.as_str() == FROZEN)
@@ -172,26 +176,23 @@ fn initial_messages(
         .find(|instruction| instruction.key.as_str() == CURRENT)
         .filter(|instruction| Some(&instruction.value) != initial_frozen)
         .map(|instruction| message(super::tool_epoch::update(&instruction.value)));
-    let mut messages: Vec<_> = initial
+    let sources = initial
         .iter()
         .filter(|instruction| {
             !instruction.value.is_empty() && !super::tool_epoch::metadata(instruction.key.as_str())
         })
         .map(|instruction| {
-            if instruction.key.as_str() == "session/id" {
+            let key = instruction.key.as_str();
+            let text = if key == SESSION {
                 // Preserve the original text; native cache projection uses the typed index.
-                message(instruction.value.clone())
+                instruction.value.clone()
             } else {
-                message(format!(
-                    "Instruction source {}:\n{}",
-                    instruction.key.as_str(),
-                    instruction.value
-                ))
-            }
+                format!("Instruction source {key}:\n{}", instruction.value)
+            };
+            (key, text)
         })
         .collect();
-    messages.extend(initial_catalog);
-    messages
+    layout.arrange(sources, initial_catalog)
 }
 
 /// Project held-back changes and journal deltas the same way. During an
@@ -201,12 +202,6 @@ fn visible(
     changes: &[InstructionChange],
     current: &BTreeMap<InstructionKey, String>,
 ) -> impl Fn(&InstructionChange) -> bool {
-    fn entry(change: &InstructionChange) -> (&str, Option<&str>) {
-        match change {
-            InstructionChange::Value(value) => (value.key.as_str(), Some(&value.value)),
-            InstructionChange::Removed { key } => (key.as_str(), None),
-        }
-    }
     let changed = |name| changes.iter().map(entry).find(|(key, _)| *key == name);
     let prior = |name| {
         current
@@ -226,11 +221,19 @@ fn visible(
     }
 }
 
-pub fn update(update: &InstructionUpdate) -> CodexInputItem {
-    changes(&update.changes)
+/// One update as an epoch of `layout` sends it. A layered epoch keeps changed
+/// runtime facts out of its instructions, as its prefix does, and sends them
+/// after; an older one keeps the single System item it was cached under.
+fn changes(changes: &[InstructionChange], layout: PrefixLayout) -> Vec<CodexInputItem> {
+    let (facts, instructions): (Vec<_>, Vec<_>) = changes
+        .iter()
+        .partition(|change| layout.sends_apart(entry(change).0));
+    let instructions = (!instructions.is_empty()).then(|| message(describe(&instructions)));
+    let facts = (!facts.is_empty()).then(|| runtime_context(&describe(&facts)));
+    instructions.into_iter().chain(facts).collect()
 }
 
-fn changes(changes: &[InstructionChange]) -> CodexInputItem {
+fn describe(changes: &[&InstructionChange]) -> String {
     let mut text = String::new();
     for change in changes {
         match change {
@@ -251,33 +254,44 @@ fn changes(changes: &[InstructionChange]) -> CodexInputItem {
             }
         }
     }
-    message(text)
+    text
 }
 
 impl PreparedInstructions {
-    pub fn prefix(&self, epochs: bool, include_session: bool) -> Vec<CodexInputItem> {
-        let (items, index) = if epochs {
-            (&self.initial, self.initial_session_index)
+    pub fn prefix(&self, epochs: bool, shape: PrefixShape) -> Vec<CodexInputItem> {
+        if epochs {
+            shape.project(&self.initial, self.initial_marks)
         } else {
-            (&self.current, self.current_session_index)
-        };
-        items
-            .iter()
-            .enumerate()
-            .filter(|(position, _)| include_session || Some(*position) != index)
-            .map(|(_, item)| item.clone())
-            .collect()
+            shape.project(&self.current, self.current_marks)
+        }
     }
 
-    /// What a request whose prefix is [`Self::prefix`] of `epochs` gains once
-    /// a compaction begins the next epoch, for sizing the request it leaves:
-    /// the update beside its history, then what its prefix grows by.
-    pub fn next_epoch(&self, epochs: bool) -> (&[CodexInputItem], &[CodexInputItem]) {
+    /// What a request gains beside its history once a compaction begins the
+    /// next epoch, for sizing the request it leaves. A prefix that no update
+    /// follows takes those changes in [`Self::next_prefix`] instead.
+    pub fn next_update(&self, epochs: bool) -> &[CodexInputItem] {
         if epochs {
-            (&self.next_epoch.update, &[])
+            &self.next_epoch.update
         } else {
-            (&[], &self.next_epoch.growth)
+            &[]
         }
+    }
+
+    /// [`Self::prefix`] as the next epoch sends it.
+    pub fn next_prefix(&self, epochs: bool, shape: PrefixShape) -> Vec<CodexInputItem> {
+        let next = &self.next_epoch;
+        let (items, marks) = if epochs { &next.initial } else { &next.current };
+        shape.project(items, *marks)
+    }
+
+    /// The open epoch's updates, each item at its update's durable position.
+    pub fn update_items(&self) -> Vec<(EventSeq, CodexInputItem)> {
+        let at = |update: &InstructionUpdate| {
+            let seq = update.seq;
+            let items = changes(&update.changes, self.layout);
+            items.into_iter().map(move |item| (seq, item))
+        };
+        self.updates.iter().flat_map(at).collect()
     }
 
     /// The ancestor's initial identity is part of the inherited wire prefix.
@@ -285,7 +299,7 @@ impl PreparedInstructions {
         if let Some(context) = &self.standalone_child_context {
             return Some(context);
         }
-        match self.initial.get(self.initial_session_index?)? {
+        match self.initial.get(self.initial_marks.session?)? {
             CodexInputItem::Message(message) => Some(&message.content),
             _ => None,
         }
@@ -296,7 +310,7 @@ impl PreparedInstructions {
         if let Some(context) = &self.standalone_child_context {
             return Some(context);
         }
-        match self.current.get(self.current_session_index?)? {
+        match self.current.get(self.current_marks.session?)? {
             CodexInputItem::Message(message) => Some(&message.content),
             _ => None,
         }

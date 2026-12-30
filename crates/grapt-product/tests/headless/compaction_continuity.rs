@@ -307,7 +307,7 @@ fn assert_second_instruction_effective(bodies: &[String]) {
             .unwrap_or_else(|| panic!("request {index} has no input array"));
         let latest = input
             .iter()
-            .filter(|item| item["role"] == "system")
+            .filter(|item| item["role"] == "developer")
             .filter_map(|item| item["content"].as_str())
             .rfind(|text| text.contains(FIRST_INSTRUCTION) || text.contains(SECOND_INSTRUCTION))
             .unwrap_or_else(|| panic!("request {index} lost its project instructions"));

@@ -242,7 +242,7 @@ impl<'a> MessageProjection<'a> {
         message: &'a crate::InputMessage,
         placement: SystemPlacement,
     ) -> Result<Option<(&'static str, Value)>, &'static str> {
-        if message.role == MessageRole::System {
+        if message.role.is_instruction() {
             if self.messages.is_empty() {
                 self.system.push(message.content.as_str());
                 return Ok(None);
@@ -266,7 +266,9 @@ impl<'a> MessageProjection<'a> {
             match message.role {
                 MessageRole::Assistant => "assistant",
                 MessageRole::User => "user",
-                MessageRole::System => return Err("unexpected system message"),
+                MessageRole::System | MessageRole::RuntimeContext => {
+                    return Err("unexpected system message")
+                }
             },
             json!({"type":"text","text":message.content}),
         )))
