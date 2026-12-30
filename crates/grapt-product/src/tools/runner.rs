@@ -74,10 +74,17 @@ impl EditQueue {
 
 impl ToolRunner for PermissionToolRunner {
     fn file_access(&self, tool: &str) -> grapt_runtime::supervisor::FileAccess {
+        use grapt_runtime::supervisor::FileAccess;
         let vocabulary = self.vocabulary_for_call(false);
-        grapt_runtime::supervisor::FileAccess::canonical(
-            vocabulary.canonical_for(tool).unwrap_or(tool),
-        )
+        if let Some(access) = FileAccess::builtin(vocabulary.canonical_for(tool).unwrap_or(tool)) {
+            access
+        } else if self.serves(tool, &vocabulary) {
+            // CodeMode, MCP and plugin calls may run arbitrary file effects.
+            // Only their direct call participates in response ordering.
+            FileAccess::Command
+        } else {
+            FileAccess::Independent
+        }
     }
 
     fn is_composition(&self, tool: &str) -> bool {

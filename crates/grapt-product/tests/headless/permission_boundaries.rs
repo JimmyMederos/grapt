@@ -1087,7 +1087,7 @@ fn same_response_edits_and_checks_follow_file_dependencies(
     fs::write(workspace.path().join("source.txt"), "original")?;
     let config = root.join("grapt.jsonc");
     let mut settings: serde_json::Value = serde_json::from_slice(&fs::read(&config)?)?;
-    let delay = "import json,sys,time; v=json.load(sys.stdin); time.sleep(0.4 if v['tool_use_id']=='call_first' else 0)";
+    let delay = "import json,sys,time; v=json.load(sys.stdin); time.sleep(0.4 if v['tool_use_id'] in ('call_first','call_write') else 0)";
     settings["hook_commands"] = value!({"delay":{"command":[lifecycle_hooks::python()?,"-I","-c",delay],"timeout_ms":10000}});
     settings["hooks"] = value!({"PreToolUse":["delay"]});
     fs::write(config, serde_json::to_vec(&settings)?)?;
@@ -1095,12 +1095,16 @@ fn same_response_edits_and_checks_follow_file_dependencies(
         let args = value!({"path":path,"old_text":old,"new_text":new});
         frame(id, "edit", args)
     };
-    let generate = "sleep 0.3 && printf generated > generated.txt";
+    let generate = "sleep 0.3 && printf generated > generated.txt && printf built > out.txt";
+    let new_file = value!({"path":"new.rs","content":"initial"});
     let calls = edit("call_first", "source.txt", "original", "edited")
         + &frame("call_cat", "shell", value!({"command":"cat source.txt"}))
         + &frame("call_read", "read", value!({"path":"source.txt"}))
         + &frame("call_generate", "shell", value!({"command":generate}))
+        + &frame("call_generated", "read", value!({"path":"out.txt"}))
         + &edit("call_edit", "generated.txt", "generated", "verified")
+        + &frame("call_write", "write", new_file)
+        + &edit("call_update", "new.rs", "initial", "revised")
         + &edit("call_miss", "source.txt", "absent", "wrong")
         + &tool_call(
             "call_final",
@@ -1116,15 +1120,15 @@ fn same_response_edits_and_checks_follow_file_dependencies(
     for (call, expected) in [
         ("call_cat", "edited"),
         ("call_read", "edited"),
+        ("call_generated", "built"),
         ("call_final", "verified"),
     ] {
         let result = output(&provider, call);
         assert!(result.contains(expected), "{call}: {result}");
     }
-    assert_eq!(
-        fs::read_to_string(workspace.path().join("generated.txt"))?,
-        "verified"
-    );
+    for (file, expected) in [("new.rs", "revised"), ("generated.txt", "verified")] {
+        assert_eq!(fs::read_to_string(workspace.path().join(file))?, expected);
+    }
     finish(child, &root);
     Ok(())
 }

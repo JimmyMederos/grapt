@@ -1,30 +1,26 @@
 //! Workspace creation plans and parent refusals.
 use super::*;
+use serde_json::json;
 
 #[test]
-fn missing_read_reports_parent_and_write_creates_it_after_preflight() -> Result<(), String> {
+fn missing_read_reports_parent_and_write_creates_it_after_preflight(
+) -> Result<(), Box<dyn std::error::Error>> {
     let scratch = scratch_dir("missing-file")?;
     let root = &scratch.0;
-    let read = call(
-        root,
-        READ_LINES_TOOL,
-        serde_json::json!({"path":"DIAGNOSIS.md"}),
-    )
-    .err()
-    .ok_or("a missing file was read")?;
+    let args = json!({"path":"DIAGNOSIS.md"});
+    let read = call(root, READ_LINES_TOOL, args)
+        .err()
+        .ok_or("missing file was read")?;
     assert!(
         read.contains("DIAGNOSIS.md not found; nearest existing parent: .")
             && !read.contains("use write"),
         "{read}"
     );
-    let value = serde_json::json!({"path":"a/b/c/file.txt","content":"x"});
+    let value = json!({"path":"a/b/c/file.txt","content":"x"});
     prepare(root, WRITE_TOOL, &input(value.clone())?)?;
     assert!(!root.join("a").exists());
     assert_eq!(call(root, WRITE_TOOL, value)?["created"], true);
-    assert_eq!(
-        std::fs::read(root.join("a/b/c/file.txt")).map_err(|e| e.to_string())?,
-        b"x"
-    );
+    assert_eq!(std::fs::read(root.join("a/b/c/file.txt"))?, b"x");
     Ok(())
 }
 
@@ -42,17 +38,15 @@ fn invalid_parents_are_refused_before_creation() -> Result<(), Box<dyn std::erro
         &"bad/".repeat(66),
         external.path().join("bad/file").to_str().ok_or("utf8")?,
     ] {
-        let args = serde_json::json!({"path":path,"content":"x"});
+        let args = json!({"path":path,"content":"x"});
         assert!(call(root, WRITE_TOOL, args).is_err(), "{path}");
     }
-    assert!(
-        !root.join("bad").exists()
-            && !root.join(".git").exists()
-            && !external.path().join("bad").exists()
-    );
+    assert!(!root.join("bad").exists());
+    assert!(!root.join(".git").exists());
+    assert!(!external.path().join("bad").exists());
     #[cfg(unix)]
     {
-        let args = input(serde_json::json!({"path":"link/new/file","content":"x"}))?;
+        let args = input(json!({"path":"link/new/file","content":"x"}))?;
         let EffectTarget::Coding(target) = prepare(root, WRITE_TOOL, &args)?.target else {
             return Err("write target".into());
         };
@@ -75,7 +69,7 @@ fn an_unreadable_write_parent_keeps_its_cause_unlike_a_missing_one() -> Result<(
     call(
         root,
         WRITE_TOOL,
-        serde_json::json!({"path":"docs/absent/NOTE.md","content":"x"}),
+        json!({"path":"docs/absent/NOTE.md","content":"x"}),
     )?;
     assert!(docs.join("absent/NOTE.md").is_file());
     std::fs::set_permissions(&docs, std::fs::Permissions::from_mode(0o000))
@@ -88,7 +82,7 @@ fn an_unreadable_write_parent_keeps_its_cause_unlike_a_missing_one() -> Result<(
         Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => Some(call(
             root,
             WRITE_TOOL,
-            serde_json::json!({"path":"docs/hidden/NOTE.md","content":"x"}),
+            json!({"path":"docs/hidden/NOTE.md","content":"x"}),
         )),
         _ => None,
     };
@@ -107,5 +101,35 @@ fn an_unreadable_write_parent_keeps_its_cause_unlike_a_missing_one() -> Result<(
         "{denied}"
     );
     assert!(!docs.join("hidden/NOTE.md").exists(), "write leaked");
+    Ok(())
+}
+
+#[test]
+fn patch_preflight_and_partial_write_errors() -> Result<(), Box<dyn std::error::Error>> {
+    let scratch = scratch_dir("parent-errors")?;
+    let root = &scratch.0;
+    let op = json!({"op":"create","path":"missing/file","content":"x"});
+    let ops = json!({"operations":[op]});
+    let error = call(root, PATCH_TOOL, ops).err().ok_or("patch applied")?;
+    assert!(
+        error.contains("parent directory") && error.contains("does not exist"),
+        "{error}"
+    );
+    assert!(!root.join("missing").exists());
+    let args = input(json!({"path":"shared/first/second/file","content":"x"}))?;
+    let EffectTarget::Coding(target) = prepare(root, WRITE_TOOL, &args)?.target else {
+        return Err("write target".into());
+    };
+    std::fs::create_dir(root.join("shared"))?;
+    let file = file_effects::prepare_write(root, &target, &args)?;
+    patch::CREATE_WRITE_FAULT.with(|fault| fault.set(true));
+    let failure = file.run_bytes(root).err().ok_or("write applied")?;
+    let detail = failure.to_string();
+    assert!(detail.contains("injected create write failure"), "{detail}");
+    let patch::PatchError::CreatedParents { paths, .. } = failure else {
+        return Err("missing directory report".into());
+    };
+    let first = PathBuf::from("shared/first");
+    assert_eq!(paths, [first.clone(), first.join("second")]);
     Ok(())
 }

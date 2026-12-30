@@ -132,11 +132,19 @@ impl PreparedFile {
             .to_path_buf();
         let mut progress = patch::Progress::default();
         let mut given_mode = None;
+        let mut created = Vec::new();
         let output = (|| {
             self.verify(root)?;
             if let Check::Create { parents, .. } = &self.check {
                 for directory in parents {
-                    patch::create_parent(root, directory)?;
+                    if patch::create_parent(root, directory)? {
+                        created.push(
+                            directory
+                                .strip_prefix(root)
+                                .unwrap_or(directory)
+                                .to_path_buf(),
+                        );
+                    }
                 }
             }
             let create = matches!(self.check, Check::Create { .. });
@@ -184,7 +192,19 @@ impl PreparedFile {
                 mode
             };
             Ok(self.output)
-        })();
+        })()
+        .map_err(|source| {
+            // A concurrent writer may already rely on a new directory.
+            // Report only our own creations instead of unlinking by name.
+            if created.is_empty() {
+                source
+            } else {
+                PatchError::CreatedParents {
+                    paths: created,
+                    source: Box::new(source),
+                }
+            }
+        });
         let complete = output.is_ok();
         Ok(patch::FileExecution {
             output,

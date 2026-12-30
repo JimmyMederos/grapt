@@ -227,12 +227,22 @@ pub enum FileAccess {
 
 impl FileAccess {
     pub fn canonical(name: &str) -> Self {
-        match name {
+        Self::builtin(name).unwrap_or(Self::Independent)
+    }
+
+    /// Unknown names may be extension routes. Keep these distinct from
+    /// builtins deliberately independent of workspace file operations.
+    pub fn builtin(name: &str) -> Option<Self> {
+        Some(match name {
             "edit" | "write" | "patch" | "apply_patch" | "edit_notebook" => Self::Mutation,
-            "shell" | "exec_command" | "write_stdin" => Self::Command,
-            "read" | "read_lines" | "glob" | "grep" | "list" | "view_image" => Self::Inspection,
-            _ => Self::Independent,
-        }
+            "shell" | "exec_command" | "write_stdin" | "request_sandbox_access" => Self::Command,
+            "read" | "read_lines" | "glob" | "grep" | "list" | "view_image" | "read_notebook"
+            | "read_pdf" | "lsp" => Self::Inspection,
+            "subagent" | "list_agents" | "skill" | "history" | "read_history" | "memory"
+            | "web_fetch" | "interrupt_agent" | "spawn_agent" | "wait_agent" | "update_plan"
+            | "request_user_input" | "send_message" | "followup_task" => Self::Independent,
+            _ => return None,
+        })
     }
 }
 
@@ -247,21 +257,29 @@ struct ResponseOrder {
 
 impl ResponseOrder {
     fn register(&mut self, access: FileAccess) -> Dependencies {
-        let (prior, notify) = match access {
-            FileAccess::Mutation => (&self.commands, Some(&mut self.mutations)),
-            FileAccess::Command => (&self.mutations, Some(&mut self.commands)),
-            FileAccess::Inspection => (&self.mutations, None),
+        // Commands may run together (including terminal interactions).
+        // Mutations and inspections must also see earlier command effects.
+        let prior = match access {
             FileAccess::Independent => return Dependencies::default(),
+            FileAccess::Command => self.mutations.clone(),
+            FileAccess::Mutation | FileAccess::Inspection => self
+                .mutations
+                .iter()
+                .chain(&self.commands)
+                .cloned()
+                .collect(),
+        };
+        let notify = match access {
+            FileAccess::Mutation => Some(&mut self.mutations),
+            FileAccess::Command => Some(&mut self.commands),
+            FileAccess::Inspection | FileAccess::Independent => None,
         };
         let completion = notify.map(|list| {
             let (sender, receiver) = watch::channel(());
             list.push(receiver);
             sender
         });
-        Dependencies {
-            prior: prior.clone(),
-            completion,
-        }
+        Dependencies { prior, completion }
     }
 }
 
@@ -288,6 +306,14 @@ mod tests {
     use std::future::Future;
     use std::task::Poll;
 
+    async fn assert_waiting(mut task: std::pin::Pin<&mut impl Future>) {
+        assert!(
+            std::future::poll_fn(|cx| Poll::Ready(task.as_mut().poll(cx)))
+                .await
+                .is_pending()
+        );
+    }
+
     #[tokio::test]
     async fn waits_for_every_predecessor_and_releases_on_drop() {
         let mut order = ResponseOrder::default();
@@ -295,21 +321,39 @@ mod tests {
         let second = order.register(FileAccess::canonical("apply_patch"));
         let command = order.register(FileAccess::canonical("exec_command"));
         let subsequent = order.register(FileAccess::canonical("patch"));
+        let mut update = std::pin::pin!(second.ready());
         let mut waiting = std::pin::pin!(command.ready());
-        drop(second.ready().await);
-        assert!(matches!(
-            std::future::poll_fn(|cx| Poll::Ready(waiting.as_mut().poll(cx))).await,
-            Poll::Pending
-        ));
-        // Dropping the first call before it even starts still releases the command.
+        assert_waiting(update.as_mut()).await;
+        // Cancelling the first call before it starts releases the next edit.
         drop(first);
+        let updating = update.await;
+        assert_waiting(waiting.as_mut()).await;
+        drop(updating);
         let running = waiting.await;
         let mut edit = std::pin::pin!(subsequent.ready());
-        assert!(matches!(
-            std::future::poll_fn(|cx| Poll::Ready(edit.as_mut().poll(cx))).await,
-            Poll::Pending
-        ));
+        assert_waiting(edit.as_mut()).await;
         drop(running);
         assert!(edit.await.is_some());
+    }
+
+    #[tokio::test]
+    async fn sandbox_and_notebook_wait_for_edits_and_reads_wait_for_commands() {
+        let mut order = ResponseOrder::default();
+        let edit = order.register(FileAccess::canonical("edit")).ready().await;
+        let mut notebook = std::pin::pin!(order
+            .register(FileAccess::canonical("read_notebook"))
+            .ready());
+        let mut sandbox = std::pin::pin!(order
+            .register(FileAccess::canonical("request_sandbox_access"))
+            .ready());
+        assert_waiting(notebook.as_mut()).await;
+        assert_waiting(sandbox.as_mut()).await;
+        drop(edit);
+        assert!(notebook.await.is_none());
+        let command = sandbox.await;
+        let mut read = std::pin::pin!(order.register(FileAccess::canonical("read")).ready());
+        assert_waiting(read.as_mut()).await;
+        drop(command);
+        assert!(read.await.is_none());
     }
 }

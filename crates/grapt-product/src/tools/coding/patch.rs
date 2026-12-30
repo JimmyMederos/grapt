@@ -398,23 +398,24 @@ impl PatchStep {
 }
 
 /// Shared workspace directory creation. A concurrent creator is harmless
-/// only if the resulting component is itself a real directory.
-pub(super) fn create_parent(root: &Path, path: &Path) -> Result<(), PatchError> {
+/// only if the resulting component is itself a real directory. Return true
+/// only for a directory created by this call, for partial-effect reporting.
+pub(super) fn create_parent(root: &Path, path: &Path) -> Result<bool, PatchError> {
     recheck_parent(root, path)?;
     match std::fs::create_dir(path) {
-        Ok(()) => Ok(()),
+        Ok(()) => Ok(true),
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
             let meta = std::fs::symlink_metadata(path)?;
             if meta.is_dir() && !is_link(&meta) {
-                Ok(())
+                Ok(false)
             } else {
                 Err(PatchError::Changed {
-                    what: "write parent",
+                    what: "parent directory",
                     when: "after authorization",
                 })
             }
         }
-        Err(error) => Err(PatchError::io("write parent creation refused")(error)),
+        Err(error) => Err(PatchError::io("parent directory creation refused")(error)),
     }
 }
 
@@ -425,7 +426,15 @@ fn destination(root: &Path, requested: &str) -> Result<PathBuf, PatchError> {
             bound: "256 bytes",
         });
     }
-    create_target(root, requested, false, &[]).map_err(PatchError::from)
+    // Operations-based patches cannot plan new parent directories. This
+    // is a preflight requirement, distinct from a stale write approval.
+    match write_target(root, requested)? {
+        WriteTarget::New(path, missing) => match missing.into_iter().next() {
+            Some(parent) => Err(PatchError::MissingParent(parent)),
+            None => Ok(path),
+        },
+        WriteTarget::Existing(_) => Err(WriteError::TargetExists.into()),
+    }
 }
 
 pub(super) fn source(root: &Path, requested: &str, expected: &str) -> Result<PathBuf, PatchError> {

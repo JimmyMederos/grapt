@@ -12,6 +12,14 @@ pub(in crate::tools) enum PatchError {
     /// A path without the parent directory a step needs.
     #[error("{0} has no parent")]
     NoParent(&'static str),
+    #[error("patch destination parent directory {} does not exist", .0.display())]
+    MissingParent(PathBuf),
+    #[error("{source}. Write created these workspace directories before failing: {paths:?}")]
+    CreatedParents {
+        paths: Vec<PathBuf>,
+        #[source]
+        source: Box<PatchError>,
+    },
     /// A filesystem entry of a kind the step refuses.
     #[error("{what} is {is}")]
     Kind {

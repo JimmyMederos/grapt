@@ -99,18 +99,8 @@ impl<'a> Planner<'a> {
         if relative.file_name().is_none() {
             return Err(PatchError::PathWithoutFilename);
         }
-        let first = relative.components().next().ok_or(PatchError::Kind {
-            what: "patch path",
-            is: "empty",
-        })?;
-        let top = path_text(&self.root.join(first));
         if crate::tools::paths::profile_path(&relative)
-            || crate::tools::paths::instruction_path(&relative)
-            || protected_paths(self.root).iter().any(|protected| {
-                protected
-                    .as_canonical()
-                    .is_some_and(|path| grapt_types::path::same_spelling(path, &top))
-            })
+            || crate::tools::paths::is_protected_write(&relative)
         {
             return Err(PatchError::ProtectedMetadata);
         }
@@ -363,10 +353,7 @@ pub(in crate::tools::coding::patch) fn apply(
     progress: &mut Progress,
 ) -> Result<(), PatchError> {
     match step {
-        PatchStep::MakeDirectory { path } => {
-            recheck_parent(root, path)?;
-            std::fs::create_dir(path).map_err(PatchError::io("patch parent creation refused"))
-        }
+        PatchStep::MakeDirectory { path } => create_parent(root, path).map(|_| ()),
         PatchStep::TextPatchWrite {
             path,
             before_sha256,
