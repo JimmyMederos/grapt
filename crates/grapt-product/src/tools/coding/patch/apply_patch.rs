@@ -36,6 +36,28 @@ pub(in crate::tools) fn prepare(
     Ok(prepare_plan(root, plan(root, input)?))
 }
 
+/// Use the executor's bounded parser, without reading any file contents.
+pub(in crate::tools) fn requested_paths(input: &BoundedToolInput) -> Option<Vec<PathBuf>> {
+    let args: Arguments = decode(input).ok()?;
+    let parsed = parse_patch(args.input.as_str()).ok()?;
+    if parsed.environment_id.is_some() || parsed.hunks.is_empty() {
+        return None;
+    }
+    let mut paths = Vec::new();
+    for hunk in parsed.hunks {
+        match hunk {
+            Hunk::Add { path, .. } | Hunk::Delete { path } => paths.push(path),
+            Hunk::Update {
+                path, move_path, ..
+            } => {
+                paths.push(path);
+                paths.extend(move_path);
+            }
+        }
+    }
+    Some(paths)
+}
+
 pub(super) fn plan(root: &Path, input: &BoundedToolInput) -> Result<PatchPlan, PatchError> {
     let args: Arguments = decode(input)?;
     let parsed = parse_patch(args.input.as_str())?;

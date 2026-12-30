@@ -47,6 +47,24 @@ impl<'de> Deserialize<'de> for PatchOperations {
     }
 }
 
+impl PatchOperations {
+    pub(in crate::tools) fn into_paths(self) -> Vec<PathBuf> {
+        let mut paths = Vec::new();
+        for operation in self.0 {
+            match operation {
+                PatchOperation::Create { path, .. }
+                | PatchOperation::Update { path, .. }
+                | PatchOperation::Delete { path, .. } => paths.push(path.into()),
+                PatchOperation::Rename { from, to, .. } => {
+                    paths.push(from.into());
+                    paths.push(to.into());
+                }
+            }
+        }
+        paths
+    }
+}
+
 impl ProviderFieldSchema for PatchOperations {
     fn provider_schema() -> serde_json::Value {
         serde_json::json!({

@@ -1,5 +1,6 @@
 mod authorize;
 mod dispatch;
+mod mutation_paths;
 mod prepare;
 
 #[cfg(test)]
@@ -85,6 +86,14 @@ impl ToolRunner for PermissionToolRunner {
         } else {
             FileAccess::Independent
         }
+    }
+
+    fn mutation_paths(&self, tool: &str, input: &BoundedToolInput) -> Option<Vec<PathBuf>> {
+        let vocabulary = self.vocabulary_for_call(false);
+        let canonical = vocabulary.canonical_for(tool).unwrap_or(tool);
+        let (decoded, _) =
+            dispatch::decode_direct_input(&vocabulary, canonical, input.clone()).ok()?;
+        mutation_paths::keys(&self.workspace.root, canonical, &decoded)
     }
 
     fn is_composition(&self, tool: &str) -> bool {

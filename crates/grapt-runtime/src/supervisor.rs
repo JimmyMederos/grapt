@@ -127,6 +127,16 @@ pub trait ToolRunner: Send + Sync + 'static {
         FileAccess::canonical(tool)
     }
 
+    /// Lexical targets of a direct mutation, without filesystem access.
+    /// Returning None keeps the call ordered against every other mutation.
+    fn mutation_paths(
+        &self,
+        _tool: &str,
+        _input: &BoundedToolInput,
+    ) -> Option<Vec<std::path::PathBuf>> {
+        None
+    }
+
     /// Trusted composition metadata, never a declaration supplied by a guest.
     fn is_composition(&self, _tool: &str) -> bool {
         false

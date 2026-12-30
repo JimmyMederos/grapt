@@ -10,6 +10,7 @@ use crate::residency::Residency;
 use grapt_provider::{AttemptFragment, ToolExecution};
 use grapt_types::{InterruptionSource, PhysicalAttemptId, ToolCallId};
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use tokio::sync::{mpsc, watch, Semaphore};
@@ -165,7 +166,7 @@ impl<T: ToolRunner> AttemptIo<T> {
             let _completion = tokio::select! {
                 biased;
                 _ = cancel.wait_for(Option::is_some) => return,
-                completion = dependencies.ready() => completion,
+                completion = dependencies.ready(|| tools.mutation_paths(&tool, &input)) => completion,
             };
             // The budget bounds concurrency. The 17th tool waits here.
             let admission = nested.as_ref().map(NestedTools::composition_permits)
@@ -246,13 +247,18 @@ impl FileAccess {
     }
 }
 
+// A reservation starts with unknown paths. A mutation can publish its keys
+// once its arguments finish, even if a later call is already waiting on it.
+// Commands stay unknown. Closing the channel always means the call settled.
+type Targets = Option<Arc<[PathBuf]>>;
+
 /// Snapshot only earlier calls in provider order, before task scheduling
 /// can reorder them. Both lists are bounded by ATTEMPT_TOOL_CALL_LIMIT.
 #[derive(Default)]
 struct ResponseOrder {
     open: BTreeMap<ToolCallId, Dependencies>,
-    mutations: Vec<watch::Receiver<()>>,
-    commands: Vec<watch::Receiver<()>>,
+    mutations: Vec<watch::Receiver<Targets>>,
+    commands: Vec<watch::Receiver<Targets>>,
 }
 
 impl ResponseOrder {
@@ -275,29 +281,57 @@ impl ResponseOrder {
             FileAccess::Inspection | FileAccess::Independent => None,
         };
         let completion = notify.map(|list| {
-            let (sender, receiver) = watch::channel(());
+            let (sender, receiver) = watch::channel(None);
             list.push(receiver);
             sender
         });
-        Dependencies { prior, completion }
+        Dependencies {
+            prior,
+            completion,
+            mutation: matches!(access, FileAccess::Mutation),
+        }
     }
 }
 
 #[derive(Default)]
 struct Dependencies {
-    prior: Vec<watch::Receiver<()>>,
-    completion: Option<watch::Sender<()>>,
+    prior: Vec<watch::Receiver<Targets>>,
+    completion: Option<watch::Sender<Targets>>,
+    mutation: bool,
 }
 
 impl Dependencies {
     /// The task owns the sole sender until it returns or is dropped, including
     /// cancellation while waiting for an earlier call or a concurrency permit.
-    async fn ready(self) -> Option<watch::Sender<()>> {
+    async fn ready(
+        self,
+        paths: impl FnOnce() -> Option<Vec<PathBuf>>,
+    ) -> Option<watch::Sender<Targets>> {
+        let targets: Targets = if self.mutation {
+            paths().filter(|keys| !keys.is_empty()).map(Arc::from)
+        } else {
+            None
+        };
+        if let (Some(sender), Some(keys)) = (&self.completion, &targets) {
+            let _ = sender.send_replace(Some(Arc::clone(keys)));
+        }
         for mut earlier in self.prior {
-            let _closed = earlier.changed().await;
+            // A closed sender also releases the wait, including on invalid
+            // input, refusal or cancellation before the task acquires a permit.
+            let _ = earlier.wait_for(|prior| disjoint(&targets, prior)).await;
         }
         self.completion
     }
+}
+
+fn disjoint(left: &Targets, right: &Targets) -> bool {
+    let (Some(left), Some(right)) = (left, right) else {
+        return false;
+    };
+    // A file can also become a directory (or vice versa) in a patch.
+    !left
+        .iter()
+        .any(|a| right.iter().any(|b| a.starts_with(b) || b.starts_with(a)))
 }
 
 #[cfg(test)]
@@ -321,8 +355,8 @@ mod tests {
         let second = order.register(FileAccess::canonical("apply_patch"));
         let command = order.register(FileAccess::canonical("exec_command"));
         let subsequent = order.register(FileAccess::canonical("patch"));
-        let mut update = std::pin::pin!(second.ready());
-        let mut waiting = std::pin::pin!(command.ready());
+        let mut update = std::pin::pin!(second.ready(|| None));
+        let mut waiting = std::pin::pin!(command.ready(|| None));
         assert_waiting(update.as_mut()).await;
         // Cancelling the first call before it starts releases the next edit.
         drop(first);
@@ -330,7 +364,7 @@ mod tests {
         assert_waiting(waiting.as_mut()).await;
         drop(updating);
         let running = waiting.await;
-        let mut edit = std::pin::pin!(subsequent.ready());
+        let mut edit = std::pin::pin!(subsequent.ready(|| None));
         assert_waiting(edit.as_mut()).await;
         drop(running);
         assert!(edit.await.is_some());
@@ -339,21 +373,46 @@ mod tests {
     #[tokio::test]
     async fn sandbox_and_notebook_wait_for_edits_and_reads_wait_for_commands() {
         let mut order = ResponseOrder::default();
-        let edit = order.register(FileAccess::canonical("edit")).ready().await;
+        let edit = order
+            .register(FileAccess::canonical("edit"))
+            .ready(|| None)
+            .await;
         let mut notebook = std::pin::pin!(order
             .register(FileAccess::canonical("read_notebook"))
-            .ready());
+            .ready(|| None));
         let mut sandbox = std::pin::pin!(order
             .register(FileAccess::canonical("request_sandbox_access"))
-            .ready());
+            .ready(|| None));
         assert_waiting(notebook.as_mut()).await;
         assert_waiting(sandbox.as_mut()).await;
         drop(edit);
         assert!(notebook.await.is_none());
         let command = sandbox.await;
-        let mut read = std::pin::pin!(order.register(FileAccess::canonical("read")).ready());
+        let mut read = std::pin::pin!(order.register(FileAccess::canonical("read")).ready(|| None));
         assert_waiting(read.as_mut()).await;
         drop(command);
         assert!(read.await.is_none());
+    }
+
+    #[tokio::test]
+    async fn interleaved_inputs_release_only_disjoint_mutations() {
+        let mut order = ResponseOrder::default();
+        let first = order.register(FileAccess::Mutation);
+        let other = order.register(FileAccess::Mutation);
+        let same = order.register(FileAccess::Mutation);
+        let mut other = std::pin::pin!(other.ready(|| Some(vec!["other".into()])));
+        assert_waiting(other.as_mut()).await;
+        let first = first.ready(|| Some(vec!["from".into(), "to".into()])).await;
+        let running = other.await;
+        let mut same = std::pin::pin!(same.ready(|| Some(vec!["to".into()])));
+        assert_waiting(same.as_mut()).await;
+        drop(first);
+        let updating = same.await;
+        let command = order.register(FileAccess::Command);
+        let mut command = std::pin::pin!(command.ready(|| None));
+        drop(updating);
+        assert_waiting(command.as_mut()).await;
+        drop(running);
+        assert!(command.await.is_some());
     }
 }
