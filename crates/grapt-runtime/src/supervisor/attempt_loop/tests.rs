@@ -410,6 +410,7 @@ async fn fixture_8_hosted_eof_settles_result_missing_before_attempt_failure() {
     )
     .await;
     assert!(matches!(report.outcome, StepOutcome::Failed { .. }));
+    assert!(!report.diagnostics.calls_settled);
     let facts = &owner.committed;
     let terminal_index = facts.iter().position(|fact| {
         matches!(
@@ -558,6 +559,7 @@ async fn provider_failure_aborts_never_returning_tool_before_attempt_failure() {
         Err(_) => panic!("provider failure waited forever for its local tool"),
     };
     assert!(matches!(report.outcome, StepOutcome::Failed { .. }));
+    assert!(!report.diagnostics.calls_settled);
     let facts = &owner.committed;
     let terminal_index = facts
         .iter()

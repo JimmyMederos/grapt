@@ -166,9 +166,14 @@ impl<L: LocationRuntime> RuntimeDrain<L> {
             .await
             .map_err(|error| failure(format!("step {index} owner preparation failed: {error}")))?;
 
-        let owner = StepSettlementOwner::new(owner, self.gateway.clone(), settlement)
+        let mut owner = StepSettlementOwner::new(owner, self.gateway.clone(), settlement)
             .with_receipts(chain.attempts.receipt_settlement());
-        let (returned, report) = StepDriver::run(
+        owner.recovery = std::mem::take(&mut chain.recovery);
+        let mut policy = policy;
+        if chain.can_continue() {
+            policy.arm_stream_recovery(owner.recovery.drops);
+        }
+        let (mut returned, report) = StepDriver::run(
             step,
             policy,
             &mut chain.attempts,
@@ -178,38 +183,19 @@ impl<L: LocationRuntime> RuntimeDrain<L> {
             cancellation,
         )
         .await;
+        if matches!(report.result, StepResult::Ended { .. })
+            && report.receipts.last().is_some_and(|r| {
+                matches!(r.decision, crate::step::AttemptDecision::ContinueAfterDrop)
+            })
+        {
+            chain.recovery = std::mem::take(&mut returned.recovery);
+            chain.recovery.drops = chain.recovery.drops.saturating_add(1);
+        }
         chain.owner = Some(returned.into_inner());
         chain.steps_run += 1;
         chain.next_step = index.saturating_add(1);
-        // The final attempt's `visible_progress` tracks non-empty closed text
-        // or tool calls, independent of retry visibility (`visible_output`) and
-        // forced durable reasoning flushes.
-        let reasoning_only = is_reasoning_only_truncation(&report);
-        chain
-            .attempts
-            .output_continuation(crate::step::OutputContinuation::Disabled);
-
-        let preserve_failure = match &report.result {
-            StepResult::OwnerRejected { .. } => true,
-            StepResult::Failed { failure } => matches!(
-                failure.reason(),
-                StepTerminalReason::Interrupted { .. } | StepTerminalReason::DurabilityFailure
-            ),
-            StepResult::Ended { .. } | StepResult::AdmissionRefused { .. } => false,
-        };
-        if !preserve_failure {
-            if let Some(budget) = &chain.spend_budget {
-                budget.check()?;
-            }
-        }
-        Self::route_step_result(
-            &mut chain.attempts,
-            &session,
-            index,
-            report,
-            reasoning_only,
-            &mut chain.consecutive_reasoning_only_truncations,
-        )
+        let cancelled = cancel.borrow().is_some();
+        Self::route_step_result(chain, &session, index, report, cancelled)
     }
 
     fn admit_step_budgets(
@@ -267,14 +253,55 @@ impl<L: LocationRuntime> RuntimeDrain<L> {
         Ok(())
     }
 
+    fn check_settled_budget(
+        chain: &ActiveChain<L>,
+        result: &StepResult,
+    ) -> Result<(), CoordinatorError> {
+        let preserve_failure = match result {
+            StepResult::OwnerRejected { .. } => true,
+            StepResult::Failed { failure } => matches!(
+                failure.reason(),
+                StepTerminalReason::Interrupted { .. } | StepTerminalReason::DurabilityFailure
+            ),
+            StepResult::Ended { .. } | StepResult::AdmissionRefused { .. } => false,
+        };
+        if !preserve_failure {
+            if let Some(budget) = &chain.spend_budget {
+                budget.check()?;
+            }
+        }
+        Ok(())
+    }
+
     fn route_step_result(
-        attempts: &mut L::Attempts,
+        chain: &mut ActiveChain<L>,
         session: &SessionId,
         index: u32,
         report: crate::step::StepReport,
-        reasoning_only: bool,
-        consecutive_reasoning_only: &mut u32,
+        cancelled: bool,
     ) -> Result<RunOutcome, CoordinatorError> {
+        // The final attempt's `visible_progress` tracks non-empty closed text
+        // or tool calls, independent of retry visibility (`visible_output`) and
+        // forced durable reasoning flushes.
+        let reasoning_only = is_reasoning_only_truncation(&report);
+        chain
+            .attempts
+            .output_continuation(crate::step::OutputContinuation::Disabled);
+
+        Self::check_settled_budget(chain, &report.result)?;
+        // Only advance after the Step terminal committed successfully.
+        if chain.recovery.drops > 0 {
+            if cancelled {
+                return Ok(RunOutcome::Interrupted);
+            }
+            chain.consecutive_reasoning_only_truncations = 0;
+            chain
+                .attempts
+                .output_continuation(crate::step::OutputContinuation::StreamDrop);
+            return Ok(RunOutcome::Continue);
+        }
+        let consecutive_reasoning_only = &mut chain.consecutive_reasoning_only_truncations;
+        let attempts = &mut chain.attempts;
         let failure = |reason: String| CoordinatorError::Run {
             session: session.as_str().to_owned(),
             reason,

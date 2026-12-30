@@ -14,9 +14,11 @@ struct Fixture {
 }
 
 fn assert_wire(ep: &Endpoint, count: usize, prov: &str, tier: Option<&str>) -> Value {
-    let (acct, model) = match prov {
-        "openai" => ("provider", "gpt-5.6".to_owned()),
-        _ => (prov, format!("fixture-{prov}")),
+    let responses = "/v1/responses";
+    let (acct, model, path) = match prov {
+        "openai" => ("provider", "gpt-5.6".to_owned(), responses),
+        "custom" => (prov, format!("fixture-{prov}"), "/v1/chat/completions"),
+        _ => (prov, format!("fixture-{prov}"), responses),
     };
     let auth = format!("Bearer {acct}-placeholder");
     let reqs: Vec<_> = ep.requests.try_iter().collect();
@@ -24,10 +26,6 @@ fn assert_wire(ep: &Endpoint, count: usize, prov: &str, tier: Option<&str>) -> V
     let cache = reqs
         .first()
         .map_or(Value::Null, |(_, b)| b["prompt_cache_key"].clone());
-    let path = match prov {
-        "custom" => "/v1/chat/completions",
-        _ => "/v1/responses",
-    };
     for (head, body) in reqs {
         assert_eq!(head.uri.path(), path);
         assert_eq!(head.headers["authorization"], auth.as_str());
@@ -43,10 +41,8 @@ fn provider_fallback_respects_attempt_budget_model_compaction_and_partial_output
     let s = Scratch::new()?;
     let dir = provider_profile(&s.0.join("provider"))?;
     let conf = dir.join("service.conf");
-    fs::write(
-        &conf,
-        fs::read_to_string(&conf)? + "prompt_cache_scope=project-key\n",
-    )?;
+    let settings = fs::read_to_string(&conf)? + "prompt_cache_scope=project-key\n";
+    fs::write(conf, settings)?;
     let rt = runtime()?;
     let mut cfg: Value = serde_json::from_slice(&fs::read(dir.join("grapt.jsonc"))?)?;
     let fx: Fixture = serde_json::from_str(include_str!("provider_wire_cases.json"))?;
@@ -108,12 +104,9 @@ fn provider_fallback_respects_attempt_budget_model_compaction_and_partial_output
                 let n = content.iter().filter(|i| i["text"] == txt).count();
                 assert_eq!(n, 1, "{content:?}");
             }
-            let ts: Vec<_> = content
-                .iter()
-                .filter(|i| i["type"] == "tool")
-                .map(|i| &i["state"]["status"])
-                .collect();
-            assert_eq!(ts, [&json!("error")], "{content:?}");
+            let tools = content.iter().filter(|i| i["type"] == "tool");
+            let statuses = tools.map(|i| &i["state"]["status"]);
+            assert!(statuses.eq([&json!("error")]), "{content:?}");
         } else if let Some(prov) = prod {
             let ans = ans.ok_or("fallback")?;
             let want = json!({"providerID": prov, "id": format!("fixture-{prov}")});

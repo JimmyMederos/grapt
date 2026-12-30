@@ -238,6 +238,9 @@ pub struct Diagnostics {
     /// closed text or a tool call), independent of retry visibility or early
     /// reasoning flushes.
     pub visible_progress: bool,
+    /// Every launched call already had a durable terminal when input ended.
+    /// Cleanup of abandoned work cannot retroactively authorize continuation.
+    pub calls_settled: bool,
     /// Whether this attempt was cancelled before finishing naturally.
     pub cancelled: bool,
 }

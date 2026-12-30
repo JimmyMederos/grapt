@@ -16,15 +16,7 @@ const ATTRIBUTION: [(&str, &str); 2] = [
 ];
 
 /// Add the headers the gateway at `base` expects to a compatible chat request.
-pub(super) fn compatible(
-    request: reqwest::RequestBuilder,
-    provider_request: &ProviderRequest,
-    base: &str,
-) -> reqwest::RequestBuilder {
-    let request = match routing_session(provider_request, base) {
-        Some(session) => request.header(SESSION_ROUTING_HEADER, session),
-        None => request,
-    };
+pub(super) fn compatible(request: reqwest::RequestBuilder, base: &str) -> reqwest::RequestBuilder {
     attribution(base)
         .iter()
         .fold(request, |request, (name, value)| {
@@ -32,14 +24,23 @@ pub(super) fn compatible(
         })
 }
 
-/// The Session to send as [`SESSION_ROUTING_HEADER`]: only on a compatible
-/// request to the session-routed gateway, so no other provider learns it.
-fn routing_session<'a>(request: &'a ProviderRequest, base: &str) -> Option<&'a str> {
-    let ProviderRequest::OpenAiCompatible(request) = request else {
-        return None;
-    };
-    let session = request.routing_session.as_ref()?;
-    session_routed(base).then(|| session.session_header())
+/// Only these two session headers participate in routing diagnostics.
+/// The name and value are resolved once, before building the HTTP request.
+pub(super) fn affinity<'a>(
+    request: &'a ProviderRequest,
+    base: &str,
+) -> Option<(&'static str, &'a str)> {
+    match request {
+        ProviderRequest::ChatGptCodex(codex) => Some((
+            "session-id",
+            codex.prompt_cache_key.as_ref()?.session_header(),
+        )),
+        ProviderRequest::OpenAiCompatible(chat) if session_routed(base) => Some((
+            SESSION_ROUTING_HEADER,
+            chat.routing_session.as_ref()?.session_header(),
+        )),
+        _ => None,
+    }
 }
 
 /// Same host rule as the key check's in `grapt-login`; neither crate depends

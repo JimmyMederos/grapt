@@ -299,6 +299,8 @@ mod tests {
             )?;
             Ok(Observation {
                 change,
+                cache_control_changed: None,
+                cache_usage_fields: None,
                 previous: None,
                 body_bytes: None,
                 tools_bytes: None,

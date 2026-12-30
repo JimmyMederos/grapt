@@ -97,6 +97,10 @@ where
     let reader_task = io.spawn_reader(make_reader, fragment_tx);
     state.read_provider(&mut io).await;
 
+    let calls_settled = state
+        .calls
+        .values()
+        .all(|phase| *phase == CallPhase::Settled);
     let mut provider_ending = state.provider_ending();
     let (discarded, post_terminal, timing) = state
         .join_reader(&mut io, reader_task, &mut provider_ending)
@@ -109,7 +113,7 @@ where
     drop(tool_drain);
 
     let outcome = state.settle_attempt(provider_ending).await;
-    let diagnostics = state.diagnostics(&io.shared, discarded, post_terminal);
+    let diagnostics = state.diagnostics(&io.shared, discarded, post_terminal, calls_settled);
     state.report(outcome, diagnostics)
 }
 
@@ -363,6 +367,9 @@ impl<O: AttemptOwner> AttemptState<O> {
         mut fragment: AttemptFragment,
         io: &mut AttemptIo<T>,
     ) -> Result<bool, OwnerError> {
+        let replayed = matches!(&fragment,
+            AttemptFragment::ToolCalled { call, tool, input, execution: ToolExecution::Local, .. }
+            if self.owner.replayed_local_call(call, tool, input));
         if let Some(call) = fragment.call() {
             let hosted = matches!(
                 &fragment,
@@ -392,6 +399,11 @@ impl<O: AttemptOwner> AttemptState<O> {
                 return Ok(true);
             }
         };
+        if replayed {
+            // The original call and result are already in reloaded history.
+            // Validate the stream, but never commit or launch a second call.
+            return Ok(false);
+        }
         if let Some(evidence) = accepted.ignored {
             if let Some(call) = ToolCallId::new(evidence.call.clone()) {
                 self.owner.observe(Observation::IgnoredStraggler {

@@ -97,6 +97,46 @@ async fn anthropic_streams_over_the_wire_with_its_own_headers() {
 }
 
 #[tokio::test]
+async fn marker_positions_and_lifetimes_are_distinct_from_message_edits() -> TestResult {
+    use grapt_types::PromptCacheTtl::{FiveMinutes, OneHour};
+    let fixture = serve(200, &[], vec![claude_hi()]).await;
+    let (observer, samples) = crate::DispatchObserver::bounded(Arc::new(FixedClock(0)));
+    let adapter = adapter(2).with_dispatch(observer);
+    let mut prior = None;
+    for (id, prefix_items, conversation) in [
+        ("att_first", 1, OneHour),
+        ("att_move", 3, OneHour),
+        ("att_ttl", 3, FiveMinutes),
+    ] {
+        let mut attempt = anthropic_input(&fixture, id);
+        let ProviderRequest::AnthropicMessages(chat) = &mut attempt.request else {
+            return Err("route".into());
+        };
+        let mut answer = user("b");
+        answer.role = crate::MessageRole::Assistant;
+        chat.messages = vec![
+            user("a").into(),
+            crate::CodexInputItem::AssistantResponseStart,
+            answer.into(),
+            user("c").into(),
+        ];
+        chat.prompt_cache = crate::AnthropicPromptCache::StablePrefixWithAnchor {
+            conversation,
+            prefix_items,
+        };
+        let fragments = drain(open_fixture(&adapter, attempt).await).await;
+        assert_eq!(finish_of(&fragments), Some(FinishReason::Stop));
+        let fp = samples.try_next()?.request.ok_or("request")?;
+        if let Some(old) = &prior {
+            assert_eq!(fp.compare(old), crate::RequestDelta::Identical);
+            assert!(fp.cache_control_changed(old));
+        }
+        prior = Some(fp);
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_compatible_endpoint_streams_and_carries_a_bearer_token(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let fixture = serve(

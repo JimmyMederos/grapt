@@ -16,13 +16,13 @@
       "status": 200,
       "body": "data: {\"type\":\"response.output_text.delta\",\"item_id\":\"a\",\"delta\":\"wire prefix\"}\n\ndata: {\"type\":\"response.output_text.done\"}\n\ndata: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"function_call\",\"id\":\"item_1\",\"call_id\":\"call_fixture\",\"name\":\"read\"}}\n\ndata: {\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"item_1\",\"delta\":\"{\\\"path\\\":\\\"loopback-read.txt\\\"}\"}\n\ndata: {\"type\":\"response.function_call_arguments.done\",\"item_id\":\"item_1\"}\n\ndata: {\"type\":\"response.output_text.delta\",\"item_id\":\"b\",\"delta\":\"wire partial\"}\n\n",
       "retry_after": null,
-      "disconnect": true
+      "disconnect_delay_ms": 75
     },
     "disconnect": {
       "status": 200,
       "body": "",
       "retry_after": null,
-      "disconnect": true
+      "disconnect_delay_ms": 75
     },
     "unavailable": {
       "status": 503,

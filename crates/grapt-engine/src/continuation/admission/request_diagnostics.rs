@@ -16,6 +16,8 @@ pub(super) struct WireHistory {
 #[derive(Clone)]
 struct Observation {
     change: Option<RequestDelta>,
+    cache_control_changed: Option<bool>,
+    cache_usage_fields: Option<u8>,
     previous: Option<PhysicalAttemptId>,
     body_bytes: Option<usize>,
     tools_bytes: Option<usize>,
@@ -36,7 +38,9 @@ impl Observation {
 
     fn metadata(&self) -> serde_json::Value {
         let (change, index) = match self.change {
-            None => ("unreported", None),
+            // The staged body can exceed the diagnostic byte budget. It
+            // cannot establish either a stable prefix or a mutation.
+            None | Some(RequestDelta::ComparisonBound) => ("comparison_bound", None),
             Some(RequestDelta::FirstObservation) => ("first_observation", None),
             Some(RequestDelta::TargetChanged) => ("target_changed", None),
             Some(RequestDelta::CacheKeyChanged) => ("cache_key_changed", None),
@@ -48,11 +52,12 @@ impl Observation {
             Some(RequestDelta::InputShortened { index }) => ("input_shortened", Some(index)),
             Some(RequestDelta::AppendOnly) => ("append_only", None),
             Some(RequestDelta::Identical) => ("identical", None),
-            Some(RequestDelta::ComparisonBound) => ("comparison_bound", None),
         };
         serde_json::json!({
             "usageWarning": self.usage_warning.map(|warning| serde_json::json!({"field":warning.field_word(),"issue":warning.issue.word()})),
             "cacheRequestChange": change,
+            "cacheControlChanged": self.cache_control_changed,
+            "cacheUsageFields": self.cache_usage_fields,
             "cacheRequestChangedItem": index.map(|index| index.to_string()),
             "cacheRequestPreviousAttempt": self.previous.as_ref().map(PhysicalAttemptId::as_str),
             "cacheRequestBodyBytes": self.body_bytes,
@@ -99,6 +104,17 @@ impl SessionCalibrations {
             }
             history.calls.observe(sample);
             let observation = Observation {
+                cache_control_changed: sample
+                    .request
+                    .as_ref()
+                    .zip(history.previous.as_ref())
+                    .map(|(request, (_, previous))| request.cache_control_changed(previous)),
+                cache_usage_fields: sample
+                    .usage
+                    .iter()
+                    .filter_map(|(_, usage)| usage.cache_fields())
+                    .map(|fields| fields.bits())
+                    .reduce(|a, b| a | b),
                 usage_warning: sample.usage_warning,
                 cache_read_share: call_usage::cache_read_share(sample),
                 change: sample.request.as_ref().map(|request| {

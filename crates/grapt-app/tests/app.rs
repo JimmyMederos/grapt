@@ -12,6 +12,7 @@ mod provider_wire;
 #[path = "app/service_tier.rs"]
 mod service_tier;
 
+use provider_wire::Endpoint;
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
@@ -284,42 +285,63 @@ fn terminal_setup_tui_and_connection_commands_use_one_executable() -> TestResult
     Ok(())
 }
 
+const REPLIES: &str = include_str!("app/launcher_env_replies.json");
+
 #[test]
-fn launcher_env_falls_back_to_scrubbed_child_service_and_terminal() -> TestResult {
-    let raw = include_str!("app/launcher_env_replies.json");
-    let fx: BTreeMap<String, provider_wire::WireReply> = serde_json::from_str(raw)?;
-    let call = fx[if cfg!(windows) { "windows" } else { "unix" }].clone();
-    let (rt, s) = (runtime()?, Scratch::new()?);
-    let ep = rt.block_on(provider_wire::Endpoint::bind([call], fx["done"].clone()))?;
+fn launcher_env_falls_back_to_scrubbed_child_service_and_terminal_after_stream_cut() -> TestResult {
+    let fx: BTreeMap<String, provider_wire::WireReply> = serde_json::from_str(REPLIES)?;
+    let platform = if cfg!(windows) { "windows" } else { "unix" };
+    let rt = runtime()?;
     let a = ("STATEENGINE_OWNER_HUMAN_ID", "human_test");
     let b = ("SECODE_STATEENGINE_ROOT", "/tmp/fake");
     let env = [a, b, ("SECODE_SESSION_ID", "ses_test")];
+    // Cut after the shell result and an incomplete second call. Replaying
+    // the same cut must exhaust the budget without repeating the effect.
+    for (next, count) in [(platform, 5), ("done", 2)] {
+        let s = Scratch::new()?;
+        let ep = rt.block_on(Endpoint::bind([fx[platform].clone()], fx[next].clone()))?;
+        let dir = wire_profile(&s.0.join("wire"), &ep.base, None, true)?;
+        let (d, repo, mut cmd) = (text(&dir)?, s.0.join("repo"), s.command(Path::new(APP)));
+        fs::create_dir(&repo)?;
+        let bypass = ["--dangerously-bypass-permissions", "--jsonl", "check env"];
+        cmd.current_dir(&repo).envs(env);
+        cmd.args(embedded_run(d, &bypass));
+        let (st, o, e) = s.finish(cmd)?;
+        let runs = fs::read_to_string(repo.join("executions.txt"))?;
+        assert_eq!(runs.trim(), "once");
+        let reqs: Vec<_> = ep.requests.try_iter().collect();
+        assert_eq!(reqs.len(), count, "{o}{e}");
+        let bad = ["human_test", "/tmp/fake", "ses_test", "LEAK"];
+        for (_, body) in &reqs[1..] {
+            let items = body["input"].as_array().ok_or("input")?;
+            assert!(items.iter().all(|i| i["call_id"] != "partial"));
+            let mut results = items.iter().filter(|i| i["type"] == "function_call_output");
+            let item = results.next().ok_or("result")?;
+            assert!(results.next().is_none() && item["call_id"] == "c1");
+            let text = item["output"].as_str().ok_or("out")?;
+            assert!(text.contains("ENV_OK=::") && !bad.iter().any(|n| text.contains(n)));
+        }
+        if next == platform {
+            assert!(!st.success(), "{o}{e}");
+            expect_in(&(o + &e), "ProviderFailure { class: Transport }");
+            continue;
+        }
+        assert!(st.success() && o.contains("scrubbed-ok"), "{o}{e}");
+        assert!(!is_hosted(&dir)?);
+        let args = embedded_run(d, &["--ephemeral", "hi"]);
+        let (st, o, e) = s.run_with(APP.as_ref(), &args, &env)?;
+        assert!(st.success() && o.contains("scrubbed-ok"), "{o}{e}");
+        assert!(!e.contains(HOSTED), "{e}");
+    }
+    let s = Scratch::new()?;
     let run = |args: &[&str]| s.run_with(Path::new(APP), args, &env);
-    let dir = wire_profile(&s.0.join("wire"), &ep.base, None, true)?;
-    let (d, repo, mut cmd) = (text(&dir)?, s.0.join("repo"), s.command(Path::new(APP)));
-    fs::create_dir(&repo)?;
-    let bypass = ["--dangerously-bypass-permissions", "--jsonl", "check env"];
-    cmd.current_dir(&repo).envs(env);
-    cmd.args(embedded_run(d, &bypass));
-    let (st, o, e) = s.finish(cmd)?;
-    let ok = st.success() && o.contains("scrubbed-ok") && !is_hosted(&dir)?;
-    assert!(ok, "{o}{e}");
-    let body = ep.requests.try_iter().nth(1).ok_or("tool")?.1;
-    let items = body["input"].as_array().ok_or("in")?;
-    let fco = |i: &&serde_json::Value| i["type"] == "function_call_output";
-    let item = items.iter().find(fco).ok_or("fco")?;
-    let o = item["output"].as_str().ok_or("out")?;
-    let bad = ["human_test", "/tmp/fake", "ses_test", "LEAK"];
-    let ok = o.contains("ENV_OK=::") && !bad.iter().any(|n| o.contains(n));
-    assert!(ok, "{o}");
-    let (st, o, e) = run(&embedded_run(d, &["--ephemeral", "hi"]))?;
-    let ok = st.success() && o.contains("scrubbed-ok") && !e.contains(HOSTED);
-    assert!(ok, "{o}{e}");
     let prof = s.profile()?;
     let p = text(&prof)?;
     let (st, o, e) = run(&["serve", "--service", p, "--port", "0"])?;
-    let ok = !st.success() && e.contains("service startup refused");
-    assert!(ok, "{o}{e}");
+    assert!(
+        !st.success() && e.contains("service startup refused"),
+        "{o}{e}"
+    );
     let (o, e) = s.refused_terminal(&prof, &env)?;
     expect_in(&(o + &e), "Opening repository");
     assert!(!prof.join("serve-ready.json").exists() && !is_hosted(&prof)?);
@@ -336,24 +358,17 @@ fn launcher_env_falls_back_to_scrubbed_child_service_and_terminal() -> TestResul
 #[cfg(target_os = "linux")]
 #[test]
 fn a_second_window_never_asks_to_trust_a_sandbox_placeholder() -> TestResult {
-    let raw = include_str!("app/launcher_env_replies.json");
-    let fx: BTreeMap<String, provider_wire::WireReply> = serde_json::from_str(raw)?;
-    let held = r#"{"command":"touch running; until [ -e release ]; do sleep 0.05; done"}"#;
-    let delta = |text: &str| serde_json::json!({"type":"response.function_call_arguments.delta","item_id":"i1","delta":text});
-    let mut call = fx["unix"].clone();
-    let mut events: Vec<_> = call.body.split("\n\n").map(str::to_owned).collect();
-    events[1] = format!("data: {}", delta(held));
-    call.body = events.join("\n\n");
+    let fx: BTreeMap<String, provider_wire::WireReply> = serde_json::from_str(REPLIES)?;
+    let call = fx["hold"].clone();
     let (rt, s) = (runtime()?, Scratch::new()?);
-    let ep = rt.block_on(provider_wire::Endpoint::bind([call], fx["done"].clone()))?;
+    let ep = rt.block_on(Endpoint::bind([call], fx["done"].clone()))?;
     let dir = wire_profile(&s.0.join("wire"), &ep.base, None, true)?;
     let repo = s.0.join("repo");
     fs::create_dir(&repo)?;
     let mut first = s.command(Path::new(APP));
     let args = ["--dangerously-bypass-permissions", "hold"];
-    first
-        .args(embedded_run(text(&dir)?, &args))
-        .current_dir(&repo);
+    let run = embedded_run(text(&dir)?, &args);
+    first.args(run).current_dir(&repo);
     first.stdout(Stdio::null()).stderr(Stdio::null());
     let mut first = first.spawn()?;
     while !repo.join("running").exists() && first.try_wait()?.is_none() {
@@ -381,11 +396,8 @@ fn a_second_window_never_asks_to_trust_a_sandbox_placeholder() -> TestResult {
 
 fn provider_profile(root: &Path) -> TestResult<PathBuf> {
     fs::create_dir(root)?;
-    let mut git = Command::new("git");
-    assert!(git
-        .args(["init", "--quiet", text(root)?])
-        .status()?
-        .success());
+    let args = ["init", "--quiet", text(root)?];
+    assert!(Command::new("git").args(args).status()?.success());
     let raw = include_str!("app/provider_profile.json");
     for (k, v) in serde_json::from_str::<BTreeMap<String, String>>(raw)? {
         fs::write(root.join(k), v)?;

@@ -23,8 +23,13 @@ pub enum RequestDelta {
     ToolsChanged,
     InstructionsChanged,
     OptionsChanged,
-    InputChanged { index: usize },
-    InputShortened { index: usize },
+    /// First differing item, or MAX_PREFIX_ITEMS as a lower bound for a tail edit.
+    InputChanged {
+        index: usize,
+    },
+    InputShortened {
+        index: usize,
+    },
     AppendOnly,
     Identical,
     ComparisonBound,
@@ -41,6 +46,8 @@ pub struct RequestFingerprint {
     options: Hash,
     input: Hash,
     items: Vec<Hash>,
+    boundary: Option<(u32, Hash)>,
+    markers: Hash,
     count: usize,
     /// Actual compact JSON bytes, not tokens or billing.
     pub body_bytes: usize,
@@ -53,7 +60,17 @@ impl std::fmt::Debug for RequestFingerprint {
     }
 }
 impl RequestFingerprint {
+    #[cfg(test)]
     pub(crate) fn of(body: &Value, target: &[&str], body_bytes: usize) -> Option<Self> {
+        Self::at_boundary(body, target, body_bytes, None)
+    }
+
+    pub(crate) fn at_boundary(
+        body: &Value,
+        target: &[&str],
+        body_bytes: usize,
+        previous: Option<usize>,
+    ) -> Option<Self> {
         if body_bytes > MAX_BYTES + MAX_IMAGE_BYTES {
             return None;
         }
@@ -120,12 +137,8 @@ impl RequestFingerprint {
         } else {
             input.len()
         };
-        let (input_hash, _, input_image_bytes) = if normalize_messages {
-            hash_normalized_messages(input, raw_prefix)?
-        } else {
-            hash_with_images(object.get(input_key)?)?
-        };
-        if body_bytes.saturating_sub(input_image_bytes) > MAX_BYTES {
+        let digest = hash_input(input, raw_prefix, previous)?;
+        if body_bytes.saturating_sub(digest.image_bytes) > MAX_BYTES {
             return None;
         }
         let items = input
@@ -147,7 +160,9 @@ impl RequestFingerprint {
             tools: tools.0,
             instructions,
             options: hash_fields(object, options)?.0,
-            input: input_hash,
+            input: digest.full,
+            boundary: digest.boundary,
+            markers: hash_markers(object)?,
             items,
             count: input.len(),
             body_bytes,
@@ -189,7 +204,18 @@ impl RequestFingerprint {
             },
             prefixes,
             u32::try_from(self.count).ok()?,
-        )
+        )?
+        .with_diagnostics(self.boundary, Some(self.markers))
+    }
+
+    pub(crate) fn input_count(&self) -> usize {
+        self.count
+    }
+
+    /// Independent of semantic equality: a rolling breakpoint can move on
+    /// a valid append, while movement on identical input merits inspection.
+    pub fn cache_control_changed(&self, previous: &Self) -> bool {
+        self.markers != previous.markers
     }
     pub fn compare(&self, previous: &Self) -> RequestDelta {
         if self.target != previous.target {
@@ -225,10 +251,21 @@ impl RequestFingerprint {
         if self.input == previous.input {
             return RequestDelta::Identical;
         }
-        if previous.count <= MAX_ITEMS && self.count > previous.count {
-            RequestDelta::AppendOnly
-        } else {
-            RequestDelta::ComparisonBound
+        if self.count == previous.count {
+            return RequestDelta::InputChanged { index: MAX_ITEMS };
+        }
+        if previous.count <= MAX_ITEMS {
+            return RequestDelta::AppendOnly;
+        }
+        match self.boundary {
+            Some((count, hash)) if count as usize == previous.count => {
+                if hash == previous.input {
+                    RequestDelta::AppendOnly
+                } else {
+                    RequestDelta::InputChanged { index: MAX_ITEMS }
+                }
+            }
+            _ => RequestDelta::ComparisonBound,
         }
     }
 }
@@ -369,10 +406,56 @@ fn hash_normalized_message(value: &Value) -> Option<(Hash, usize, usize)> {
         writer.image_bytes,
     ))
 }
-fn hash_normalized_messages(items: &[Value], raw_prefix: usize) -> Option<(Hash, usize, usize)> {
+struct InputDigest {
+    full: Hash,
+    boundary: Option<(u32, Hash)>,
+    image_bytes: usize,
+}
+
+/// Observe only the locations where the serializers place cache controls.
+/// In particular, do not interpret user JSON or nested tool arguments as
+/// provider options. Include leading instruction markers even though the
+/// semantic digest already preserves those verbatim.
+fn hash_markers(body: &serde_json::Map<String, Value>) -> Option<Hash> {
+    let mut markers = Hasher::default();
+    for section in ["tools", "system", "messages"] {
+        let Some(items) = body.get(section).and_then(Value::as_array) else {
+            continue;
+        };
+        for (index, item) in items.iter().enumerate() {
+            if let Some(marker) = item.get("cache_control") {
+                serde_json::to_writer(&mut markers, &(section, index, marker)).ok()?;
+            }
+            if section == "messages" {
+                if let Some(blocks) = item.get("content").and_then(Value::as_array) {
+                    for (block, value) in blocks.iter().enumerate() {
+                        if let Some(marker) = value.get("cache_control") {
+                            serde_json::to_writer(&mut markers, &(section, index, block, marker))
+                                .ok()?;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Some(markers.hash.finalize().into())
+}
+
+/// The complete array hash doubles as the next request's comparison key.
+/// Close a copy of the running array at the previous count, using the same
+/// serialization as the full digest, including for pre-checkpoint records.
+fn hash_input(items: &[Value], raw_prefix: usize, previous: Option<usize>) -> Option<InputDigest> {
+    let checkpoint = previous
+        .filter(|n| *n < items.len())
+        .unwrap_or_else(|| items.len().saturating_sub(1));
+    let mut boundary = None;
     let mut writer = Hasher::default();
     writer.write_all(b"[").ok()?;
     for (index, item) in items.iter().enumerate() {
+        if index > MAX_ITEMS && index == checkpoint {
+            let hash = writer.hash.clone().chain_update(b"]").finalize().into();
+            boundary = Some((u32::try_from(index).ok()?, hash));
+        }
         if index != 0 {
             writer.write_all(b",").ok()?;
         }
@@ -383,11 +466,11 @@ fn hash_normalized_messages(items: &[Value], raw_prefix: usize) -> Option<(Hash,
         }
     }
     writer.write_all(b"]").ok()?;
-    Some((
-        writer.hash.finalize().into(),
-        writer.bytes,
-        writer.image_bytes,
-    ))
+    Some(InputDigest {
+        full: writer.hash.finalize().into(),
+        boundary,
+        image_bytes: writer.image_bytes,
+    })
 }
 fn write_normalized_message(writer: &mut Hasher, value: &Value) -> io::Result<()> {
     let Some(object) = value.as_object() else {

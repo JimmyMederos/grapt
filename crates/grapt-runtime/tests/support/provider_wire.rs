@@ -17,8 +17,7 @@ pub(crate) struct WireReply {
     pub status: u16,
     pub body: String,
     pub retry_after: Option<String>,
-    #[serde(default)]
-    pub disconnect: bool,
+    pub disconnect_delay_ms: Option<u64>,
 }
 
 pub(crate) struct Endpoint {
@@ -50,10 +49,9 @@ impl Endpoint {
                         respond(reply).map_err(io::Error::other)
                     }
                 });
-                let _ = http1::Builder::new()
-                    .keep_alive(false)
-                    .serve_connection(TokioIo::new(socket), service)
-                    .await;
+                let mut http = http1::Builder::new();
+                http.keep_alive(false);
+                let _ = http.serve_connection(TokioIo::new(socket), service).await;
             }
         });
         Ok(Self {
@@ -76,17 +74,16 @@ fn respond(reply: WireReply) -> hyper::http::Result<Response<Channel<Bytes, io::
     } else {
         "application/json"
     };
-    let mut builder = Response::builder()
-        .status(reply.status)
-        .header("content-type", content_type);
+    let response = Response::builder().status(reply.status);
+    let mut builder = response.header("content-type", content_type);
     if let Some(retry_after) = reply.retry_after {
         builder = builder.header("retry-after", retry_after);
     }
     let (mut sender, stream) = Channel::new(1);
     tokio::spawn(async move {
         let _ = sender.send(Frame::data(Bytes::from(reply.body))).await;
-        if reply.disconnect {
-            tokio::time::sleep(Duration::from_millis(75)).await;
+        if let Some(delay) = reply.disconnect_delay_ms {
+            tokio::time::sleep(Duration::from_millis(delay)).await;
             sender.abort(io::Error::other("fixture disconnected"));
         }
     });

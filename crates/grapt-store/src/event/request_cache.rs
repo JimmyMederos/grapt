@@ -106,11 +106,18 @@ fn parse_hash(value: &Value) -> Result<RequestHash, RequestCacheDecodeError> {
 pub fn encode(fact: &RequestCacheFact) -> Value {
     let fingerprint = fact.fingerprint.as_ref().map(|fp| {
         let c = fp.components();
-        json!({"target":hash_hex(&c.target),"cacheKey":hash_hex(&c.cache_key),
+        let mut value = json!({"target":hash_hex(&c.target),"cacheKey":hash_hex(&c.cache_key),
             "routing":hash_hex(&c.routing),"tools":hash_hex(&c.tools),
             "instructions":hash_hex(&c.instructions),"options":hash_hex(&c.options),
             "input":hash_hex(&c.input),"inputItems":fp.input_items(),
-            "prefixes":fp.prefixes().iter().map(hash_hex).collect::<Vec<_>>()})
+            "prefixes":fp.prefixes().iter().map(hash_hex).collect::<Vec<_>>()});
+        if let Some((count, hash)) = fp.boundary() {
+            value["boundary"] = json!([count, hash_hex(&hash)]);
+        }
+        if let Some(hash) = fp.markers() {
+            value["markers"] = json!(hash_hex(&hash));
+        }
+        value
     });
     json!({"attempt":fact.attempt.as_str(),"step":fact.step.value(),"fingerprint":fingerprint})
 }
@@ -161,7 +168,11 @@ fn decode_core(object: &Map<String, Value>) -> Result<RequestCacheFact, RequestC
     } else {
         let o = raw
             .as_object()
-            .filter(|o| o.len() == 9)
+            .filter(|o| {
+                o.len()
+                    == 9 + usize::from(o.contains_key("boundary"))
+                        + usize::from(o.contains_key("markers"))
+            })
             .ok_or(RequestCacheDecodeError::InvalidFingerprint)?;
         let h = |key| {
             o.get(key)
@@ -181,6 +192,21 @@ fn decode_core(object: &Map<String, Value>) -> Result<RequestCacheFact, RequestC
             .iter()
             .map(parse_hash)
             .collect::<Result<Vec<_>, _>>()?;
+        let markers = o.get("markers").map(parse_hash).transpose()?;
+        let boundary = match o.get("boundary") {
+            None => None,
+            Some(value) => {
+                let pair = value
+                    .as_array()
+                    .filter(|a| a.len() == 2)
+                    .ok_or(RequestCacheDecodeError::InvalidFingerprint)?;
+                let n = pair[0]
+                    .as_u64()
+                    .and_then(|n| u32::try_from(n).ok())
+                    .ok_or(RequestCacheDecodeError::InvalidInputCount)?;
+                Some((n, parse_hash(&pair[1])?))
+            }
+        };
         Some(
             RequestCacheFingerprint::new(
                 RequestComponents {
@@ -195,7 +221,9 @@ fn decode_core(object: &Map<String, Value>) -> Result<RequestCacheFact, RequestC
                 prefixes,
                 count,
             )
-            .ok_or(RequestCacheDecodeError::PrefixCountMismatch)?,
+            .ok_or(RequestCacheDecodeError::PrefixCountMismatch)?
+            .with_diagnostics(boundary, markers)
+            .ok_or(RequestCacheDecodeError::InvalidFingerprint)?,
         )
     };
     Ok(RequestCacheFact {
@@ -317,6 +345,17 @@ mod tests {
         let value = encode(&fact);
         assert_eq!(decode(&value)?, fact);
         assert!(value.to_string().len() < MAX_RECORD_BYTES);
+        let mut extended = fact.clone();
+        extended.fingerprint = fact
+            .fingerprint
+            .clone()
+            .ok_or("missing")?
+            .with_diagnostics(Some((599, [9; 32])), Some([10; 32]));
+        let mut checkpoint = encode(&extended);
+        assert!(checkpoint.to_string().len() < MAX_RECORD_BYTES);
+        assert_eq!(decode(&checkpoint)?, extended);
+        checkpoint["fingerprint"]["boundary"][0] = json!(600);
+        assert!(decode(&checkpoint).is_err());
         let mut invalid = value.clone();
         invalid["fingerprint"]["instructions"] = json!("private message text");
         assert!(decode(&invalid).is_err());

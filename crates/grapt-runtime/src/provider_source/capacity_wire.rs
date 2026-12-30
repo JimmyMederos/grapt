@@ -233,7 +233,7 @@ async fn a_staged_step_keeps_its_idle_budget_after_an_account_cooldown(
         status: 200,
         retry_after: None,
         body: "data: {\"type\":\"response.completed\",\"response\":{}}\n\n".into(),
-        disconnect: false,
+        disconnect_delay_ms: None,
     };
     let refusal = WireReply {
         status: 429,

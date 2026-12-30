@@ -85,18 +85,12 @@ impl ProviderAdapter {
                 // keep our own originator and typed Session identity. Cache
                 // affinity may share a bucket; thread identity never does.
                 let request = match &input.request {
-                    ProviderRequest::ChatGptCodex(codex) => {
-                        let request = match &codex.prompt_cache_key {
-                            Some(key) => request.header("session-id", key.session_header()),
-                            None => request,
-                        };
-                        match codex.turn.thread_id() {
-                            Some(thread) => request
-                                .header("thread-id", thread)
-                                .header("x-client-request-id", thread),
-                            None => request,
-                        }
-                    }
+                    ProviderRequest::ChatGptCodex(codex) => match codex.turn.thread_id() {
+                        Some(thread) => request
+                            .header("thread-id", thread)
+                            .header("x-client-request-id", thread),
+                        None => request,
+                    },
                     _ => request,
                 };
                 request
@@ -110,11 +104,9 @@ impl ProviderAdapter {
                     request
                 }
             }
-            ProtocolFamily::OpenAiCompatible => crate::transport::gateway_headers::compatible(
-                request,
-                &input.request,
-                input.endpoint.base(),
-            ),
+            ProtocolFamily::OpenAiCompatible => {
+                crate::transport::gateway_headers::compatible(request, input.endpoint.base())
+            }
             // The public Responses route and these families send no
             // vendor-specific extra header. Named rather than caught by a
             // wildcard so that adding a family is a compile error here.

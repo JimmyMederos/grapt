@@ -270,6 +270,7 @@ impl<O: AttemptOwner> AttemptState<O> {
         shared: &SharedDiagnostics,
         discarded: usize,
         post_terminal: usize,
+        calls_settled: bool,
     ) -> Diagnostics {
         Diagnostics {
             provider_high_water: shared.provider_high_water.load(Ordering::Relaxed),
@@ -285,6 +286,7 @@ impl<O: AttemptOwner> AttemptState<O> {
             post_terminal_fragments: post_terminal,
             visible_output: self.validator.visible_output() || self.owner.committed_output(),
             visible_progress: self.validator.visible_progress(),
+            calls_settled,
             cancelled: self.ending.is_cancelled(),
         }
     }
