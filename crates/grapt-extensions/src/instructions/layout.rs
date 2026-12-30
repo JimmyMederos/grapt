@@ -269,23 +269,36 @@ mod tests {
         Ok(InstructionChange::Value(held(key, value)?))
     }
 
-    /// Each source holding its own name, with the records beside them, then
-    /// one update's `changes`, and what the epoch holds back.
-    fn epoch_of(
-        baseline_layout: Option<&str>,
-        changes: Vec<InstructionChange>,
-        held_back: &[InstructionChange],
-    ) -> Result<PreparedInstructions, InstructionsError> {
+    /// Each source holding its own name, with the records beside them.
+    fn baseline(layout: Option<&str>) -> Result<Vec<ResolvedInstruction>, InstructionsError> {
         let mut initial = LAYERED
             .iter()
             .map(|key| held(key, key))
             .collect::<Result<Vec<_>, _>>()?;
         initial.push(held("core/tool-lens", "openai@1+sh")?);
         initial.push(held("core/builtin-tool-epoch", "2")?);
-        if let Some(layout) = baseline_layout {
+        if let Some(layout) = layout {
             initial.push(held(PREFIX_LAYOUT_KEY, layout)?);
         }
         initial.sort_by(|a, b| a.key.cmp(&b.key));
+        Ok(initial)
+    }
+
+    /// An epoch begun on [`baseline`], then one update's `changes`, and what
+    /// the epoch holds back.
+    fn epoch_of(
+        layout: Option<&str>,
+        changes: Vec<InstructionChange>,
+        held_back: &[InstructionChange],
+    ) -> Result<PreparedInstructions, InstructionsError> {
+        epoch_on(baseline(layout)?, changes, held_back)
+    }
+
+    fn epoch_on(
+        initial: Vec<ResolvedInstruction>,
+        changes: Vec<InstructionChange>,
+        held_back: &[InstructionChange],
+    ) -> Result<PreparedInstructions, InstructionsError> {
         let update = InstructionUpdate {
             seq: EventSeq::new(9),
             changes,
@@ -492,6 +505,64 @@ mod tests {
             sent(update)[..],
             [(MessageRole::RuntimeContext, _)]
         ));
+        Ok(())
+    }
+
+    /// What a compaction is sized with is what the epoch it begins sends, item
+    /// for item: the values the open epoch replaced, and those it holds back.
+    #[test]
+    fn the_next_prefix_is_what_the_next_epoch_sends() -> TestResult {
+        use PrefixShape::{RuntimeContext, Whole, WithoutSession};
+        let record = || value(PREFIX_LAYOUT_KEY, LAYERED_PREFIX);
+        let gone = |key| {
+            Ok::<_, InstructionsError>(InstructionChange::Removed {
+                key: super::super::key(key)?,
+            })
+        };
+        for (layout, held_back) in [
+            (None, vec![record()?]),
+            (
+                None,
+                vec![
+                    record()?,
+                    value("core/base", "new base")?,
+                    value("core/date", "tomorrow")?,
+                ],
+            ),
+            (
+                None,
+                vec![record()?, gone("core/environment")?, gone("core/surface")?],
+            ),
+            (Some(LAYERED_PREFIX), vec![]),
+            (Some(LAYERED_PREFIX), vec![value("core/date", "tomorrow")?]),
+        ] {
+            for replaced in [None, Some("new rules")] {
+                let changes = replaced.map(|rules| value("core/instructions", rules));
+                let changes: Vec<_> = changes.into_iter().collect::<Result<_, _>>()?;
+                let open = epoch_of(layout, changes, &held_back)?;
+                let mut promoted = baseline(layout)?;
+                for held in &mut promoted {
+                    if let Some(rules) =
+                        replaced.filter(|_| held.key.as_str() == "core/instructions")
+                    {
+                        held.value = rules.to_owned();
+                    }
+                }
+                let next = epoch_on(promoted, held_back.clone(), &[])?;
+                let update: Vec<_> = next
+                    .update_items()
+                    .into_iter()
+                    .map(|(_, item)| item)
+                    .collect();
+                for shape in [RuntimeContext, Whole, WithoutSession] {
+                    for epochs in [true, false] {
+                        assert_eq!(open.next_prefix(epochs, shape), next.prefix(epochs, shape));
+                        let expected = if epochs { &update[..] } else { &[] };
+                        assert_eq!(open.next_epoch(epochs, shape).0, expected);
+                    }
+                }
+            }
+        }
         Ok(())
     }
 }

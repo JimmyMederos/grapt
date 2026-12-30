@@ -281,10 +281,8 @@ fn skd_oversized_instructions_are_unavailable_not_truncated() -> TestResult {
     let after = text(&fixture.effective.refresh()?);
     assert!(after.contains("last good rule"));
     assert!(after.contains("bounded regular file"));
-    assert!(
-        !after.contains(&"x".repeat(1024)),
-        "an oversized file leaked into the request"
-    );
+    let leaked = after.contains(&"x".repeat(1024));
+    assert!(!leaked, "an oversized file leaked into the request");
     Ok(())
 }
 
@@ -345,12 +343,9 @@ fn skd_project_instructions_refuse_in_scope_sibling_and_dangling_symlinks() -> T
         fixture.root.join("project/sibling/real-rules.txt"),
         fixture.root.join("project/sub/AGENTS.override.md"),
     )?;
-    let after_sibling = text(&fixture.effective.refresh()?);
-    assert!(!after_sibling.contains("sibling linked rule"));
-    assert!(
-        after_sibling.contains("must not be a symlink"),
-        "{after_sibling}"
-    );
+    let sibling = text(&fixture.effective.refresh()?);
+    assert!(!sibling.contains("sibling linked rule"));
+    assert!(sibling.contains("must not be a symlink"), "{sibling}");
 
     // Dangling symlink must also be refused before its target is ever created.
     std::fs::remove_file(fixture.root.join("project/sub/AGENTS.override.md"))?;
@@ -358,11 +353,8 @@ fn skd_project_instructions_refuse_in_scope_sibling_and_dangling_symlinks() -> T
         fixture.root.join("project/sibling/future-target.txt"),
         fixture.root.join("project/sub/AGENTS.md"),
     )?;
-    let after_dangling = text(&fixture.effective.refresh()?);
-    assert!(
-        after_dangling.contains("must not be a symlink"),
-        "{after_dangling}"
-    );
+    let dangling = text(&fixture.effective.refresh()?);
+    assert!(dangling.contains("must not be a symlink"), "{dangling}");
     Ok(())
 }
 
@@ -658,11 +650,8 @@ fn a_session_keeps_its_epochs_base_bytes_and_tools_across_a_rewind() -> TestResu
     let shown = |request: &grapt_provider::ChatGptCodexRequest| {
         let input = format!("{:?}", request.input);
         let base = input.contains("read_lines reads source with line numbers.");
-        (
-            offers(request, "read_lines"),
-            offers(request, "subagent"),
-            base,
-        )
+        let [lines, subagent] = ["read_lines", "subagent"].map(|name| offers(request, name));
+        (lines, subagent, base)
     };
     let current = Fixture::new()?;
     assert_eq!(
@@ -673,11 +662,8 @@ fn a_session_keeps_its_epochs_base_bytes_and_tools_across_a_rewind() -> TestResu
     let legacy = Fixture::new()?;
     let base =
         builtin_epoch::base_for_lens(LensPin::canonical_legacy(HostShell::current_default()));
-    legacy.record(
-        "evt_legacy_baseline",
-        1,
-        vec![held_value("core/base", &base)?],
-    )?;
+    let base = vec![held_value("core/base", &base)?];
+    legacy.record("evt_legacy_baseline", 1, base)?;
     rewind(&current)?;
     rewind(&legacy)?;
     // A rewind clears the instructions but not the epoch either began in.
@@ -746,20 +732,15 @@ fn a_model_switch_moves_an_auto_lens_with_its_guidance_and_date() -> TestResult 
         (4, ModelToolFamily::Gemini, "google@2+sh", "1970-01-05"),
     ] {
         fixture.effective.clock = Arc::new(Day(day));
-        let host = HostShell::PosixSh;
         let choice = auto_lens(family);
         let through = fixture.history().ok().map(|history| history.through);
         let prepared = fixture.effective.refresh_with_catalog(None, None, choice)?;
-        let pin = prepared
-            .tools
-            .lens
-            .effective_pin(&prepared.tools.epoch, host);
+        let tools = &prepared.tools;
+        let pin = tools.lens.effective_pin(&tools.epoch, HostShell::PosixSh);
         assert_eq!(pin.to_string(), lens);
         let shown = text(&prepared);
-        assert!(
-            shown.contains(&format!("Current UTC date: {date}")),
-            "{shown}"
-        );
+        let date = format!("Current UTC date: {date}");
+        assert!(shown.contains(&date), "{shown}");
         let reader = match family {
             ModelToolFamily::Claude => "and Read reads",
             ModelToolFamily::Gemini => "and read_file (Path",
@@ -915,13 +896,10 @@ fn workspace_is_sampled_for_the_next_epoch_without_changing_the_open_one() -> Te
     compact(&fixture, "evt_workspace_compacted", 2_000)?;
     let compacted = refresh(true)?;
     let updated = facts()?;
-    assert!(
-        updated.contains("Git repository: yes") && updated.contains("Root instructions: loaded")
-    );
-    assert_eq!(
-        updated.contains("Sandbox: Linux (bwrap)"),
-        cfg!(target_os = "linux")
-    );
+    assert!(updated.contains("Git repository: yes"));
+    assert!(updated.contains("Root instructions: loaded"));
+    let sandboxed = updated.contains("Sandbox: Linux (bwrap)");
+    assert_eq!(sandboxed, cfg!(target_os = "linux"));
     assert!(says(&compacted.prefix(false, PrefixShape::Whole), &updated));
     Ok(())
 }
@@ -977,11 +955,7 @@ fn a_hook_removing_shell_tools_preserves_the_workspace_prefix() -> TestResult {
 #[test]
 fn an_open_session_keeps_its_prefix_layout_until_its_next_epoch() -> TestResult {
     let responses = |plan: &PreparedInstructions| plan.prefix(true, PrefixShape::RuntimeContext);
-    let layered = |plan: &PreparedInstructions| {
-        matches!(responses(plan).last(), Some(CodexInputItem::Message(message))
-            if message.role == MessageRole::RuntimeContext
-                && message.content.contains("Session ID: ses_scc_instructions"))
-    };
+    let layered = |plan: &PreparedInstructions| is_layered(&responses(plan)[..]);
     let compaction = |fixture: &Fixture| compact(fixture, "evt_layout_compacted", 2_000);
     for boundary in [&compaction as &dyn Fn(&Fixture) -> TestResult, &rewind] {
         let mut fixture = Fixture::new()?;
@@ -1096,6 +1070,17 @@ fn a_window_attached_after_a_cross_host_resume_waits_for_the_next_epoch() -> Tes
     Ok(())
 }
 
+/// Whether one runtime item holds what names the directory, day and Session.
+fn is_layered(items: &[CodexInputItem]) -> bool {
+    let facts = ["Working directory: ", "UTC date: ", "Session ID: ses_"];
+    items.iter().any(|item| match item {
+        CodexInputItem::Message(item) if item.role == MessageRole::RuntimeContext => {
+            facts.iter().all(|fact| item.content.contains(fact))
+        }
+        _ => false,
+    })
+}
+
 /// The request a compaction leaves carries what its new epoch takes. The one
 /// before it is sized with that, so what admission accepted still fits.
 #[test]
@@ -1129,7 +1114,7 @@ fn a_compaction_is_sized_with_what_its_new_epoch_takes() -> TestResult {
             role: MessageRole::User,
             content: "hello".into(),
         })];
-        let sized = || -> TestResult<(String, u64)> {
+        let sized = || -> TestResult<(grapt_provider::ProviderRequest, u64)> {
             let slot = DiagnosisSlot::default();
             let (continuation, _scratch) = DurableContinuation::empty_for_test("sized-epoch")?;
             let targets = projection_targets_for_model(family, provider, model)?;
@@ -1146,19 +1131,19 @@ fn a_compaction_is_sized_with_what_its_new_epoch_takes() -> TestResult {
             let bytes = slot
                 .rebuilt_wire_bytes(&history)
                 .map_err(|error| format!("{error:?}"))?;
-            Ok((format!("{request:?}"), bytes.ok_or("no recorded request")?))
+            Ok((request, bytes.ok_or("no recorded request")?))
         };
         let (open, expected) = sized()?;
-        assert!(open.contains(OLD_BASE) && !open.contains("core/surface"));
+        let shown = says(open.items(), OLD_BASE) && !says(open.items(), SURFACE);
+        assert!(shown && !is_layered(open.items()));
         compact(&fixture, "evt_sized_second", 3_000)?;
-        let (_, actual) = sized()?;
+        let (sent, _) = sized()?;
+        assert_eq!(is_layered(sent.items()), family == ChatGptCodex);
+        let actual = grapt_provider::RequestEncoding::default().wire_bytes(&sent)?;
         let new = held(&fixture, "core/base")?.ok_or("base")?;
         assert!(new.len() > OLD_BASE.len() + 1_000);
         assert_eq!(held(&fixture, "core/surface")?.as_deref(), Some(SURFACE));
-        assert!(
-            (actual..actual + 200).contains(&expected),
-            "{model} durable {durable}: sized {expected}, sent {actual}"
-        );
+        assert_eq!(expected, actual, "{model} durable {durable}: sized, sent");
     }
     Ok(())
 }
@@ -1272,10 +1257,8 @@ fn mcp_tool_epoch_keeps_the_header_and_orders_changes_across_failure_and_reopen(
     let first = fixture.refresh_tools(&original, false)?;
     assert_eq!(first.tools.frozen.as_ref(), Some(&original));
     assert!(first.updates.is_empty());
-    assert!(
-        !text(&first).contains("fixture_lookup"),
-        "header metadata is not repeated in system text"
-    );
+    let repeated = text(&first).contains("fixture_lookup");
+    assert!(!repeated, "header metadata is not repeated in system text");
     let changed = fixture.refresh_tools(&replacement, false)?;
     assert_eq!(changed.tools.frozen.as_ref(), Some(&original));
     assert_eq!(first.initial, changed.initial);
@@ -1309,9 +1292,10 @@ fn mcp_tool_epoch_keeps_the_header_and_orders_changes_across_failure_and_reopen(
     let compacted = fixture.refresh_tools(&[], false)?;
     assert_eq!(compacted.tools.frozen, first.tools.frozen);
     assert!(compacted.updates.is_empty());
+    let carried = says(&compacted.initial, "MCP catalog update");
     assert!(
-        says(&compacted.initial, "MCP catalog update"),
-        "compaction must carry the current catalog into the new epoch baseline"
+        carried,
+        "the new epoch baseline must carry the current catalog"
     );
     let other = Fixture::new()?;
     assert_eq!(
@@ -1367,17 +1351,19 @@ fn first_failed_or_partial_mcp_discovery_recovers_after_reopen() -> TestResult {
         let first_request = planned_catalog_request(&fixture, partial.clone(), true)?;
         assert!(!offers(&first_request, "fixture_lookup"));
         let failed = fixture.refresh_tools(&partial, true)?;
+        let installed = failed.tools.frozen.is_some();
         assert!(
-            failed.tools.frozen.is_none(),
-            "a failed snapshot must never install the Session header"
+            !installed,
+            "a failed snapshot must never install the header"
         );
         assert!(text(&failed).contains("Before the first complete discovery"));
         fixture.reopen("first-failure-reopen")?;
         let complete = catalog(r#"{"type":"object"}"#);
         let recovered_request = planned_catalog_request(&fixture, complete.clone(), false)?;
+        let direct = recovered_request.tools.contains(&complete[0]);
         assert!(
-            recovered_request.tools.contains(&complete[0]),
-            "recovery must offer the direct tool on the existing Session"
+            direct,
+            "recovery must offer the tool on the existing Session"
         );
         let recovered = fixture.refresh_tools(&complete, false)?;
         assert_eq!(recovered.tools.frozen, Some(complete));
@@ -1407,11 +1393,9 @@ async fn sibling_catalogs() -> Result<
         timeouts: mcp::McpTimeouts::default(),
     };
     let pending = ["starting".to_owned()];
-    assert!(
-        crate::execution::project_catalog(&BTreeMap::new(), &pending, false, None)
-            .0
-            .refresh_failed
-    );
+    let empty = BTreeMap::new();
+    let (starting, _) = crate::execution::project_catalog(&empty, &pending, false, None);
+    assert!(starting.refresh_failed);
     let (complete, (published, unavailable)) = registry
         .with_tool_catalog_at(
             "work",
@@ -1619,9 +1603,8 @@ fn stateengine_tracks_the_effective_lens_and_an_upgrade_keeps_the_old_base() -> 
         "Separately pinned tools are unchanged"
     ));
     let guidance = held(&fixture, "core/stateengine")?.ok_or("missing peer")?;
-    assert!(
-        guidance.contains("Glob, Grep, and Read") && guidance.contains("mcp__stateengine__atlas")
-    );
+    assert!(guidance.contains("Glob, Grep, and Read"));
+    assert!(guidance.contains("mcp__stateengine__atlas"));
     fixture
         .effective
         .refresh_with_catalog(Some((&[], false)), None, canonical)?;
@@ -1864,11 +1847,8 @@ fn mid_session_project_memory_error_emits_no_notice_once_recorded() -> TestResul
     fixture.effective.roots.project_memory =
         ProjectMemoryLoad::Unavailable("corrupt MEMORY.md".to_owned());
     let second = fixture.effective.refresh()?;
-    assert!(
-        second.notices.is_empty(),
-        "mid-session memory error must not inject a notice after session start: {:?}",
-        second.notices
-    );
+    let notices = second.notices;
+    assert!(notices.is_empty(), "added after the start: {notices:?}");
     Ok(())
 }
 

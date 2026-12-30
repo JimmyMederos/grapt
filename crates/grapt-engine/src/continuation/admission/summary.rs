@@ -317,20 +317,44 @@ impl super::diagnosis::DiagnosisState {
     /// the instructions and tools of a plan refused before its request. Its
     /// leading instructions are those the next instruction epoch begins with.
     fn rebuildable(&self) -> Option<super::diagnosis::CodingRequest> {
-        let mut coding = (self.request.as_ref())
-            .or(self.sizing.as_ref())
-            .or(self.envelope.as_ref())?
-            .clone();
+        let planned = self.request.as_ref().or(self.sizing.as_ref());
+        let mut coding = planned.or(self.envelope.as_ref())?.clone();
         if let Some(tools) = &self.next_tools {
             coding.request.tools_mut().clone_from(tools);
         }
-        let input = input_mut(&mut coding.request);
-        // A start past the input is refused when the history is replaced.
-        if coding.history_start <= input.len() {
-            let start = coding.history_start;
-            input.splice(start..start, self.prefix_growth.iter().cloned());
-            coding.history_start += self.prefix_growth.len();
+        // The envelope was recorded with the next epoch's instructions.
+        if planned.is_some() {
+            self.next_prefix.replace_in(&mut coding);
         }
         Some(coding)
+    }
+}
+
+impl super::diagnosis::NextPrefix {
+    /// Open `coding` as the next epoch does. What a hook put before or after
+    /// the instructions stays.
+    fn replace_in(&self, coding: &mut super::diagnosis::CodingRequest) {
+        let input = input_mut(&mut coding.request);
+        // A start past the input is refused when the history is replaced.
+        let Some(opening) = input.get(..coding.history_start) else {
+            return;
+        };
+        let width = self.open.len();
+        let found = (width > 0)
+            .then(|| opening.windows(width).position(|run| run == self.open))
+            .flatten();
+        let (start, width, items) = match found {
+            Some(start) => (start, width, &self.next),
+            None => (coding.history_start, 0, &self.growth),
+        };
+        input.splice(start..start + width, items.iter().cloned());
+        coding.history_start = coding.history_start - width + items.len();
+        if found.is_some() {
+            for update in &self.absorbed {
+                if let Some(at) = coding.overlay.iter().position(|item| item == update) {
+                    coding.overlay.remove(at);
+                }
+            }
+        }
     }
 }

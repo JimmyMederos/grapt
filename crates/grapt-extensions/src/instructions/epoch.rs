@@ -4,13 +4,15 @@
 use super::layout::{entry, message, runtime_context, Marks, PrefixLayout, PrefixShape, SESSION};
 use super::tool_epoch::{CURRENT, FROZEN, STATEENGINE};
 use super::*;
-use grapt_session::instruction::{InstructionChange, InstructionHistory, InstructionUpdate};
+use grapt_session::instruction::{
+    InstructionChange, InstructionHistory, InstructionUpdate, ResolvedInstruction,
+};
 use grapt_types::EventSeq;
 use std::collections::BTreeMap;
 
 /// What the next instruction epoch adds to a request this one sends, as each
 /// prefix mode carries it. The changes themselves wait for that epoch.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) struct NextEpoch {
     /// The update appended to a baseline that still holds the old values.
     update: Vec<CodexInputItem>,
@@ -18,6 +20,10 @@ pub(super) struct NextEpoch {
     growth: Vec<CodexInputItem>,
     /// Whether it is the first to arrange its prefix in layers.
     layers: bool,
+    /// The baseline a compaction promotes, which `update` then follows.
+    initial: (Vec<CodexInputItem>, Marks),
+    /// The values it holds once it has taken `update`.
+    current: (Vec<CodexInputItem>, Marks),
 }
 
 impl NextEpoch {
@@ -30,6 +36,15 @@ impl NextEpoch {
         // filter below drops it.
         let layout = open.after(held_back);
         let layers = layout != open && layout == PrefixLayout::Layered;
+        let baseline: Vec<_> = current
+            .iter()
+            .map(|(key, value)| ResolvedInstruction {
+                key: key.clone(),
+                value: value.clone(),
+            })
+            .collect();
+        let mut taken = current.clone();
+        take(&mut taken, held_back);
         let keep = visible(held_back, current);
         let held_back: Vec<_> = held_back
             .iter()
@@ -52,6 +67,8 @@ impl NextEpoch {
             growth: growth.collect(),
             update: changes(&held_back, layout),
             layers,
+            initial: initial_messages(&baseline, layout),
+            current: current_messages(&taken, layout),
         }
     }
 }
@@ -71,16 +88,7 @@ pub fn prepare(
     let mut updates = Vec::new();
     for mut update in history.updates {
         let keep = visible(&update.changes, &current);
-        for change in &update.changes {
-            match change {
-                InstructionChange::Value(instruction) => {
-                    current.insert(instruction.key.clone(), instruction.value.clone());
-                }
-                InstructionChange::Removed { key } => {
-                    current.remove(key);
-                }
-            }
-        }
+        take(&mut current, &update.changes);
         update.changes.retain(keep);
         if !update.changes.is_empty() {
             updates.push(update);
@@ -112,31 +120,18 @@ pub fn prepare(
             _ => {}
         }
     }
-    let current_tools = current
-        .iter()
-        .find(|(key, _)| key.as_str() == CURRENT)
-        .map(|(_, value)| value);
-    let tool_update = current_tools
-        .filter(|value| frozen != Some(*value))
-        .map(|value| message(super::tool_epoch::update(value)));
-    let mut bytes = tool_update.as_ref().map_or(0, |item| match item {
-        CodexInputItem::Message(message) => message.content.len(),
-        _ => 0,
-    });
-    let sources = current
-        .iter()
-        .filter(|(key, value)| !value.is_empty() && !super::tool_epoch::metadata(key.as_str()))
-        .map(|(key, value)| {
+    let (current, current_marks) = current_messages(&current, layout);
+    let mut bytes = 0usize;
+    for item in &current {
+        if let CodexInputItem::Message(message) = item {
             bytes = bytes
-                .checked_add(value.len())
+                .checked_add(message.content.len())
                 .ok_or(InstructionsError::SizeOverflow)?;
-            if bytes > MAX_INSTRUCTION_BYTES {
-                return Err(InstructionsError::EffectiveBound);
-            }
-            Ok((key.as_str(), value.clone()))
-        })
-        .collect::<Result<Vec<_>, InstructionsError>>()?;
-    let (current, current_marks) = layout.arrange(sources, tool_update);
+        }
+    }
+    if bytes > MAX_INSTRUCTION_BYTES {
+        return Err(InstructionsError::EffectiveBound);
+    }
     Ok(PreparedInstructions {
         layout,
         initial_marks,
@@ -151,10 +146,44 @@ pub fn prepare(
     })
 }
 
+fn take(current: &mut BTreeMap<InstructionKey, String>, changes: &[InstructionChange]) {
+    for change in changes {
+        match change {
+            InstructionChange::Value(instruction) => {
+                current.insert(instruction.key.clone(), instruction.value.clone());
+            }
+            InstructionChange::Removed { key } => {
+                current.remove(key);
+            }
+        }
+    }
+}
+
+/// The effective values, for a prefix that no update follows.
+fn current_messages(
+    current: &BTreeMap<InstructionKey, String>,
+    layout: PrefixLayout,
+) -> (Vec<CodexInputItem>, Marks) {
+    let held = |name| {
+        let mut values = current.iter();
+        values.find(|(key, _)| key.as_str() == name)
+    };
+    let (frozen, tools) = (held(FROZEN), held(CURRENT));
+    let catalog = tools
+        .filter(|(_, tools)| frozen.is_none_or(|(_, frozen)| frozen != *tools))
+        .map(|(_, tools)| message(super::tool_epoch::update(tools)));
+    let sources = current
+        .iter()
+        .filter(|(key, value)| !value.is_empty() && !super::tool_epoch::metadata(key.as_str()))
+        .map(|(key, value)| (key.as_str(), value.clone()))
+        .collect();
+    layout.arrange(sources, catalog)
+}
+
 /// The epoch baseline: each visible instruction as its own system message,
 /// with the tool catalog when it differs from the frozen one.
 fn initial_messages(
-    initial: &[grapt_session::instruction::ResolvedInstruction],
+    initial: &[ResolvedInstruction],
     layout: PrefixLayout,
 ) -> (Vec<CodexInputItem>, Marks) {
     let initial_frozen = initial
@@ -259,7 +288,8 @@ impl PreparedInstructions {
     /// What a request whose prefix is [`Self::prefix`] of `epochs` gains once
     /// a compaction begins the next epoch, for sizing the request it leaves:
     /// the update beside its history, then what its prefix grows by.
-    /// A first layered prefix also grows by its `shape`'s framing.
+    /// A first layered prefix also grows by its `shape`'s framing. The growth
+    /// is for a prefix a hook rewrote; [`Self::next_prefix`] replaces any other.
     pub fn next_epoch(
         &self,
         epochs: bool,
@@ -272,6 +302,13 @@ impl PreparedInstructions {
         } else {
             (&[], next.growth.iter().cloned().chain(framing).collect())
         }
+    }
+
+    /// [`Self::prefix`] as the next epoch sends it.
+    pub fn next_prefix(&self, epochs: bool, shape: PrefixShape) -> Vec<CodexInputItem> {
+        let next = &self.next_epoch;
+        let (items, marks) = if epochs { &next.initial } else { &next.current };
+        shape.project(items, *marks)
     }
 
     /// The open epoch's updates, each item at its update's durable position.

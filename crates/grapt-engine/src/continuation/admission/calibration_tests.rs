@@ -1203,3 +1203,53 @@ fn rebuild_filters_pre_cut_unknown_notices_and_minimum_excludes_mail() -> Result
     );
     Ok(())
 }
+
+/// The next epoch's instructions stand in for this one's and for its updates.
+/// What a hook put beside them stays, and one that rewrote them is sized with
+/// what they grow by instead.
+#[test]
+fn a_rebuild_opens_with_the_next_epochs_instructions() -> Result<(), String> {
+    let failure = |error| format!("{error:?}");
+    let text = |text: &str| user_message(text.into());
+    let history = [text("summary")];
+    let sized = |opening: &[&str], start, overlay: &[&str], prefix| -> Result<_, String> {
+        let slot = DiagnosisSlot::default();
+        slot.record_encoding(grapt_provider::RequestEncoding::default());
+        let mut request = coding("")?;
+        *input_mut(&mut request) = opening.iter().map(|item| text(item)).collect();
+        slot.record_request(&request, start).map_err(failure)?;
+        slot.record_overlay(overlay.iter().map(|item| text(item)).collect(), Vec::new());
+        slot.record_next_prefix(prefix);
+        slot.rebuilt_wire_bytes(&history).map_err(failure)
+    };
+    let next = || NextPrefix {
+        open: vec![text("rules"), text("date"), text("session")],
+        next: vec![text("new rules"), text("date and session")],
+        absorbed: vec![text("update")],
+        growth: vec![text("growth")],
+    };
+    let plain = NextPrefix::default;
+    let open = [
+        "hook before",
+        "rules",
+        "date",
+        "session",
+        "hook after",
+        "old",
+    ];
+    let rebuilt = ["hook before", "new rules", "date and session", "hook after"];
+    assert_eq!(
+        sized(&open, 5, &["update", "notice"], next())?,
+        sized(&rebuilt, 4, &["notice"], plain())?
+    );
+    assert_eq!(
+        sized(&["edited", "date", "session"], 3, &["update"], next())?,
+        sized(
+            &["edited", "date", "session", "growth"],
+            4,
+            &["update"],
+            plain()
+        )?
+    );
+    Ok(())
+}
