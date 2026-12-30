@@ -72,9 +72,8 @@ impl Scratch {
     }
 
     fn link(&self, name: &str) -> TestResult<PathBuf> {
-        let link = self
-            .0
-            .join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+        let file = format!("{name}{}", std::env::consts::EXE_SUFFIX);
+        let link = self.0.join(file);
         if !link.exists() {
             fs::copy(APP, &link)?;
         }
@@ -137,9 +136,8 @@ fn is_hosted(p: &Path) -> TestResult<bool> {
 }
 
 fn embedded<'a>(verb: &'a str, service: &'a str, rest: &[&'a str]) -> Vec<&'a str> {
-    let mut args = vec![verb, "--embedded", "--service", service, "--product", APP];
-    args.extend_from_slice(rest);
-    args
+    let flags = [verb, "--embedded", "--service", service, "--product", APP];
+    [&flags[..], rest].concat()
 }
 
 fn embedded_run<'a>(service: &'a str, rest: &[&'a str]) -> Vec<&'a str> {
@@ -225,9 +223,8 @@ fn hosted_service_serves_client_terminal_and_heartbeat() -> TestResult {
         runtime()?.block_on(async {
             let d = grapt_cli::ServiceDiscovery::try_new(&p, env!("CARGO_PKG_VERSION"))?;
             let (svc, lim) = (d.discover().await?, grapt_cli::CliLimits::production());
-            let mut ev = grapt_cli::ApiClient::from_discovered(&svc, lim)?
-                .events()
-                .await?;
+            let client = grapt_cli::ApiClient::from_discovered(&svc, lim)?;
+            let mut ev = client.events().await?;
             assert_eq!(ev.next().await?.kind(), "server.connected");
             let end = tokio::time::Instant::now() + Duration::from_secs(18);
             while let Ok(next) = tokio::time::timeout_at(end, ev.next()).await {
@@ -297,10 +294,14 @@ fn launcher_env_falls_back_to_scrubbed_child_service_and_terminal_after_stream_c
     let env = [a, b, ("SECODE_SESSION_ID", "ses_test")];
     // Cut after the shell result and an incomplete second call. Replaying
     // the same cut must exhaust the budget without repeating the effect.
-    for (next, count) in [(platform, 5), ("done", 2)] {
+    for (next, replays, count) in [(platform, 0, 5), ("done", 0, 2), ("done", 2, 4)] {
         let s = Scratch::new()?;
-        let ep = rt.block_on(Endpoint::bind([fx[platform].clone()], fx[next].clone()))?;
-        let dir = wire_profile(&s.0.join("wire"), &ep.base, None, true)?;
+        let root = s.0.join("wire");
+        let mut script = vec![fx[platform].clone()];
+        script[0].wait_for_terminal = Some(root.join("database.sqlite3-wal"));
+        script.extend(vec![fx[&format!("{platform}_replay")].clone(); replays]);
+        let ep = rt.block_on(Endpoint::bind(script, fx[next].clone()))?;
+        let dir = wire_profile(&root, &ep.base, None, true)?;
         let (d, repo, mut cmd) = (text(&dir)?, s.0.join("repo"), s.command(Path::new(APP)));
         fs::create_dir(&repo)?;
         let bypass = ["--dangerously-bypass-permissions", "--jsonl", "check env"];
@@ -312,12 +313,14 @@ fn launcher_env_falls_back_to_scrubbed_child_service_and_terminal_after_stream_c
         let reqs: Vec<_> = ep.requests.try_iter().collect();
         assert_eq!(reqs.len(), count, "{o}{e}");
         let bad = ["human_test", "/tmp/fake", "ses_test", "LEAK"];
-        for (_, body) in &reqs[1..] {
+        for (n, (_, body)) in reqs[1..].iter().enumerate() {
             let items = body["input"].as_array().ok_or("input")?;
             assert!(items.iter().all(|i| i["call_id"] != "partial"));
             let mut results = items.iter().filter(|i| i["type"] == "function_call_output");
             let item = results.next().ok_or("result")?;
-            assert!(results.next().is_none() && item["call_id"] == "c1");
+            assert!(item["call_id"] == "c1" && results.clone().count() == n);
+            let notice = |r: &serde_json::Value| r["output"].to_string().contains("Not run again");
+            assert!(results.all(|r| r["call_id"] != "c1" && notice(r)));
             let text = item["output"].as_str().ok_or("out")?;
             assert!(text.contains("ENV_OK=::") && !bad.iter().any(|n| text.contains(n)));
         }
@@ -338,10 +341,8 @@ fn launcher_env_falls_back_to_scrubbed_child_service_and_terminal_after_stream_c
     let prof = s.profile()?;
     let p = text(&prof)?;
     let (st, o, e) = run(&["serve", "--service", p, "--port", "0"])?;
-    assert!(
-        !st.success() && e.contains("service startup refused"),
-        "{o}{e}"
-    );
+    assert!(!st.success(), "{o}{e}");
+    expect_in(&e, "service startup refused");
     let (o, e) = s.refused_terminal(&prof, &env)?;
     expect_in(&(o + &e), "Opening repository");
     assert!(!prof.join("serve-ready.json").exists() && !is_hosted(&prof)?);
@@ -387,10 +388,8 @@ fn a_second_window_never_asks_to_trust_a_sandbox_placeholder() -> TestResult {
     assert!(!memory.contains(text(&repo.join(".grapt"))?), "{memory}");
     assert!(!repo.join(".grapt").exists() && !repo.join("AGENTS.md").exists());
     fs::create_dir(repo.join(".grapt"))?;
-    expect_in(
-        &s.run(&["code", text(&repo)?])?.2,
-        "repository profile is not trusted",
-    );
+    let (_, _, err) = s.run(&["code", text(&repo)?])?;
+    expect_in(&err, "repository profile is not trusted");
     Ok(())
 }
 

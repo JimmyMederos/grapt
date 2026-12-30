@@ -107,6 +107,7 @@ async fn marker_positions_and_lifetimes_are_distinct_from_message_edits() -> Tes
         ("att_first", 1, OneHour),
         ("att_move", 3, OneHour),
         ("att_ttl", 3, FiveMinutes),
+        ("att_append", 3, OneHour),
     ] {
         let mut attempt = anthropic_input(&fixture, id);
         let ProviderRequest::AnthropicMessages(chat) = &mut attempt.request else {
@@ -120,6 +121,16 @@ async fn marker_positions_and_lifetimes_are_distinct_from_message_edits() -> Tes
             answer.into(),
             user("c").into(),
         ];
+        let append = id == "att_append";
+        if append {
+            let mut reply = user("d");
+            reply.role = crate::MessageRole::Assistant;
+            chat.messages.extend([
+                crate::CodexInputItem::AssistantResponseStart,
+                reply.into(),
+                user("e").into(),
+            ]);
+        }
         chat.prompt_cache = crate::AnthropicPromptCache::StablePrefixWithAnchor {
             conversation,
             prefix_items,
@@ -128,8 +139,16 @@ async fn marker_positions_and_lifetimes_are_distinct_from_message_edits() -> Tes
         assert_eq!(finish_of(&fragments), Some(FinishReason::Stop));
         let fp = samples.try_next()?.request.ok_or("request")?;
         if let Some(old) = &prior {
-            assert_eq!(fp.compare(old), crate::RequestDelta::Identical);
+            use crate::RequestDelta::{AppendOnly, Identical};
+            assert_eq!(fp.compare(old), if append { AppendOnly } else { Identical });
             assert!(fp.cache_control_changed(old));
+            let changed = id != "att_move";
+            assert_eq!(fp.cache_control_ttl_changed(old), changed);
+            let cmp = fp
+                .durable()
+                .ok_or("new")?
+                .compare(&old.durable().ok_or("old")?);
+            assert_eq!(cmp.cache_control_ttl_changed, Some(changed));
         }
         prior = Some(fp);
     }

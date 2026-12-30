@@ -2643,7 +2643,7 @@
   },
   {
    "file": "crates/grapt-product/src/execution/timing.rs",
-   "line": 145,
+   "line": 147,
    "function": "report_dispatch_samples",
    "guard": "self.dispatch_samples",
    "kind": "std-lock",
@@ -2660,7 +2660,7 @@
   },
   {
    "file": "crates/grapt-product/src/execution/timing.rs",
-   "line": 202,
+   "line": 204,
    "function": "dispatch_line",
    "guard": "self.tail_samples",
    "kind": "std-lock",
@@ -2677,7 +2677,7 @@
   },
   {
    "file": "crates/grapt-product/src/execution/timing.rs",
-   "line": 225,
+   "line": 227,
    "function": "report_tail_samples",
    "guard": "self.tail_samples",
    "kind": "std-lock",
@@ -4301,7 +4301,7 @@
   },
   {
    "file": "crates/grapt-runtime/src/application/step.rs",
-   "line": 194,
+   "line": 189,
    "function": "run_step",
    "guard": null,
    "kind": "unresolved",
@@ -4598,7 +4598,7 @@
   },
   {
    "file": "crates/grapt-runtime/src/supervisor/attempt_loop/tests.rs",
-   "line": 142,
+   "line": 143,
    "function": "run",
    "guard": "observed",
    "kind": "std-lock",
@@ -4615,7 +4615,7 @@
   },
   {
    "file": "crates/grapt-runtime/src/supervisor/attempt_loop/tests.rs",
-   "line": 207,
+   "line": 208,
    "function": "local_tool_receives_the_exact_bounded_provider_input",
    "guard": "observed",
    "kind": "std-lock",

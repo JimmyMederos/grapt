@@ -2,12 +2,12 @@
   "unix": {
     "status": 200,
     "body": "data: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"function_call\",\"id\":\"i1\",\"call_id\":\"c1\",\"name\":\"shell\"}}\n\ndata: {\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"i1\",\"delta\":\"{\\\"command\\\": \\\"echo once >> executions.txt && printf 'ENV_OK=%s:%s:%s\\\\\\\\n' \\\\\\\"${STATEENGINE_OWNER_HUMAN_ID:-}\\\\\\\" \\\\\\\"${SECODE_STATEENGINE_ROOT:-}\\\\\\\" \\\\\\\"${SECODE_SESSION_ID:-}\\\\\\\"\\\"}\"}\n\ndata: {\"type\":\"response.function_call_arguments.done\",\"item_id\":\"i1\"}\n\ndata: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"function_call\",\"id\":\"i2\",\"call_id\":\"partial\",\"name\":\"shell\"}}\n\n",
-    "disconnect_delay_ms": 1200
+    "disconnect_delay_ms": 75
   },
   "windows": {
     "status": 200,
     "body": "data: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"function_call\",\"id\":\"i1\",\"call_id\":\"c1\",\"name\":\"shell\"}}\n\ndata: {\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"i1\",\"delta\":\"{\\\"command\\\": \\\"echo once >> executions.txt && (if defined STATEENGINE_OWNER_HUMAN_ID echo LEAK1) & (if defined SECODE_STATEENGINE_ROOT echo LEAK2) & (if defined SECODE_SESSION_ID echo LEAK3) & echo ENV_OK=::\\\"}\"}\n\ndata: {\"type\":\"response.function_call_arguments.done\",\"item_id\":\"i1\"}\n\ndata: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"function_call\",\"id\":\"i2\",\"call_id\":\"partial\",\"name\":\"shell\"}}\n\n",
-    "disconnect_delay_ms": 1200
+    "disconnect_delay_ms": 75
   },
   "done": {
     "status": 200,
@@ -16,5 +16,13 @@
   "hold": {
     "status": 200,
     "body": "data: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"function_call\",\"id\":\"i1\",\"call_id\":\"c1\",\"name\":\"shell\"}}\n\ndata: {\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"i1\",\"delta\":\"{\\\"command\\\": \\\"touch running; until [ -e release ]; do sleep 0.05; done\\\"}\"}\n\ndata: {\"type\":\"response.function_call_arguments.done\",\"item_id\":\"i1\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{}}\n\n"
+  },
+  "unix_replay": {
+    "status": 200,
+    "body": "data: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"function_call\",\"id\":\"i1\",\"call_id\":\"c1\",\"name\":\"shell\"}}\n\ndata: {\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"i1\",\"delta\":\"{\\\"command\\\": \\\"echo once >> executions.txt && printf 'ENV_OK=%s:%s:%s\\\\\\\\n' \\\\\\\"${STATEENGINE_OWNER_HUMAN_ID:-}\\\\\\\" \\\\\\\"${SECODE_STATEENGINE_ROOT:-}\\\\\\\" \\\\\\\"${SECODE_SESSION_ID:-}\\\\\\\"\\\"}\"}\n\ndata: {\"type\":\"response.function_call_arguments.done\",\"item_id\":\"i1\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{}}\n\n"
+  },
+  "windows_replay": {
+    "status": 200,
+    "body": "data: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"function_call\",\"id\":\"i1\",\"call_id\":\"c1\",\"name\":\"shell\"}}\n\ndata: {\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"i1\",\"delta\":\"{\\\"command\\\": \\\"echo once >> executions.txt && (if defined STATEENGINE_OWNER_HUMAN_ID echo LEAK1) & (if defined SECODE_STATEENGINE_ROOT echo LEAK2) & (if defined SECODE_SESSION_ID echo LEAK3) & echo ENV_OK=::\\\"}\"}\n\ndata: {\"type\":\"response.function_call_arguments.done\",\"item_id\":\"i1\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{}}\n\n"
   }
 }

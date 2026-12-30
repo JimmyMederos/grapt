@@ -69,4 +69,7 @@ fn hosted_by(base: &str, host: &str) -> bool {
 }
 
 #[cfg(test)]
+pub(super) const SESSION_GATEWAY: (&str, &str) = (SESSION_ROUTED_HOST, SESSION_ROUTING_HEADER);
+
+#[cfg(test)]
 mod tests;

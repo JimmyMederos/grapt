@@ -17,6 +17,7 @@ pub(super) struct WireHistory {
 struct Observation {
     change: Option<RequestDelta>,
     cache_control_changed: Option<bool>,
+    cache_control_ttl_changed: Option<bool>,
     cache_usage_fields: Option<u8>,
     previous: Option<PhysicalAttemptId>,
     body_bytes: Option<usize>,
@@ -38,9 +39,8 @@ impl Observation {
 
     fn metadata(&self) -> serde_json::Value {
         let (change, index) = match self.change {
-            // The staged body can exceed the diagnostic byte budget. It
-            // cannot establish either a stable prefix or a mutation.
-            None | Some(RequestDelta::ComparisonBound) => ("comparison_bound", None),
+            None => ("unreported", None),
+            Some(RequestDelta::ComparisonBound) => ("comparison_bound", None),
             Some(RequestDelta::FirstObservation) => ("first_observation", None),
             Some(RequestDelta::TargetChanged) => ("target_changed", None),
             Some(RequestDelta::CacheKeyChanged) => ("cache_key_changed", None),
@@ -57,6 +57,7 @@ impl Observation {
             "usageWarning": self.usage_warning.map(|warning| serde_json::json!({"field":warning.field_word(),"issue":warning.issue.word()})),
             "cacheRequestChange": change,
             "cacheControlChanged": self.cache_control_changed,
+            "cacheControlTtlChanged": self.cache_control_ttl_changed,
             "cacheUsageFields": self.cache_usage_fields,
             "cacheRequestChangedItem": index.map(|index| index.to_string()),
             "cacheRequestPreviousAttempt": self.previous.as_ref().map(PhysicalAttemptId::as_str),
@@ -103,12 +104,12 @@ impl SessionCalibrations {
                 return;
             }
             history.calls.observe(sample);
+            let pair = sample.request.as_ref().zip(history.previous.as_ref());
             let observation = Observation {
-                cache_control_changed: sample
-                    .request
-                    .as_ref()
-                    .zip(history.previous.as_ref())
-                    .map(|(request, (_, previous))| request.cache_control_changed(previous)),
+                cache_control_changed: pair
+                    .map(|(request, (_, old))| request.cache_control_changed(old)),
+                cache_control_ttl_changed: pair
+                    .map(|(request, (_, old))| request.cache_control_ttl_changed(old)),
                 cache_usage_fields: sample
                     .usage
                     .iter()

@@ -280,6 +280,7 @@ impl<O: AttemptOwner> AttemptState<O> {
                 .load(Ordering::Relaxed),
             producer_wait: Duration::from_nanos(shared.producer_wait_nanos.load(Ordering::Relaxed)),
             tools_started: self.tools_started,
+            settled_local_calls: self.settled_local_calls,
             tools_peak_concurrent: shared.tools_peak_concurrent.load(Ordering::Relaxed),
             tool_permit_waits: shared.tool_permit_waits.load(Ordering::Relaxed),
             discarded_on_cancel: discarded,

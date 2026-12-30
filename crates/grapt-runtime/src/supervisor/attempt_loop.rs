@@ -131,6 +131,7 @@ struct AttemptState<O> {
     calls: BTreeMap<ToolCallId, CallPhase>,
     identities: call_identity::CallIdentities,
     tools_started: usize,
+    settled_local_calls: usize,
     /// The typed detail of a `ProviderFailure` the stream carried, if any.
     /// It survives every ending on purpose: an interrupt or an owner refusal
     /// after a provider failure still reports the failure's class to the
@@ -258,6 +259,7 @@ impl<O: AttemptOwner> AttemptState<O> {
             calls: BTreeMap::new(),
             identities: call_identity::CallIdentities::default(),
             tools_started: 0,
+            settled_local_calls: 0,
             provider_failure: None,
             ending: Ending::Streaming,
         }
@@ -319,6 +321,7 @@ impl<O: AttemptOwner> AttemptState<O> {
                         break;
                     }
                     self.calls.insert(call, CallPhase::Settled);
+                    self.settled_local_calls += 1;
                 }
 
                 _ = io.cancel_rx.changed() => {
@@ -399,11 +402,6 @@ impl<O: AttemptOwner> AttemptState<O> {
                 return Ok(true);
             }
         };
-        if replayed {
-            // The original call and result are already in reloaded history.
-            // Validate the stream, but never commit or launch a second call.
-            return Ok(false);
-        }
         if let Some(evidence) = accepted.ignored {
             if let Some(call) = ToolCallId::new(evidence.call.clone()) {
                 self.owner.observe(Observation::IgnoredStraggler {
@@ -439,6 +437,10 @@ impl<O: AttemptOwner> AttemptState<O> {
             }
         }
         if let Some(tool) = launch {
+            if replayed {
+                self.settle_replay(tool.call).await?;
+                return Ok(false);
+            }
             self.calls.insert(tool.call.clone(), CallPhase::Started);
             self.tools_started += 1;
             let nested = if io.tools.is_composition(&tool.name) {
@@ -450,6 +452,24 @@ impl<O: AttemptOwner> AttemptState<O> {
             io.spawn_local(&self.attempt, tool, nested);
         }
         Ok(accepted.terminal)
+    }
+
+    /// The renamed call is already committed. Pair it with its own readable
+    /// terminal through the ordinary artifact and settlement boundaries.
+    async fn settle_replay(&mut self, call: ToolCallId) -> Result<(), OwnerError> {
+        let output = self.owner.capture_hosted_output(
+            "Not run again: identical call already settled before the stream disconnected.",
+        )?;
+        let terminal = DurableFact::ToolTerminal {
+            call: call.clone(),
+            outcome: ToolOutcome::Completed {
+                output: Some(output),
+            },
+        };
+        commit(&mut self.owner, terminal).await?;
+        self.calls.insert(call, CallPhase::Settled);
+        self.settled_local_calls += 1;
+        Ok(())
     }
 
     fn capture_hosted_terminal(

@@ -1,4 +1,5 @@
 use crate::transport::fixtures::{adapter, compat_request, drain, input, serve, sse, user};
+
 use crate::{ProviderRequest, RequestDelta};
 use grapt_types::usage::CacheUsageFields as Fields;
 use std::sync::Arc;
@@ -11,6 +12,7 @@ async fn compatible_wire_separates_usage_shape_affinity_and_long_input() -> Test
         crate::DispatchObserver::bounded(Arc::new(crate::test_clock::FixedClock(0)));
     let adapter = adapter(2).with_dispatch(observer);
     let session = "ses_wire".parse()?;
+    let (host, header) = crate::transport::gateway_headers::SESSION_GATEWAY;
     let mut prior = None;
     for (i, (affinity, count, expected)) in [
         ("one", 540, RequestDelta::FirstObservation),
@@ -52,7 +54,7 @@ async fn compatible_wire_separates_usage_shape_affinity_and_long_input() -> Test
             ProviderRequest::OpenAiCompatible(chat),
         );
         attempt.endpoint = crate::route::EndpointConfig::new()
-            .with_configured_profile("https://opencode.ai/v1")
+            .with_configured_profile(format!("https://{host}/v1"))
             .resolve(family)?
             .bind(
                 family,
@@ -70,7 +72,7 @@ async fn compatible_wire_separates_usage_shape_affinity_and_long_input() -> Test
             .head
             .lock()
             .map_err(|_| "head")?
-            .contains(&format!("x-opencode-session: {affinity}")));
+            .contains(&format!("{header}: {affinity}")));
         let sample = samples.try_next()?;
         let usage = &sample.usage.last().ok_or("usage")?.1;
         let bits = if i == 0 {

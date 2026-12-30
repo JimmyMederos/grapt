@@ -241,6 +241,9 @@ pub struct Diagnostics {
     /// Every launched call already had a durable terminal when input ended.
     /// Cleanup of abandoned work cannot retroactively authorize continuation.
     pub calls_settled: bool,
+    /// Local result pairs committed before the provider stopped. This includes
+    /// replay notices, but excludes hosted results and cleanup terminals.
+    pub settled_local_calls: usize,
     /// Whether this attempt was cancelled before finishing naturally.
     pub cancelled: bool,
 }

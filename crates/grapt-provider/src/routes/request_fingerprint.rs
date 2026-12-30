@@ -47,7 +47,7 @@ pub struct RequestFingerprint {
     input: Hash,
     items: Vec<Hash>,
     boundary: Option<(u32, Hash)>,
-    markers: Hash,
+    markers: MarkerHashes,
     count: usize,
     /// Actual compact JSON bytes, not tokens or billing.
     pub body_bytes: usize,
@@ -205,7 +205,11 @@ impl RequestFingerprint {
             prefixes,
             u32::try_from(self.count).ok()?,
         )?
-        .with_diagnostics(self.boundary, Some(self.markers))
+        .with_diagnostics(
+            self.boundary,
+            Some(self.markers.layout),
+            Some(self.markers.ttls),
+        )
     }
 
     pub(crate) fn input_count(&self) -> usize {
@@ -215,7 +219,13 @@ impl RequestFingerprint {
     /// Independent of semantic equality: a rolling breakpoint can move on
     /// a valid append, while movement on identical input merits inspection.
     pub fn cache_control_changed(&self, previous: &Self) -> bool {
-        self.markers != previous.markers
+        self.markers.layout != previous.markers.layout
+    }
+
+    /// Ordered lifetimes exclude positions, so moving the rolling tip on
+    /// append cannot mask a simultaneous change of the cache policy.
+    pub fn cache_control_ttl_changed(&self, previous: &Self) -> bool {
+        self.markers.ttls != previous.markers.ttls
     }
     pub fn compare(&self, previous: &Self) -> RequestDelta {
         if self.target != previous.target {
@@ -412,33 +422,72 @@ struct InputDigest {
     image_bytes: usize,
 }
 
+#[derive(Clone)]
+struct MarkerHashes {
+    layout: Hash,
+    ttls: Hash,
+}
+
+#[derive(Default)]
+struct MarkerHasher {
+    layout: Hasher,
+    ttls: Hasher,
+}
+
+impl MarkerHasher {
+    fn record(
+        &mut self,
+        section: &str,
+        index: usize,
+        block: Option<usize>,
+        marker: &Value,
+    ) -> Option<()> {
+        // Preserve the original layout digest for durable records written
+        // before lifetime reporting. Omitted TTL means the route default.
+        match block {
+            Some(block) => {
+                serde_json::to_writer(&mut self.layout, &(section, index, block, marker))
+            }
+            None => serde_json::to_writer(&mut self.layout, &(section, index, marker)),
+        }
+        .ok()?;
+        serde_json::to_writer(&mut self.ttls, &(section, marker.get("ttl"))).ok()
+    }
+
+    fn finish(self) -> MarkerHashes {
+        MarkerHashes {
+            layout: self.layout.hash.finalize().into(),
+            ttls: self.ttls.hash.finalize().into(),
+        }
+    }
+}
+
 /// Observe only the locations where the serializers place cache controls.
 /// In particular, do not interpret user JSON or nested tool arguments as
 /// provider options. Include leading instruction markers even though the
 /// semantic digest already preserves those verbatim.
-fn hash_markers(body: &serde_json::Map<String, Value>) -> Option<Hash> {
-    let mut markers = Hasher::default();
+fn hash_markers(body: &serde_json::Map<String, Value>) -> Option<MarkerHashes> {
+    let mut markers = MarkerHasher::default();
     for section in ["tools", "system", "messages"] {
         let Some(items) = body.get(section).and_then(Value::as_array) else {
             continue;
         };
         for (index, item) in items.iter().enumerate() {
             if let Some(marker) = item.get("cache_control") {
-                serde_json::to_writer(&mut markers, &(section, index, marker)).ok()?;
+                markers.record(section, index, None, marker)?;
             }
             if section == "messages" {
                 if let Some(blocks) = item.get("content").and_then(Value::as_array) {
                     for (block, value) in blocks.iter().enumerate() {
                         if let Some(marker) = value.get("cache_control") {
-                            serde_json::to_writer(&mut markers, &(section, index, block, marker))
-                                .ok()?;
+                            markers.record(section, index, Some(block), marker)?;
                         }
                     }
                 }
             }
         }
     }
-    Some(markers.hash.finalize().into())
+    Some(markers.finish())
 }
 
 /// The complete array hash doubles as the next request's comparison key.

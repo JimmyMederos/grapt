@@ -651,15 +651,18 @@ fn compatible_cache_fields(
         ("cache_read_input_tokens", Fields::CACHE_READ_INPUT),
         ("prompt_cache_miss_tokens", Fields::PROMPT_CACHE_MISS),
     ] {
-        if usage.contains_key(key) {
+        if usage.get(key).is_some_and(|v| !v.is_null()) {
             fields.observe(bit);
         }
     }
     if let Some(details) = details {
-        if details.contains_key("cached_tokens") {
+        if details.get("cached_tokens").is_some_and(|v| !v.is_null()) {
             fields.observe(Fields::DETAILS_CACHED);
         }
-        if details.contains_key("cache_write_tokens") {
+        if details
+            .get("cache_write_tokens")
+            .is_some_and(|v| !v.is_null())
+        {
             fields.observe(Fields::DETAILS_CACHE_WRITE);
         }
     }

@@ -300,6 +300,7 @@ mod tests {
             Ok(Observation {
                 change,
                 cache_control_changed: None,
+                cache_control_ttl_changed: None,
                 cache_usage_fields: None,
                 previous: None,
                 body_bytes: None,
@@ -321,6 +322,12 @@ mod tests {
         assert_eq!(changed["localPrefixUnchanged"], false);
         assert_eq!(changed["cacheReadShare"], 0.0);
         // Nothing to compare and an unreported read are absent, not false or zero.
+        let missing = turn(None, 1_000, None)?;
+        let bounded = turn(Some(RequestDelta::ComparisonBound), 1_000, None)?;
+        assert_eq!(missing["cacheRequestChange"], "unreported");
+        assert_eq!(bounded["cacheRequestChange"], "comparison_bound");
+        assert!(missing["localPrefixUnchanged"].is_null());
+        assert!(bounded["localPrefixUnchanged"].is_null());
         let first = turn(Some(RequestDelta::FirstObservation), 1_000, None)?;
         assert!(first["localPrefixUnchanged"].is_null());
         assert!(first["cacheReadShare"].is_null());

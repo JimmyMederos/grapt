@@ -104,9 +104,8 @@ fn provider_fallback_respects_attempt_budget_model_compaction_and_partial_output
                 let n = content.iter().filter(|i| i["text"] == txt).count();
                 assert_eq!(n, 1, "{content:?}");
             }
-            let tools = content.iter().filter(|i| i["type"] == "tool");
-            let statuses = tools.map(|i| &i["state"]["status"]);
-            assert!(statuses.eq([&json!("error")]), "{content:?}");
+            // The cut precedes argument completion. No tool can race the cut.
+            assert!(content.iter().all(|i| i["type"] != "tool"), "{content:?}");
         } else if let Some(prov) = prod {
             let ans = ans.ok_or("fallback")?;
             let want = json!({"providerID": prov, "id": format!("fixture-{prov}")});

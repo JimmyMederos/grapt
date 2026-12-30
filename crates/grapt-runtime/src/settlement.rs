@@ -92,13 +92,13 @@ struct ToolSettlementCoordinate {
     created_ms: i64,
 }
 
-/// Local calls seen during a consecutive run of dropped streams. Only
-/// carried to the next Step after every call settled. Keyed hashes keep
+/// Keep settled identities across drops and steps with no new executions.
+/// Progress on a clean step or a new human input ends recovery. Keyed hashes keep
 /// arguments out of this bounded, chain-local replay check. Provider ids
 /// alone are insufficient because different Steps can reuse them.
 #[derive(Default)]
 pub(crate) struct StreamRecovery {
-    pub(crate) drops: u32,
+    pub(crate) streak: u32,
     keys: std::hash::RandomState,
     calls: BTreeMap<u64, StepNumber>,
 }

@@ -114,6 +114,9 @@ pub fn encode(fact: &RequestCacheFact) -> Value {
         if let Some((count, hash)) = fp.boundary() {
             value["boundary"] = json!([count, hash_hex(&hash)]);
         }
+        if let Some(hash) = fp.marker_ttls() {
+            value["markerTtls"] = json!(hash_hex(&hash));
+        }
         if let Some(hash) = fp.markers() {
             value["markers"] = json!(hash_hex(&hash));
         }
@@ -172,6 +175,7 @@ fn decode_core(object: &Map<String, Value>) -> Result<RequestCacheFact, RequestC
                 o.len()
                     == 9 + usize::from(o.contains_key("boundary"))
                         + usize::from(o.contains_key("markers"))
+                        + usize::from(o.contains_key("markerTtls"))
             })
             .ok_or(RequestCacheDecodeError::InvalidFingerprint)?;
         let h = |key| {
@@ -207,6 +211,7 @@ fn decode_core(object: &Map<String, Value>) -> Result<RequestCacheFact, RequestC
                 Some((n, parse_hash(&pair[1])?))
             }
         };
+        let marker_ttls = o.get("markerTtls").map(parse_hash).transpose()?;
         Some(
             RequestCacheFingerprint::new(
                 RequestComponents {
@@ -222,7 +227,7 @@ fn decode_core(object: &Map<String, Value>) -> Result<RequestCacheFact, RequestC
                 count,
             )
             .ok_or(RequestCacheDecodeError::PrefixCountMismatch)?
-            .with_diagnostics(boundary, markers)
+            .with_diagnostics(boundary, markers, marker_ttls)
             .ok_or(RequestCacheDecodeError::InvalidFingerprint)?,
         )
     };
@@ -346,11 +351,11 @@ mod tests {
         assert_eq!(decode(&value)?, fact);
         assert!(value.to_string().len() < MAX_RECORD_BYTES);
         let mut extended = fact.clone();
-        extended.fingerprint = fact
-            .fingerprint
-            .clone()
-            .ok_or("missing")?
-            .with_diagnostics(Some((599, [9; 32])), Some([10; 32]));
+        extended.fingerprint = fact.fingerprint.clone().ok_or("missing")?.with_diagnostics(
+            Some((599, [9; 32])),
+            Some([10; 32]),
+            Some([11; 32]),
+        );
         let mut checkpoint = encode(&extended);
         assert!(checkpoint.to_string().len() < MAX_RECORD_BYTES);
         assert_eq!(decode(&checkpoint)?, extended);

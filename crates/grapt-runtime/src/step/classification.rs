@@ -27,6 +27,7 @@ impl StepOutcome {
 fn recoverable_cut(report: &AttemptReport) -> bool {
     report.outcome.provider_failure_class() == Some(TerminalClass::Transport)
         && report.diagnostics.visible_output
+        && report.diagnostics.settled_local_calls > 0
         && report.diagnostics.calls_settled
         && report.diagnostics.post_terminal_fragments == 0
 }

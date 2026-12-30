@@ -38,6 +38,7 @@ pub(super) fn quiet_step() -> watch::Receiver<Option<grapt_types::InterruptionSo
 mod interrupt_refusal;
 mod nonclean_exit;
 mod reader_cancellation;
+mod stream_recovery;
 
 struct ScriptedReader(std::vec::IntoIter<AttemptFragment>);
 
@@ -289,13 +290,13 @@ async fn execute_report(
         quiet_step(),
     )
     .await;
-    let report = &result.1;
-    assert!(matches!(report.outcome, StepOutcome::Ended { .. }));
     (result.0.inner, result.1)
 }
 
 async fn execute(script: Vec<AttemptFragment>, name: &str) -> RecordingOwner {
-    execute_report(script, name).await.0
+    let (owner, report) = execute_report(script, name).await;
+    assert!(matches!(report.outcome, StepOutcome::Ended { .. }));
+    owner
 }
 
 fn script(terminal: AttemptFragment) -> Vec<AttemptFragment> {
@@ -613,6 +614,7 @@ async fn same_block_provider_deltas_report_one_exact_coalesced_fragment() {
         "att_coalesced_diagnostic",
     )
     .await;
+    assert!(matches!(report.outcome, StepOutcome::Ended { .. }));
     let deltas: Vec<_> = owner
         .committed
         .iter()

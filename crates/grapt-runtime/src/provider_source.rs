@@ -556,10 +556,8 @@ impl<P: AttemptPlan> AttemptSource for ProviderAttemptSource<P> {
         &mut self,
         policy: grapt_provider::fallback::FallbackPolicy,
     ) -> Option<grapt_provider::fallback::FallbackTrace> {
-        let (trace, opener) = self
-            .fallbacks
-            .as_mut()?
-            .advance(&mut self.planner, policy)?;
+        let routes = self.fallbacks.as_mut()?;
+        let (trace, opener) = routes.advance(&mut self.planner, policy)?;
         self.planner.set_service_tier(opener.service_tier());
         self.opener = Arc::clone(&opener);
         compaction::lock(&self.compaction).alternate = Some((trace.to.clone(), opener));
@@ -585,6 +583,10 @@ impl<P: AttemptPlan> AttemptSource for ProviderAttemptSource<P> {
     ) -> Result<(), crate::step::InputContextError> {
         self.plan_state.clear();
         self.planner.promote_input(input)
+    }
+
+    fn supports_stream_recovery(&self) -> bool {
+        self.planner.supports_stream_recovery()
     }
 
     fn output_continuation(&mut self, kind: crate::step::OutputContinuation) -> bool {

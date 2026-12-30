@@ -229,6 +229,7 @@ fn stream_recovery_requires_a_settled_cut_and_another_step(
         diagnostics: Diagnostics {
             visible_output: true,
             calls_settled: true,
+            settled_local_calls: 1,
             ..Default::default()
         },
         provider_failure: Some(ProviderFailureDetail {
@@ -246,6 +247,9 @@ fn stream_recovery_requires_a_settled_cut_and_another_step(
     assert_eq!(decide(&report, &policy), stop);
     policy.arm_stream_recovery(0);
     assert_eq!(decide(&report, &policy), AttemptDecision::ContinueAfterDrop);
+    report.diagnostics.settled_local_calls = 0;
+    assert_eq!(decide(&report, &policy), stop);
+    report.diagnostics.settled_local_calls = 1;
     report.diagnostics.calls_settled = false;
     assert_eq!(decide(&report, &policy), stop);
     report.diagnostics.calls_settled = true;

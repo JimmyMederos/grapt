@@ -252,6 +252,11 @@ pub trait AttemptPlan: Send {
         Ok(())
     }
 
+    /// Can the next Step reload a committed tool exchange after a stream cut?
+    fn supports_stream_recovery(&self) -> bool {
+        false
+    }
+
     /// Retain partial output and cue the next ordinary Step, if supported.
     /// The runtime's chain policy supplies the bound; this never opens I/O.
     fn output_continuation(&mut self, _kind: crate::step::OutputContinuation) -> bool {
