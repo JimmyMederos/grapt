@@ -15,6 +15,9 @@ mod cache {
             let mut result = serde_json::Map::new();
             for key in [
                 "cacheRequestChange",
+                "cacheControlChanged",
+                "cacheControlTtlChanged",
+                "cacheUsageFields",
                 "cacheRequestChangedItem",
                 "cacheRequestPreviousAttempt",
                 "cacheRequestBodyBytes",
@@ -43,6 +46,7 @@ mod cache {
                 .parse()
                 .map_err(|error| format!("{error}"))?;
             let metadata = json!({"cacheRequestChange":"input_changed",
+                "cacheControlChanged":true,"cacheControlTtlChanged":false,"cacheUsageFields":6,
                 "cacheRequestChangedItem":"7", "cacheRequestPreviousAttempt":"attempt_before",
                 "cacheRequestBodyBytes":1234,"cacheRequestToolsBytes":234,
                 "cacheRequestInstructionsBytes":345,
@@ -53,6 +57,9 @@ mod cache {
             assert_eq!(exported["session"], "ses_cache_export");
             assert_eq!(exported["metadata"]["cacheRequestChange"], "input_changed");
             assert_eq!(exported["metadata"]["cacheRequestChangedItem"], "7");
+            assert_eq!(exported["metadata"]["cacheControlChanged"], true);
+            assert_eq!(exported["metadata"]["cacheControlTtlChanged"], false);
+            assert_eq!(exported["metadata"]["cacheUsageFields"], 6);
             assert_eq!(
                 exported["metadata"]["cacheRequestPreviousAttempt"],
                 "attempt_before"

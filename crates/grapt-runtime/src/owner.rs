@@ -251,6 +251,12 @@ pub trait AttemptOwner: Send {
         true
     }
 
+    /// Check the original provider identity before attempt-local renaming.
+    /// Only a chain recovering from a cut can have a prior settled match.
+    fn replayed_local_call(&mut self, _call: &ToolCallId, _tool: &str, _input: &str) -> bool {
+        false
+    }
+
     /// Provider keep-alives the attempt reports back as
     /// [`Observation::ProviderHeartbeat`]. The default hears none.
     fn heartbeats(&self) -> Option<std::sync::Arc<tokio::sync::Notify>> {

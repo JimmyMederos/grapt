@@ -15,6 +15,33 @@
 use crate::authority::PolicyVersion;
 use crate::token_count::TokenCount;
 
+/// Presence on a compatible usage object, independent of counter values.
+/// Bits describe wire spellings only. An observed empty mask is distinct
+/// from an attempt for which no compatible usage object was observed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct CacheUsageFields(u8);
+
+impl CacheUsageFields {
+    pub const PROMPT_CACHE_HIT: u8 = 1;
+    pub const DETAILS_CACHED: u8 = 1 << 1;
+    pub const DETAILS_CACHE_WRITE: u8 = 1 << 2;
+    pub const CACHE_CREATION_INPUT: u8 = 1 << 3;
+    pub const CACHE_READ_INPUT: u8 = 1 << 4;
+    pub const PROMPT_CACHE_MISS: u8 = 1 << 5;
+
+    pub fn bits(self) -> u8 {
+        self.0
+    }
+
+    pub fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    pub fn observe(&mut self, field: u8) {
+        self.0 |= field;
+    }
+}
+
 /// The arithmetic rule that produced a leaf the provider did not state
 /// directly. The vocabulary is provider-neutral: routes choose a rule, but no
 /// provider identity enters durable usage truth.

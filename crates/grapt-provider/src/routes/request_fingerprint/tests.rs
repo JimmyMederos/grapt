@@ -81,16 +81,38 @@ fn comparison_window_never_certifies_an_unseen_prefix() -> TestResult {
     let prior = fingerprint(&body)?;
     let mut changed = body.clone();
     changed["input"][MAX_ITEMS + 1] = json!({"content":"unseen"});
-    assert_eq!(
-        fingerprint(&changed)?.compare(&prior),
-        RequestDelta::ComparisonBound
-    );
-    let items = changed["input"].as_array_mut().ok_or("input")?;
-    items.push(json!({"content":"appended"}));
-    assert_eq!(
-        fingerprint(&changed)?.compare(&prior),
-        RequestDelta::ComparisonBound
-    );
+    let tail_edit = RequestDelta::InputChanged { index: MAX_ITEMS };
+    assert_eq!(fingerprint(&changed)?.compare(&prior), tail_edit);
+    for (mut next, expected) in [
+        (body.clone(), RequestDelta::AppendOnly),
+        (changed, tail_edit),
+    ] {
+        next["input"]
+            .as_array_mut()
+            .ok_or("input")?
+            .extend((0..50).map(|i| json!(i)));
+        assert_eq!(
+            fingerprint(&next)?.compare(&prior),
+            RequestDelta::ComparisonBound
+        );
+        let observed = RequestFingerprint::at_boundary(
+            &next,
+            &["route", "account-version"],
+            next.to_string().len(),
+            Some(prior.count),
+        )
+        .ok_or("bounded")?;
+        assert_eq!(observed.compare(&prior), expected);
+        let durable = observed.durable().ok_or("durable")?;
+        assert_eq!(durable.prefixes().len(), MAX_ITEMS);
+        let comparison = durable.compare(&prior.durable().ok_or("prior")?);
+        assert!(comparison.complete);
+        assert_eq!(comparison.append_only, expected == RequestDelta::AppendOnly);
+        assert_eq!(
+            comparison.changed_components.contains(&"input"),
+            expected == tail_edit
+        );
+    }
     assert_eq!(prior.compare(&prior), RequestDelta::Identical);
     body["input"]
         .as_array_mut()

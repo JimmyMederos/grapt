@@ -10,7 +10,8 @@ use crate::owner::AttemptOwner;
 use crate::residency::Cancellation;
 use crate::settlement::{StepSettlementContext, StepSettlementOwner};
 use crate::step::{
-    AttemptSource, HistorySource, StepDriver, StepPolicy, StepResult, StepTerminalHandoff,
+    AttemptSource, HistorySource, OutputContinuation, StepDriver, StepPolicy, StepResult,
+    StepTerminalHandoff,
 };
 
 use super::{ActiveChain, AllowanceExhausted, LocationRuntime, RuntimeDrain};
@@ -166,9 +167,15 @@ impl<L: LocationRuntime> RuntimeDrain<L> {
             .await
             .map_err(|error| failure(format!("step {index} owner preparation failed: {error}")))?;
 
-        let owner = StepSettlementOwner::new(owner, self.gateway.clone(), settlement)
+        let mut owner = StepSettlementOwner::new(owner, self.gateway.clone(), settlement)
             .with_receipts(chain.attempts.receipt_settlement());
-        let (returned, report) = StepDriver::run(
+        owner.recovery = std::mem::take(&mut chain.recovery);
+        let mut policy = policy;
+        let limit = policy.max_attempts();
+        if chain.can_continue() && chain.attempts.supports_stream_recovery() {
+            policy.arm_stream_recovery(owner.recovery.streak);
+        }
+        let (mut returned, report) = StepDriver::run(
             step,
             policy,
             &mut chain.attempts,
@@ -178,38 +185,12 @@ impl<L: LocationRuntime> RuntimeDrain<L> {
             cancellation,
         )
         .await;
+        let dropped = Self::retain_recovery(chain, &mut returned.recovery, &report);
         chain.owner = Some(returned.into_inner());
         chain.steps_run += 1;
         chain.next_step = index.saturating_add(1);
-        // The final attempt's `visible_progress` tracks non-empty closed text
-        // or tool calls, independent of retry visibility (`visible_output`) and
-        // forced durable reasoning flushes.
-        let reasoning_only = is_reasoning_only_truncation(&report);
-        chain
-            .attempts
-            .output_continuation(crate::step::OutputContinuation::Disabled);
-
-        let preserve_failure = match &report.result {
-            StepResult::OwnerRejected { .. } => true,
-            StepResult::Failed { failure } => matches!(
-                failure.reason(),
-                StepTerminalReason::Interrupted { .. } | StepTerminalReason::DurabilityFailure
-            ),
-            StepResult::Ended { .. } | StepResult::AdmissionRefused { .. } => false,
-        };
-        if !preserve_failure {
-            if let Some(budget) = &chain.spend_budget {
-                budget.check()?;
-            }
-        }
-        Self::route_step_result(
-            &mut chain.attempts,
-            &session,
-            index,
-            report,
-            reasoning_only,
-            &mut chain.consecutive_reasoning_only_truncations,
-        )
+        let cancelled = cancel.borrow().is_some();
+        Self::route_step_result(chain, &session, index, report, cancelled, dropped, limit)
     }
 
     fn admit_step_budgets(
@@ -267,18 +248,76 @@ impl<L: LocationRuntime> RuntimeDrain<L> {
         Ok(())
     }
 
+    fn retain_recovery(
+        chain: &mut ActiveChain<L>,
+        recovery: &mut crate::settlement::StreamRecovery,
+        report: &crate::step::StepReport,
+    ) -> bool {
+        let Some(last) = report.receipts.last() else {
+            return false;
+        };
+        if !matches!(report.result, StepResult::Ended { .. }) {
+            return false;
+        }
+        let dropped = matches!(
+            last.decision,
+            crate::step::AttemptDecision::ContinueAfterDrop
+        );
+        let streak = next_recovery_streak(recovery.streak, dropped, &last.diagnostics);
+        if streak > 0 {
+            chain.recovery = std::mem::take(recovery);
+            chain.recovery.streak = streak;
+        }
+        dropped
+    }
+
+    fn check_settled_budget(
+        chain: &ActiveChain<L>,
+        result: &StepResult,
+    ) -> Result<(), CoordinatorError> {
+        let preserve_failure = match result {
+            StepResult::OwnerRejected { .. } => true,
+            StepResult::Failed { failure } => matches!(
+                failure.reason(),
+                StepTerminalReason::Interrupted { .. } | StepTerminalReason::DurabilityFailure
+            ),
+            StepResult::Ended { .. } | StepResult::AdmissionRefused { .. } => false,
+        };
+        if !preserve_failure {
+            if let Some(budget) = &chain.spend_budget {
+                budget.check()?;
+            }
+        }
+        Ok(())
+    }
+
     fn route_step_result(
-        attempts: &mut L::Attempts,
+        chain: &mut ActiveChain<L>,
         session: &SessionId,
         index: u32,
         report: crate::step::StepReport,
-        reasoning_only: bool,
-        consecutive_reasoning_only: &mut u32,
+        cancelled: bool,
+        dropped: bool,
+        limit: u32,
     ) -> Result<RunOutcome, CoordinatorError> {
+        // The final attempt's `visible_progress` tracks non-empty closed text
+        // or tool calls, independent of retry visibility (`visible_output`) and
+        // forced durable reasoning flushes.
+        let reasoning_only = is_reasoning_only_truncation(&report);
+        let _ = chain
+            .attempts
+            .output_continuation(OutputContinuation::Disabled);
+
+        Self::check_settled_budget(chain, &report.result)?;
         let failure = |reason: String| CoordinatorError::Run {
             session: session.as_str().to_owned(),
             reason,
         };
+        if cancelled && chain.recovery.streak > 0 {
+            return Ok(RunOutcome::Interrupted);
+        }
+        let consecutive_reasoning_only = &mut chain.consecutive_reasoning_only_truncations;
+        let attempts = &mut chain.attempts;
         let result = report.result;
         let reasoning_only_truncation = reasoning_only && is_truncated_step_result(&result);
         if !reasoning_only_truncation {
@@ -286,16 +325,35 @@ impl<L: LocationRuntime> RuntimeDrain<L> {
             // zero-progress streak restarts from the next truncation.
             *consecutive_reasoning_only = 0;
         }
+        if dropped {
+            if !attempts.output_continuation(OutputContinuation::StreamDrop) {
+                return Err(failure(format!(
+                    "step {index} could not retain settled output after a stream cut"
+                )));
+            }
+            return Ok(RunOutcome::Continue);
+        }
         match result {
-            StepResult::Ended { finish } => Self::route_step_finish(
-                session,
-                attempts,
-                index,
-                finish,
-                failure,
-                reasoning_only_truncation,
-                consecutive_reasoning_only,
-            ),
+            StepResult::Ended { finish } => {
+                let outcome = Self::route_step_finish(
+                    session,
+                    attempts,
+                    index,
+                    finish,
+                    failure,
+                    reasoning_only_truncation,
+                    consecutive_reasoning_only,
+                )?;
+                if matches!(outcome, RunOutcome::Continue) && chain.recovery.streak >= limit {
+                    return Err(CoordinatorError::ProviderFailed {
+                        session: session.clone(),
+                        summary: format!(
+                            "step {index} exhausted stream recovery without a new tool execution"
+                        ),
+                    });
+                }
+                Ok(outcome)
+            }
             // The user stopped the chain: no retry, no further promotion, and
             // not an error — the Step terminal is already durable. This is a
             // typed match on the reason the driver wrote, so a watchdog stall
@@ -401,14 +459,13 @@ impl<L: LocationRuntime> RuntimeDrain<L> {
                             ),
                         });
                     }
-                    if !attempts.output_continuation(crate::step::OutputContinuation::ReasoningOnly)
-                    {
+                    if !attempts.output_continuation(OutputContinuation::ReasoningOnly) {
                         return Err(failure(format!(
                             "step {index} was truncated at the provider output ceiling \
                              with only reasoning; this source cannot retain and continue it"
                         )));
                     }
-                } else if !attempts.output_continuation(crate::step::OutputContinuation::Partial) {
+                } else if !attempts.output_continuation(OutputContinuation::Partial) {
                     return Err(failure(format!(
                         "step {index} was truncated at the provider output ceiling; \
                      this source cannot retain and continue the partial answer"
@@ -520,7 +577,7 @@ fn is_reasoning_only_truncation(report: &crate::step::StepReport) -> bool {
         .last()
         .is_some_and(|receipt| !receipt.diagnostics.visible_progress);
     continuation_kind(&report.result, no_visible_progress)
-        == Some(crate::step::OutputContinuation::ReasoningOnly)
+        == Some(OutputContinuation::ReasoningOnly)
 }
 
 /// Classify a finished Step by the progress its final attempt made.
@@ -533,12 +590,28 @@ fn continuation_kind(
     match result {
         StepResult::Ended { finish } if is_truncated_finish(*finish) => {
             if no_visible_progress {
-                Some(crate::step::OutputContinuation::ReasoningOnly)
+                Some(OutputContinuation::ReasoningOnly)
             } else {
-                Some(crate::step::OutputContinuation::Partial)
+                Some(OutputContinuation::Partial)
             }
         }
         _ => None,
+    }
+}
+
+// A text continuation keeps the replay guard without consuming its budget.
+// With no local launches, settled local calls can only be replay notices.
+fn next_recovery_streak(
+    streak: u32,
+    dropped: bool,
+    diagnostics: &crate::supervisor::Diagnostics,
+) -> u32 {
+    if dropped {
+        streak.saturating_add(1)
+    } else if diagnostics.tools_started > 0 || streak == 0 {
+        0
+    } else {
+        streak.saturating_add(u32::from(diagnostics.settled_local_calls > 0))
     }
 }
 
@@ -576,6 +649,20 @@ mod tests {
             continuation_kind(&ended(grapt_provider::FinishReason::ToolCalls), true),
             None
         );
+    }
+
+    #[test]
+    fn text_continuations_preserve_the_replay_guard_and_budget() {
+        let mut step = crate::supervisor::Diagnostics {
+            visible_progress: true,
+            ..Default::default()
+        };
+        assert_eq!(next_recovery_streak(1, false, &step), 1);
+        step.settled_local_calls = 1;
+        assert_eq!(next_recovery_streak(1, false, &step), 2);
+        step.tools_started = 1;
+        assert_eq!(next_recovery_streak(1, false, &step), 0);
+        assert_eq!(next_recovery_streak(1, true, &step), 2);
     }
 
     #[test]

@@ -5,7 +5,7 @@
 //! fragment can cross into the runtime. Every present wire leaf is validated
 //! as a bounded [`TokenCount`]; every derived leaf names its exact equation.
 
-use grapt_types::usage::{UsageDerivation, UsageField, UsageProtocolFamily};
+use grapt_types::usage::{CacheUsageFields, UsageDerivation, UsageField, UsageProtocolFamily};
 use grapt_types::{TokenCount, TokenCountError};
 use serde_json::Value;
 pub(crate) mod cohere;
@@ -181,6 +181,7 @@ pub struct TokenUsage {
     total: UsageField,
     protocol: Option<UsageProtocolFamily>,
     protocol_conflict: bool,
+    cache_fields: Option<CacheUsageFields>,
 }
 
 impl TokenUsage {
@@ -206,7 +207,12 @@ impl TokenUsage {
             total,
             protocol: None,
             protocol_conflict: false,
+            cache_fields: None,
         }
+    }
+
+    pub fn cache_fields(&self) -> Option<CacheUsageFields> {
+        self.cache_fields
     }
 
     pub fn input_total(&self) -> &UsageField {
@@ -337,6 +343,11 @@ impl TokenUsage {
             total: merge_field(&self.total, &later.total, route, UsageWireField::Total)?,
             protocol,
             protocol_conflict: conflicted,
+            cache_fields: self
+                .cache_fields
+                .into_iter()
+                .chain(later.cache_fields)
+                .reduce(CacheUsageFields::union),
         };
         let merged_5m = merge_field(
             &self.cache_write_5m,
@@ -614,18 +625,48 @@ pub(crate) fn normalize_compatible_usage(
     // OpenAI-compatible chat wires report prompt_tokens INCLUSIVE of cache;
     // the prompt_tokens_details breakdown is provider-specific and optional,
     // so an omitted cache counter does not prove a zero cache.
-    Ok(Some(
-        TokenUsage::new(
-            input_total,
-            input_fresh,
-            output,
-            reasoning,
-            cache_read,
-            cache_write,
-            total,
-        )
-        .with_protocol(UsageProtocolFamily::InclusiveInput),
-    ))
+    let mut normalized = TokenUsage::new(
+        input_total,
+        input_fresh,
+        output,
+        reasoning,
+        cache_read,
+        cache_write,
+        total,
+    )
+    .with_protocol(UsageProtocolFamily::InclusiveInput);
+    normalized.cache_fields = Some(compatible_cache_fields(usage, input_details));
+    Ok(Some(normalized))
+}
+
+fn compatible_cache_fields(
+    usage: &serde_json::Map<String, Value>,
+    details: Option<&serde_json::Map<String, Value>>,
+) -> CacheUsageFields {
+    use CacheUsageFields as Fields;
+    let mut fields = Fields::default();
+    for (key, bit) in [
+        ("prompt_cache_hit_tokens", Fields::PROMPT_CACHE_HIT),
+        ("cache_creation_input_tokens", Fields::CACHE_CREATION_INPUT),
+        ("cache_read_input_tokens", Fields::CACHE_READ_INPUT),
+        ("prompt_cache_miss_tokens", Fields::PROMPT_CACHE_MISS),
+    ] {
+        if usage.get(key).is_some_and(|v| !v.is_null()) {
+            fields.observe(bit);
+        }
+    }
+    if let Some(details) = details {
+        if details.get("cached_tokens").is_some_and(|v| !v.is_null()) {
+            fields.observe(Fields::DETAILS_CACHED);
+        }
+        if details
+            .get("cache_write_tokens")
+            .is_some_and(|v| !v.is_null())
+        {
+            fields.observe(Fields::DETAILS_CACHE_WRITE);
+        }
+    }
+    fields
 }
 
 #[cfg(test)]

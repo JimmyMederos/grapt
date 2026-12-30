@@ -676,8 +676,12 @@ impl grapt_runtime::AttemptPlan for ProductPlan {
         Ok(())
     }
 
+    fn supports_stream_recovery(&self) -> bool {
+        matches!(self.context, PlanContext::Durable(_))
+    }
+
     fn output_continuation(&mut self, kind: grapt_runtime::OutputContinuation) -> bool {
-        let supported = matches!(&self.context, PlanContext::Durable(_));
+        let supported = self.supports_stream_recovery();
         self.output_continuation.set(if supported {
             kind
         } else {

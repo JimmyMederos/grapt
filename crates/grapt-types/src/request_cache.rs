@@ -33,6 +33,9 @@ pub struct RequestCacheFingerprint {
     components: RequestComponents,
     prefixes: Vec<RequestHash>,
     input_items: u32,
+    boundary: Option<(u32, RequestHash)>,
+    markers: Option<RequestHash>,
+    marker_ttls: Option<RequestHash>,
 }
 
 impl std::fmt::Debug for RequestCacheFingerprint {
@@ -54,7 +57,38 @@ impl RequestCacheFingerprint {
             components,
             prefixes,
             input_items,
+            boundary: None,
+            markers: None,
+            marker_ttls: None,
         })
+    }
+    /// Optional extensions to the original prefix ladder. The checkpoint
+    /// is the normalized array digest at a strict interior tail boundary.
+    pub fn with_diagnostics(
+        mut self,
+        boundary: Option<(u32, RequestHash)>,
+        markers: Option<RequestHash>,
+        marker_ttls: Option<RequestHash>,
+    ) -> Option<Self> {
+        if marker_ttls.is_some() && markers.is_none() {
+            return None;
+        }
+        if boundary.is_some_and(|(n, _)| n as usize <= MAX_PREFIX_ITEMS || n >= self.input_items) {
+            return None;
+        }
+        self.boundary = boundary;
+        self.markers = markers;
+        self.marker_ttls = marker_ttls;
+        Some(self)
+    }
+    pub fn boundary(&self) -> Option<(u32, RequestHash)> {
+        self.boundary
+    }
+    pub fn marker_ttls(&self) -> Option<RequestHash> {
+        self.marker_ttls
+    }
+    pub fn markers(&self) -> Option<RequestHash> {
+        self.markers
     }
     pub fn components(&self) -> &RequestComponents {
         &self.components
@@ -65,8 +99,16 @@ impl RequestCacheFingerprint {
     pub fn input_items(&self) -> u32 {
         self.input_items
     }
+    fn matches_boundary(&self, previous: &Self) -> Option<bool> {
+        let (count, hash) = self.boundary?;
+        (count == previous.input_items).then_some(hash == previous.components.input)
+    }
+
     /// An item boundary, not a token count. A capped comparison is a lower bound.
     pub fn stable_items(&self, previous: &Self) -> usize {
+        if self.matches_boundary(previous) == Some(true) {
+            return previous.input_items as usize;
+        }
         self.prefixes
             .iter()
             .zip(&previous.prefixes)
@@ -84,6 +126,9 @@ pub struct RequestCacheComparison {
     pub complete: bool,
     pub append_only: bool,
     pub identical: bool,
+    /// Movement and TTL edits are separate from semantic prefix equality.
+    pub cache_control_changed: Option<bool>,
+    pub cache_control_ttl_changed: Option<bool>,
 }
 impl RequestCacheFingerprint {
     pub fn compare(&self, previous: &Self) -> RequestCacheComparison {
@@ -103,8 +148,10 @@ impl RequestCacheFingerprint {
             }
         }
         let matched = self.stable_items(previous);
-        let different_item = matched < self.prefixes.len().min(previous.prefixes.len());
-        let identical = a.input == b.input;
+        let identical = self.input_items == previous.input_items && a.input == b.input;
+        let different_item = matched < self.prefixes.len().min(previous.prefixes.len())
+            || (self.input_items == previous.input_items && !identical)
+            || self.matches_boundary(previous) == Some(false);
         let stable_input_items = if identical {
             self.input_items as usize
         } else {
@@ -114,8 +161,15 @@ impl RequestCacheFingerprint {
             changed_components.push("input");
         }
         RequestCacheComparison {
-            stable_input_hash: if identical && self.input_items > 0 {
-                Some(a.input)
+            cache_control_ttl_changed: self
+                .marker_ttls
+                .zip(previous.marker_ttls)
+                .map(|(a, b)| a != b),
+            cache_control_changed: self.markers.zip(previous.markers).map(|(a, b)| a != b),
+            stable_input_hash: if (identical || matched > MAX_PREFIX_ITEMS)
+                && previous.input_items > 0
+            {
+                Some(b.input)
             } else {
                 matched.checked_sub(1).map(|i| self.prefixes[i])
             },
@@ -149,6 +203,25 @@ mod tests {
             items,
         )
         .ok_or_else(|| "fingerprint".into())
+    }
+    #[test]
+    fn legacy_markers_cannot_establish_a_ttl_change() -> Result<(), Box<dyn std::error::Error>> {
+        let base = fingerprint(0, &[])?;
+        let layout = Some([1; 32]);
+        let ttl = Some([2; 32]);
+        let legacy = base
+            .clone()
+            .with_diagnostics(None, layout, None)
+            .ok_or("legacy")?;
+        let current = base
+            .clone()
+            .with_diagnostics(None, layout, ttl)
+            .ok_or("current")?;
+        let cmp = current.compare(&legacy);
+        assert_eq!(cmp.cache_control_changed, Some(false));
+        assert_eq!(cmp.cache_control_ttl_changed, None);
+        assert!(base.with_diagnostics(None, None, ttl).is_none());
+        Ok(())
     }
     #[test]
     fn exact_append_changed_components_and_capped_boundary_stay_distinct() -> Result<(), String> {

@@ -24,6 +24,11 @@ impl RequestChange {
             Self::Tools => "tools changed".to_owned(),
             Self::Instructions => "instructions changed".to_owned(),
             Self::Options => "options changed".to_owned(),
+            Self::Input { index }
+                if usize::from(index) == grapt_types::request_cache::MAX_PREFIX_ITEMS =>
+            {
+                format!("input changed at or after item {}", u32::from(index) + 1)
+            }
             Self::Input { index } => format!("input item {} changed", u32::from(index) + 1),
             Self::Shortened { index } => {
                 format!("input shortened at item {}", u32::from(index) + 1)

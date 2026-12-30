@@ -2643,7 +2643,7 @@
   },
   {
    "file": "crates/grapt-product/src/execution/timing.rs",
-   "line": 140,
+   "line": 147,
    "function": "report_dispatch_samples",
    "guard": "self.dispatch_samples",
    "kind": "std-lock",
@@ -2660,7 +2660,7 @@
   },
   {
    "file": "crates/grapt-product/src/execution/timing.rs",
-   "line": 197,
+   "line": 204,
    "function": "dispatch_line",
    "guard": "self.tail_samples",
    "kind": "std-lock",
@@ -2677,7 +2677,7 @@
   },
   {
    "file": "crates/grapt-product/src/execution/timing.rs",
-   "line": 220,
+   "line": 227,
    "function": "report_tail_samples",
    "guard": "self.tail_samples",
    "kind": "std-lock",
@@ -4301,7 +4301,7 @@
   },
   {
    "file": "crates/grapt-runtime/src/application/step.rs",
-   "line": 181,
+   "line": 189,
    "function": "run_step",
    "guard": null,
    "kind": "unresolved",
@@ -4526,7 +4526,7 @@
   },
   {
    "file": "crates/grapt-runtime/src/settlement.rs",
-   "line": 716,
+   "line": 741,
    "function": "a_successful_step_writes_a_durable_success_terminal",
    "guard": null,
    "kind": "unresolved",
@@ -4544,7 +4544,7 @@
   },
   {
    "file": "crates/grapt-runtime/src/settlement.rs",
-   "line": 810,
+   "line": 835,
    "function": "same_owner_replay_of_the_success_terminal_is_idempotent",
    "guard": null,
    "kind": "unresolved",
@@ -4562,7 +4562,7 @@
   },
   {
    "file": "crates/grapt-runtime/src/settlement.rs",
-   "line": 871,
+   "line": 896,
    "function": "same_owner_replay_is_idempotent_and_suppresses_duplicate_advisory",
    "guard": null,
    "kind": "unresolved",
@@ -4580,7 +4580,7 @@
   },
   {
    "file": "crates/grapt-runtime/src/settlement.rs",
-   "line": 957,
+   "line": 982,
    "function": "reused_call_token_is_scoped_by_physical_attempt_and_same_pair_is_idempotent",
    "guard": null,
    "kind": "unresolved",
@@ -4598,7 +4598,7 @@
   },
   {
    "file": "crates/grapt-runtime/src/supervisor/attempt_loop/tests.rs",
-   "line": 142,
+   "line": 143,
    "function": "run",
    "guard": "observed",
    "kind": "std-lock",
@@ -4615,7 +4615,7 @@
   },
   {
    "file": "crates/grapt-runtime/src/supervisor/attempt_loop/tests.rs",
-   "line": 207,
+   "line": 208,
    "function": "local_tool_receives_the_exact_bounded_provider_input",
    "guard": "observed",
    "kind": "std-lock",

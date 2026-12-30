@@ -97,6 +97,10 @@ where
     let reader_task = io.spawn_reader(make_reader, fragment_tx);
     state.read_provider(&mut io).await;
 
+    let calls_settled = state
+        .calls
+        .values()
+        .all(|phase| *phase == CallPhase::Settled);
     let mut provider_ending = state.provider_ending();
     let (discarded, post_terminal, timing) = state
         .join_reader(&mut io, reader_task, &mut provider_ending)
@@ -112,7 +116,7 @@ where
     drop(tool_drain);
 
     let outcome = state.settle_attempt(provider_ending).await;
-    let diagnostics = state.diagnostics(&io.shared, discarded, post_terminal);
+    let diagnostics = state.diagnostics(&io.shared, discarded, post_terminal, calls_settled);
     state.report(outcome, diagnostics)
 }
 
@@ -130,6 +134,7 @@ struct AttemptState<O> {
     calls: BTreeMap<ToolCallId, CallPhase>,
     identities: call_identity::CallIdentities,
     tools_started: usize,
+    settled_local_calls: usize,
     /// The typed detail of a `ProviderFailure` the stream carried, if any.
     /// It survives every ending on purpose: an interrupt or an owner refusal
     /// after a provider failure still reports the failure's class to the
@@ -257,6 +262,7 @@ impl<O: AttemptOwner> AttemptState<O> {
             calls: BTreeMap::new(),
             identities: call_identity::CallIdentities::default(),
             tools_started: 0,
+            settled_local_calls: 0,
             provider_failure: None,
             ending: Ending::Streaming,
         }
@@ -318,6 +324,7 @@ impl<O: AttemptOwner> AttemptState<O> {
                         break;
                     }
                     self.calls.insert(call, CallPhase::Settled);
+                    self.settled_local_calls += 1;
                 }
 
                 _ = io.cancel_rx.changed() => {
@@ -366,6 +373,9 @@ impl<O: AttemptOwner> AttemptState<O> {
         mut fragment: AttemptFragment,
         io: &mut AttemptIo<T>,
     ) -> Result<bool, OwnerError> {
+        let replayed = matches!(&fragment,
+            AttemptFragment::ToolCalled { call, tool, input, execution: ToolExecution::Local, .. }
+            if self.owner.replayed_local_call(call, tool, input));
         if let Some(call) = fragment.call() {
             let hosted = matches!(
                 &fragment,
@@ -431,6 +441,10 @@ impl<O: AttemptOwner> AttemptState<O> {
             }
         }
         if let Some(tool) = launch {
+            if replayed {
+                self.settle_replay(tool.call).await?;
+                return Ok(false);
+            }
             self.calls.insert(tool.call.clone(), CallPhase::Started);
             self.tools_started += 1;
             let nested = if io.tools.is_composition(&tool.name) {
@@ -442,6 +456,24 @@ impl<O: AttemptOwner> AttemptState<O> {
             io.spawn_local(&self.attempt, tool, nested);
         }
         Ok(accepted.terminal)
+    }
+
+    /// The renamed call is already committed. Pair it with its own readable
+    /// terminal through the ordinary artifact and settlement boundaries.
+    async fn settle_replay(&mut self, call: ToolCallId) -> Result<(), OwnerError> {
+        let output = self.owner.capture_hosted_output(
+            "Not run again: identical call already settled before the stream disconnected.",
+        )?;
+        let terminal = DurableFact::ToolTerminal {
+            call: call.clone(),
+            outcome: ToolOutcome::Completed {
+                output: Some(output),
+            },
+        };
+        commit(&mut self.owner, terminal).await?;
+        self.calls.insert(call, CallPhase::Settled);
+        self.settled_local_calls += 1;
+        Ok(())
     }
 
     fn capture_hosted_terminal(

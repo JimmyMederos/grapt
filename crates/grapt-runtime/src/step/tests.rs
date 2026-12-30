@@ -212,3 +212,58 @@ fn jittered_backoff_is_deterministic_bounded_and_varies_by_salt() {
         ceiling
     );
 }
+
+#[test]
+fn stream_recovery_requires_a_settled_cut_and_another_step(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use crate::supervisor::{AttemptReport, ProviderFailureDetail};
+    let transport = TerminalClass::Transport;
+    let mut report = AttemptReport {
+        attempt: PhysicalAttemptId::new("att_settled_cut").ok_or("attempt")?,
+        outcome: StepOutcome::Failed {
+            failure: grapt_provider::AttemptFailure::new(
+                grapt_types::AttemptTerminalReason::ProviderFailure { class: transport },
+                "stream cut",
+            ),
+        },
+        diagnostics: Diagnostics {
+            visible_output: true,
+            calls_settled: true,
+            settled_local_calls: 1,
+            ..Default::default()
+        },
+        provider_failure: Some(ProviderFailureDetail {
+            class: ProviderFailureClass::Transport,
+            classification: None,
+        }),
+        cancelled_by: None,
+    };
+    let decide =
+        |report: &AttemptReport, policy: &StepPolicy| classify(report, policy, false, 1, 0, 0);
+    let stop = AttemptDecision::Stop {
+        reason: StepTerminalReason::ProviderFailure { class: transport },
+    };
+    let mut policy = ruled();
+    assert_eq!(decide(&report, &policy), stop);
+    policy.arm_stream_recovery(0);
+    assert_eq!(decide(&report, &policy), AttemptDecision::ContinueAfterDrop);
+    report.diagnostics.settled_local_calls = 0;
+    assert_eq!(decide(&report, &policy), stop);
+    report.diagnostics.settled_local_calls = 1;
+    report.diagnostics.calls_settled = false;
+    assert_eq!(decide(&report, &policy), stop);
+    report.diagnostics.calls_settled = true;
+    report.diagnostics.cancelled = true;
+    assert_eq!(decide(&report, &policy), stop);
+    report.diagnostics.cancelled = false;
+    policy.arm_stream_recovery(policy.max_attempts() - 1);
+    assert_eq!(decide(&report, &policy), stop);
+    report.outcome = StepOutcome::OwnerRejected {
+        error: OwnerError {
+            reason: "refused".into(),
+        },
+    };
+    policy.arm_stream_recovery(0);
+    assert_eq!(decide(&report, &policy), AttemptDecision::Settled);
+    Ok(())
+}

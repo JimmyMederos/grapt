@@ -623,3 +623,24 @@ fn anthropic_usage_merge_handles_split_frame_and_conflicting_ttl_breakdowns(
     assert!(degraded.cache_write_1h().is_absent());
     Ok(())
 }
+
+#[test]
+fn compatible_cache_presence_distinguishes_zero_from_null_or_omission(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use serde_json::json;
+    for (usage, expected) in [
+        (json!({}), 0),
+        (
+            json!({"prompt_cache_hit_tokens":null,"prompt_tokens_details":{"cached_tokens":null,"cache_write_tokens":null}}),
+            0,
+        ),
+        (
+            json!({"prompt_cache_hit_tokens":0,"prompt_tokens_details":{"cached_tokens":0,"cache_write_tokens":0}}),
+            7,
+        ),
+    ] {
+        let usage = normalize_compatible_usage(&json!({"usage":usage}))?.ok_or("missing usage")?;
+        assert_eq!(usage.cache_fields().ok_or("fields")?.bits(), expected);
+    }
+    Ok(())
+}

@@ -195,6 +195,15 @@ impl<O: AttemptOwner> AttemptOwner for ProgressOwner<O> {
         self.inner.committed_output()
     }
 
+    fn replayed_local_call(
+        &mut self,
+        call: &grapt_types::ToolCallId,
+        tool: &str,
+        input: &str,
+    ) -> bool {
+        self.inner.replayed_local_call(call, tool, input)
+    }
+
     async fn call_recorded(&mut self, call: &grapt_types::ToolCallId) -> Result<bool, OwnerError> {
         self.inner.call_recorded(call).await
     }

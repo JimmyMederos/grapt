@@ -55,9 +55,9 @@
 //! whole chain; until a later authenticated join it has no sealed continuation,
 //! so every public attempt source fails closed before any identity or stream.
 //! # No legacy loop, and no implicit retry
-//! An interrupt ends the chain with no further Step, and a failed Step
-//! propagates rather than being retried here — the retry law lives inside
-//! [`StepDriver`] and stops at its policy bound.
+//! An interrupt ends the chain. Only [`StepDriver`] may retry a Step.
+//! A transport cut after settled output can advance to a new Step on
+//! reloaded history, subject to a separate consecutive-drop bound.
 
 use std::sync::Arc;
 
@@ -319,6 +319,7 @@ struct ActiveChain<L: LocationRuntime + ?Sized> {
     /// text and no tool calls. Bounded in `application::step` so a model that
     /// only plans fails cleanly instead of looping on zero-progress cues.
     consecutive_reasoning_only_truncations: u32,
+    recovery: crate::settlement::StreamRecovery,
 }
 
 impl<L: LocationRuntime> ActiveChain<L> {
@@ -341,6 +342,7 @@ impl<L: LocationRuntime> ActiveChain<L> {
             spend_budget: None,
             writer: chain.writer,
             consecutive_reasoning_only_truncations: 0,
+            recovery: Default::default(),
         }
     }
 
@@ -729,6 +731,7 @@ impl<M: LocationServiceMap> RuntimeApplication<M> {
                 .attempts
                 .output_continuation(crate::step::OutputContinuation::Disabled);
             chain.consecutive_reasoning_only_truncations = 0;
+            chain.recovery = Default::default();
             chain.joined_since_load = true;
             return Ok(());
         }
