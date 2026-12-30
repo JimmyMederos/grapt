@@ -263,9 +263,10 @@ impl<L: LocationRuntime> RuntimeDrain<L> {
             last.decision,
             crate::step::AttemptDecision::ContinueAfterDrop
         );
-        if dropped || (recovery.streak > 0 && last.diagnostics.tools_started == 0) {
+        let streak = next_recovery_streak(recovery.streak, dropped, &last.diagnostics);
+        if streak > 0 {
             chain.recovery = std::mem::take(recovery);
-            chain.recovery.streak = chain.recovery.streak.saturating_add(1);
+            chain.recovery.streak = streak;
         }
         dropped
     }
@@ -598,6 +599,22 @@ fn continuation_kind(
     }
 }
 
+// A text continuation keeps the replay guard without consuming its budget.
+// With no local launches, settled local calls can only be replay notices.
+fn next_recovery_streak(
+    streak: u32,
+    dropped: bool,
+    diagnostics: &crate::supervisor::Diagnostics,
+) -> u32 {
+    if dropped {
+        streak.saturating_add(1)
+    } else if diagnostics.tools_started > 0 || streak == 0 {
+        0
+    } else {
+        streak.saturating_add(u32::from(diagnostics.settled_local_calls > 0))
+    }
+}
+
 /// Record one reasoning-only truncation; `true` when the bound is reached
 /// and the chain must stop rather than continue.
 fn record_reasoning_only_truncation(consecutive: &mut u32) -> bool {
@@ -632,6 +649,20 @@ mod tests {
             continuation_kind(&ended(grapt_provider::FinishReason::ToolCalls), true),
             None
         );
+    }
+
+    #[test]
+    fn text_continuations_preserve_the_replay_guard_and_budget() {
+        let mut step = crate::supervisor::Diagnostics {
+            visible_progress: true,
+            ..Default::default()
+        };
+        assert_eq!(next_recovery_streak(1, false, &step), 1);
+        step.settled_local_calls = 1;
+        assert_eq!(next_recovery_streak(1, false, &step), 2);
+        step.tools_started = 1;
+        assert_eq!(next_recovery_streak(1, false, &step), 0);
+        assert_eq!(next_recovery_streak(1, true, &step), 2);
     }
 
     #[test]

@@ -5,6 +5,7 @@
 //! Request comparisons never certify provider cache reuse.
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
 use std::io::{self, Write};
 
 const MAX_BYTES: usize = 4 * 1024 * 1024;
@@ -222,8 +223,8 @@ impl RequestFingerprint {
         self.markers.layout != previous.markers.layout
     }
 
-    /// Ordered lifetimes exclude positions, so moving the rolling tip on
-    /// append cannot mask a simultaneous change of the cache policy.
+    /// Compare distinct lifetimes per section, independent of how many
+    /// breakpoints use the same policy or where they occur.
     pub fn cache_control_ttl_changed(&self, previous: &Self) -> bool {
         self.markers.ttls != previous.markers.ttls
     }
@@ -429,18 +430,19 @@ struct MarkerHashes {
 }
 
 #[derive(Default)]
-struct MarkerHasher {
+struct MarkerHasher<'a> {
     layout: Hasher,
     ttls: Hasher,
+    seen: BTreeSet<(&'a str, Option<&'a str>)>,
 }
 
-impl MarkerHasher {
+impl<'a> MarkerHasher<'a> {
     fn record(
         &mut self,
-        section: &str,
+        section: &'a str,
         index: usize,
         block: Option<usize>,
-        marker: &Value,
+        marker: &'a Value,
     ) -> Option<()> {
         // Preserve the original layout digest for durable records written
         // before lifetime reporting. Omitted TTL means the route default.
@@ -451,7 +453,11 @@ impl MarkerHasher {
             None => serde_json::to_writer(&mut self.layout, &(section, index, marker)),
         }
         .ok()?;
-        serde_json::to_writer(&mut self.ttls, &(section, marker.get("ttl"))).ok()
+        let policy = (section, marker.get("ttl").and_then(Value::as_str));
+        if self.seen.insert(policy) {
+            serde_json::to_writer(&mut self.ttls, &policy).ok()?;
+        }
+        Some(())
     }
 
     fn finish(self) -> MarkerHashes {

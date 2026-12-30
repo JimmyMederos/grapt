@@ -104,6 +104,7 @@ async fn marker_positions_and_lifetimes_are_distinct_from_message_edits() -> Tes
     let adapter = adapter(2).with_dispatch(observer);
     let mut prior = None;
     for (id, prefix_items, conversation) in [
+        ("att_single", 1, OneHour),
         ("att_first", 1, OneHour),
         ("att_move", 3, OneHour),
         ("att_ttl", 3, FiveMinutes),
@@ -121,8 +122,9 @@ async fn marker_positions_and_lifetimes_are_distinct_from_message_edits() -> Tes
             answer.into(),
             user("c").into(),
         ];
-        let append = id == "att_append";
-        if append {
+        if id == "att_single" {
+            chat.messages.truncate(1);
+        } else if id == "att_append" {
             let mut reply = user("d");
             reply.role = crate::MessageRole::Assistant;
             chat.messages.extend([
@@ -137,12 +139,16 @@ async fn marker_positions_and_lifetimes_are_distinct_from_message_edits() -> Tes
         };
         let fragments = drain(open_fixture(&adapter, attempt).await).await;
         assert_eq!(finish_of(&fragments), Some(FinishReason::Stop));
+        let body = fixture.body.lock().map_err(|_| "fixture body")?;
+        let markers = body.matches(r#""cache_control""#).count();
+        assert_eq!(markers, if id == "att_single" { 1 } else { 2 });
         let fp = samples.try_next()?.request.ok_or("request")?;
         if let Some(old) = &prior {
             use crate::RequestDelta::{AppendOnly, Identical};
+            let append = matches!(id, "att_first" | "att_append");
             assert_eq!(fp.compare(old), if append { AppendOnly } else { Identical });
             assert!(fp.cache_control_changed(old));
-            let changed = id != "att_move";
+            let changed = matches!(id, "att_ttl" | "att_append");
             assert_eq!(fp.cache_control_ttl_changed(old), changed);
             let cmp = fp
                 .durable()
