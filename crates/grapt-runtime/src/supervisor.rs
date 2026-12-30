@@ -41,6 +41,7 @@ mod nested;
 #[cfg(test)]
 pub(crate) mod reservation_probe;
 mod task_drivers;
+pub use attempt_tasks::FileAccess;
 pub use nested::{NestedCallError, NestedTools};
 
 use crate::{
@@ -121,6 +122,21 @@ pub trait ToolRunner: Send + Sync + 'static {
     fn known_unexecuted(&self, _call: &ToolCallId) -> bool {
         false
     }
+    /// Classify direct calls in the active wire vocabulary before spawning.
+    fn file_access(&self, tool: &str) -> FileAccess {
+        FileAccess::canonical(tool)
+    }
+
+    /// Lexical targets of a direct mutation, without filesystem access.
+    /// Returning None keeps the call ordered against every other mutation.
+    fn mutation_paths(
+        &self,
+        _tool: &str,
+        _input: &BoundedToolInput,
+    ) -> Option<Vec<std::path::PathBuf>> {
+        None
+    }
+
     /// Trusted composition metadata, never a declaration supplied by a guest.
     fn is_composition(&self, _tool: &str) -> bool {
         false
@@ -238,6 +254,12 @@ pub struct Diagnostics {
     /// closed text or a tool call), independent of retry visibility or early
     /// reasoning flushes.
     pub visible_progress: bool,
+    /// Every launched call already had a durable terminal when input ended.
+    /// Cleanup of abandoned work cannot retroactively authorize continuation.
+    pub calls_settled: bool,
+    /// Local result pairs committed before the provider stopped. This includes
+    /// replay notices, but excludes hosted results and cleanup terminals.
+    pub settled_local_calls: usize,
     /// Whether this attempt was cancelled before finishing naturally.
     pub cancelled: bool,
 }

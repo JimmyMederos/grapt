@@ -140,6 +140,9 @@ impl PreservedPrefixPlan {
 pub struct PrefixPlanInput<'a> {
     /// Leading durable conversation items in exact wire order.
     pub positioned: &'a [(Option<u64>, CodexInputItem)],
+    /// Annotations count against all prefix limits, but are absent from
+    /// the history rows used to calculate total_removable_bytes.
+    pub turn_annotations: &'a std::collections::BTreeSet<usize>,
     /// Durable assistant messages covering the leading region.
     pub messages: &'a [AssistantMessage],
     /// Exclusive compaction cut `from`.
@@ -213,10 +216,11 @@ pub fn plan_preserved_prefix(
         let charge = admission::item_charge(item).map_err(PrefixPlanError::ChargeFailed)?;
         let item_units = usize::try_from(charge).map_err(PrefixPlanError::ChargeOutOfRange)?;
         prefix_units = prefix_units.saturating_add(item_units);
-        if let Some(seq) = *seq {
-            if seq != input.current_seq && !matches!(item, CodexInputItem::EffortUpdate(_)) {
-                kept_removable_bytes = kept_removable_bytes.saturating_add(item_bytes);
-            }
+        if seq.is_some_and(|seq| seq != input.current_seq)
+            && !input.turn_annotations.contains(&index)
+            && !matches!(item, CodexInputItem::EffortUpdate(_))
+        {
+            kept_removable_bytes = kept_removable_bytes.saturating_add(item_bytes);
         }
 
         if input

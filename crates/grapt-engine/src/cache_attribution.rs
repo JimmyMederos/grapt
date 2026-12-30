@@ -182,6 +182,8 @@ mod tests {
     ) -> RequestCacheComparison {
         RequestCacheComparison {
             changed_components: changed,
+            cache_control_changed: None,
+            cache_control_ttl_changed: None,
             stable_input_items: stable,
             stable_input_hash: None,
             complete,

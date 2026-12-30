@@ -19,6 +19,7 @@ pub(super) enum State {
 impl State {
     pub(super) fn set(&mut self, kind: OutputContinuation) {
         match kind {
+            OutputContinuation::StreamDrop => *self = Self::Retained,
             OutputContinuation::Disabled => {
                 if matches!(self, Self::Cued(_)) {
                     *self = Self::Retained;

@@ -178,22 +178,9 @@ fn create_in(address: SocketAddr, directory: &Path) -> String {
         .to_owned()
 }
 
-fn notice_rows(root: &Path, session: &str) -> i64 {
-    let store = EventStore::open(&root.join("database.sqlite3"), "mcp-notice-evidence")
-        .unwrap_or_else(|error| panic!("evidence store is unreadable: {error}"));
-    store
-        .connection()
-        .query_row(
-            "SELECT COUNT(*) FROM event WHERE aggregate_family = 'session' AND aggregate_id = ?1
-             AND type = 'session.notice.recorded.1'",
-            [session],
-            |row| row.get(0),
-        )
-        .unwrap_or_else(|error| panic!("evidence query failed: {error}"))
-}
-
 #[test]
-fn a_refused_mcp_config_is_announced_once_kept_from_the_model_and_cleared_once() {
+fn a_refused_mcp_config_is_announced_once_kept_from_the_model_and_cleared_once(
+) -> rusqlite::Result<()> {
     let _journey = process_journey_custody();
     let root = root("mcp-notice");
     let directory = prepare_project(&root);
@@ -235,7 +222,7 @@ fn a_refused_mcp_config_is_announced_once_kept_from_the_model_and_cleared_once()
 
     child.stop_after_witness(&root);
     drop(child);
-    let recorded = notice_rows(&root, &session);
+    let (recorded, anchors) = prompt_cache::notice_rows(&root, &session)?;
     process_fixture::cleanup(&root);
     let _ = fs::remove_dir_all(&directory);
 
@@ -267,6 +254,13 @@ fn a_refused_mcp_config_is_announced_once_kept_from_the_model_and_cleared_once()
         "the cleared notice was repeated: {}",
         after_fix.stderr
     );
+    assert_eq!(anchors, 2, "one discovery warning and one resolution");
+    assert_eq!(
+        bodies[4]
+            .matches("Previous standing warnings have been resolved.")
+            .count(),
+        1
+    );
     assert_eq!(recorded, 2, "one notice for the breakage, one for its fix");
     let notices: Vec<&str> = history["data"]
         .as_array()
@@ -291,6 +285,7 @@ fn a_refused_mcp_config_is_announced_once_kept_from_the_model_and_cleared_once()
             );
         }
     }
+    Ok(())
 }
 
 #[test]

@@ -944,3 +944,11 @@ fn preparation_sees_the_repaired_call() -> Result<(), Box<dyn std::error::Error>
     assert!(prepare_effect(root.path(), READ_TOOL, &outside, &routes).is_err());
     Ok(())
 }
+
+#[test]
+fn all_builtins_have_explicit_file_access() {
+    use grapt_runtime::supervisor::FileAccess;
+    for name in super::catalog::BUILTIN_TOOL_NAMES {
+        assert!(FileAccess::builtin(name).is_some(), "{name}");
+    }
+}

@@ -140,17 +140,16 @@ impl<S: AttemptSource, H: HistorySource, T: ToolRunner> Driver<'_, S, H, T> {
             owner = returned;
             let decision = self.attempt_decision(&report, stalled, owner.can_switch_provider());
             let attempt_salt = backoff::salt_from_str(attempt.as_str());
-            self.receipts.push(AttemptReceipt {
-                attempt,
-                step: self.step,
-                ordinal: self.ordinal,
-                generation: self.generation,
-                outcome: report.outcome.clone(),
-                decision: decision.clone(),
-                diagnostics: report.diagnostics.clone(),
-            });
+            self.record_attempt(attempt, &report, &decision);
             let continued = match decision {
                 AttemptDecision::Settled => break step_outcome(report.outcome, None),
+                // The failed physical receipt above keeps its class. The Step
+                // has usable output and no provider completion assertion.
+                AttemptDecision::ContinueAfterDrop => {
+                    break StepResult::Ended {
+                        finish: FinishReason::Unknown,
+                    }
+                }
                 AttemptDecision::Stop { reason } => {
                     break step_outcome(report.outcome, Some(reason))
                 }
@@ -179,6 +178,23 @@ impl<S: AttemptSource, H: HistorySource, T: ToolRunner> Driver<'_, S, H, T> {
                 compactions: self.rebuilds + self.requested,
             },
         )
+    }
+
+    fn record_attempt(
+        &mut self,
+        attempt: PhysicalAttemptId,
+        report: &AttemptReport,
+        decision: &AttemptDecision,
+    ) {
+        self.receipts.push(AttemptReceipt {
+            attempt,
+            step: self.step,
+            ordinal: self.ordinal,
+            generation: self.generation,
+            outcome: report.outcome.clone(),
+            decision: decision.clone(),
+            diagnostics: report.diagnostics.clone(),
+        });
     }
 
     fn attempts_remaining(&self) -> u32 {

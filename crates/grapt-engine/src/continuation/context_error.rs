@@ -69,6 +69,8 @@ pub enum ContextError {
     #[error("{0}")]
     RetainedUnreadable(#[from] RetainedError),
     #[error("{0}")]
+    TurnContext(#[from] grapt_session::notice::NoticeError),
+    #[error("{0}")]
     UnreadableInput(#[from] grapt_session::inbox::InboxError),
     #[error("{0}")]
     UserImageUnreadable(#[from] UserInputError),
@@ -166,6 +168,7 @@ impl ContextError {
             Self::Capacity(capacity) => Some(*capacity),
             Self::Failed(_)
             | Self::RetainedUnreadable(_)
+            | Self::TurnContext(_)
             | Self::UnreadableInput(_)
             | Self::UserImageUnreadable(_)
             | Self::StructuralReadFailed(_)

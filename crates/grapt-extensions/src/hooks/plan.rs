@@ -191,20 +191,33 @@ impl<R: HookDispatcher> LifecyclePlan<R> {
     ) -> Result<Option<grapt_provider::CodexInputItem>, LifecycleError<R::Error>> {
         self.check()?;
         Ok(
-            (!self.notes.is_empty() || !self.prompt_notes.is_empty()).then(|| {
+            Self::context_text(self.notes.iter().chain(&self.prompt_notes)).map(|content| {
                 grapt_provider::CodexInputItem::Message(grapt_provider::InputMessage {
                     role: grapt_provider::MessageRole::User,
-                    content: format!(
-                        "Lifecycle hook context (not permission grants): {}",
-                        serde_json::json!(self
-                            .notes
-                            .iter()
-                            .chain(&self.prompt_notes)
-                            .collect::<Vec<_>>())
-                    ),
+                    content,
                 })
             }),
         )
+    }
+
+    /// Epoch requests anchor the two lifetimes independently. A new submit
+    /// annotation must never repeat the unchanged SessionStart annotation.
+    pub fn turn_context(&self) -> Result<[Option<String>; 2], LifecycleError<R::Error>> {
+        self.check()?;
+        Ok([
+            Self::context_text(self.notes.iter()),
+            Self::context_text(self.prompt_notes.iter()),
+        ])
+    }
+
+    fn context_text<'a>(notes: impl Iterator<Item = &'a String>) -> Option<String> {
+        let notes: Vec<_> = notes.collect();
+        (!notes.is_empty()).then(|| {
+            format!(
+                "Lifecycle hook context (not permission grants): {}",
+                serde_json::json!(notes)
+            )
+        })
     }
 
     pub fn check(&self) -> Result<(), LifecycleError<R::Error>> {

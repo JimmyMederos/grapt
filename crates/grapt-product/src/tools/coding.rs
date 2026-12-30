@@ -24,12 +24,13 @@ impl ProviderFieldSchema for bool {
     }
 }
 
-pub(super) const WRITE_DESCRIPTION: &str = "Create/replace UTF-8 (≤1 MiB; JSON≤256 KiB). Existing files require fs.overwrite; parent must exist. No symlinks/traversal. Prefer edit/patch for small changes.";
+pub(super) const WRITE_DESCRIPTION: &str = "Create/replace UTF-8 (≤1 MiB; JSON≤256 KiB). Existing files require fs.overwrite; creates up to 64 missing workspace directories. External parents must exist. No symlinks/traversal. Prefer edit/patch for small changes.";
 pub(super) const GLOB_DESCRIPTION: &str = "Sorted glob: *, ?, [], {}, whole-component **. path/exclude; limit=100 caps results, not traversal. Honors ignores; include_ignored adds ignored/hidden. Name build dirs in path. No links/control metadata. totalMatches/truncated show coverage.";
 pub(super) const GREP_DESCRIPTION: &str = "Text search: case-sensitive literals; regex=true uses Rust regex. path/glob/exclude; limit=100. Honors ignores; include_ignored adds ignored/hidden. Name build dirs in path. Binary/oversized skips; complete/truncated show coverage.";
 pub(super) const READ_LINES_DESCRIPTION: &str = "UTF-8≤1MiB; 400/max2000 lines; ~192KiB/page. Default N→text+patch sha256; resume 1-based Unicode cursors. structured=true: JSON offsets/cursors.";
 pub(super) const LIST_DESCRIPTION: &str = "Sorted entries/kinds. Honors ignores; include_ignored adds ignored/hidden. Name build dirs in path. No links/control metadata. Reports truncated/skipped.";
 
+const MAX_NEW_DIRECTORIES: usize = 64;
 const DEFAULT_RESULTS: u64 = 100;
 
 tool_arguments! {
@@ -126,6 +127,7 @@ pub(super) enum CodingTarget {
     },
     Write {
         path: PathBuf,
+        parents: Vec<PathBuf>,
         create_only: bool,
     },
     /// An existing regular file, as approved for replacement under fs.overwrite.
@@ -242,15 +244,13 @@ fn prepare_coding(
     }
     .to_owned();
     Ok(PreparedEffect {
-        capability: filesystem_capability(
-            if write {
-                EffectClass::FilesystemWrite
-            } else {
-                EffectClass::FilesystemRead
-            },
-            &resource,
-            write,
-        ),
+        capability: match &target {
+            CodingTarget::Write { path, parents, .. } if !parents.is_empty() => {
+                paths::planned_write_capability(root, parents.iter().chain([path]))
+            }
+            _ if write => filesystem_capability(EffectClass::FilesystemWrite, &resource, true),
+            _ => filesystem_capability(EffectClass::FilesystemRead, &resource, false),
+        },
         target: EffectTarget::Coding(target),
         action,
         resource,
@@ -473,7 +473,7 @@ fn relative_path<'a>(root: &Path, requested: &'a str) -> Result<&'a Path, Relati
 
 /// What a write would do to its target, decided before permission is asked.
 enum WriteTarget {
-    New(PathBuf),
+    New(PathBuf, Vec<PathBuf>),
     Existing(PathBuf),
 }
 
@@ -522,9 +522,16 @@ fn overwrite_still_approved(
     Ok(old)
 }
 
-fn create_target(root: &Path, requested: &str, create_only: bool) -> Result<PathBuf, WriteError> {
+fn create_target(
+    root: &Path,
+    requested: &str,
+    create_only: bool,
+    approved: &[PathBuf],
+) -> Result<PathBuf, WriteError> {
     match write_target(root, requested)? {
-        WriteTarget::New(path) => Ok(path),
+        // Another writer may already have created some approved directories.
+        WriteTarget::New(path, missing) if approved.ends_with(&missing) => Ok(path),
+        WriteTarget::New(..) => Err(WriteError::TargetChanged),
         WriteTarget::Existing(_) if create_only => Err(WriteError::CreateOnly),
         WriteTarget::Existing(_) => Err(WriteError::TargetExists),
     }
@@ -534,18 +541,10 @@ fn write_target(root: &Path, requested: &str) -> Result<WriteTarget, WriteError>
     let (parent, name, external) = match relative_path(root, requested) {
         Ok(relative) => {
             let name = relative.file_name().ok_or(WriteError::MissingFilename)?;
-            let parent = relative.parent().ok_or(WriteError::MissingParent)?;
-            grapt_tools::local::walk_without_links(root, parent, || {
-                format!(
-                    "write parent directory {} does not exist; create it first with the shell",
-                    parent.display()
-                )
-            })?;
-            let parent = super::paths::resolve_existing_typed(
-                root,
-                parent.to_str().ok_or(WriteError::ParentNotUtf8)?,
-                true,
-            )?;
+            let (parent, missing) = file_effects::workspace_parent(root, relative)?;
+            if !missing.is_empty() {
+                return Ok(WriteTarget::New(parent.join(name), missing));
+            }
             (parent, name.to_os_string(), false)
         }
         Err(RelativePathError::OutsideWorkspace(_)) if Path::new(requested).is_absolute() => {
@@ -564,7 +563,7 @@ fn write_target(root: &Path, requested: &str) -> Result<WriteTarget, WriteError>
     let target = parent.join(&name);
     // Apply the existing control-metadata policy even when the target does not exist.
     if crate::tools::paths::instruction_path(&target)
-        || (external && crate::tools::paths::is_protected_external_write(&target))
+        || (external && crate::tools::paths::is_protected_write(&target))
         || protected_paths(root).iter().any(|protected| {
             protected.as_canonical().is_some_and(|protected| {
                 grapt_types::path::same_spelling(protected, &path_text(&target))
@@ -574,7 +573,7 @@ fn write_target(root: &Path, requested: &str) -> Result<WriteTarget, WriteError>
         return Err(WriteError::ProtectedMetadata);
     }
     match std::fs::symlink_metadata(&target) {
-        Ok(metadata) if metadata.file_type().is_file() => {
+        Ok(metadata) if metadata.is_file() && !is_link(&metadata) => {
             let target_str = target.to_str().ok_or(WriteError::TargetNotUtf8)?;
             let target = if external {
                 super::paths::resolve_existing_allowing_external(root, target_str, true)?
@@ -584,7 +583,9 @@ fn write_target(root: &Path, requested: &str) -> Result<WriteTarget, WriteError>
             Ok(WriteTarget::Existing(target))
         }
         Ok(_) => Err(WriteError::TargetNotRegular),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(WriteTarget::New(target)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            Ok(WriteTarget::New(target, Vec::new()))
+        }
         Err(error) => Err(WriteError::Metadata(error)),
     }
 }
@@ -607,6 +608,8 @@ pub(super) enum WriteError {
     TargetNotUtf8,
     #[error("write parent is not a directory")]
     ParentNotDirectory,
+    #[error("write exceeds 64 new parent directories")]
+    TooManyParents,
     #[error("tool path names protected control metadata")]
     ProtectedMetadata,
     #[error("write target exists and is not a regular file; write replaces files only")]

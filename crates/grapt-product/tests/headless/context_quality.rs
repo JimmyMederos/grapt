@@ -1025,6 +1025,15 @@ fn start_session(
 ) -> Result<StartedSession, Box<dyn std::error::Error>> {
     let dir = root(name);
     prepare(&dir, limit);
+    start_prepared(dir, window, files, scripts)
+}
+
+fn start_prepared(
+    dir: PathBuf,
+    window: u64,
+    files: &[(&str, Vec<u8>)],
+    scripts: Vec<Script>,
+) -> Result<StartedSession, Box<dyn std::error::Error>> {
     prepare_model_inventory(&dir, window);
     for (path, content) in files {
         fs::write(dir.join(path), content)?;
@@ -1380,8 +1389,10 @@ fn cq_warm_prefix_preserved_byte_identical_across_compaction_and_restart(
         Script::SuccessText("Continued cleanly after second compaction."),
         Script::SuccessText("Continued cleanly after restart."),
     ];
-    let (root, provider, child, addr, ses) =
-        start_session("cq-warm-prefix", 500_000, 128_000, &files, scripts)?;
+    let dir = root("cq-warm-prefix");
+    prepare(&dir, 500_000);
+    prompt_cache::annotation_hooks(&dir, true)?;
+    let (root, provider, child, addr, ses) = start_prepared(dir, 128_000, &files, scripts)?;
     let obj = "Step 1 objective: read wp-small.txt and report.";
     prompt_read_idle(addr, &ses, "msg_wp_1", obj, "call_wp_1");
     prompt_read_idle(addr, &ses, "msg_wp_2", "Step 2: wp-mid.", "call_wp_2");
@@ -1424,7 +1435,16 @@ fn cq_warm_prefix_preserved_byte_identical_across_compaction_and_restart(
         .iter()
         .position(|i| i["role"] == "user" && i["content"] == obj)
         .ok_or("start")?;
-    let end = start + 4;
+    let end = start + 6;
+    assert!(pre[start + 1].to_string().contains("session-marker"));
+    assert!(pre[start + 2].to_string().contains("submit-marker-1"));
+    assert_eq!(
+        restart
+            .iter()
+            .filter(|item| item.to_string().contains("session-marker"))
+            .count(),
+        1
+    );
     assert_eq!(post1[..end], pre[..end], "compaction 1 mutated warm prefix");
     assert_eq!(post2[..end], pre[..end], "compaction 2 mutated warm prefix");
     assert_eq!(restart[..end], post2[..end], "restart mutated warm prefix");

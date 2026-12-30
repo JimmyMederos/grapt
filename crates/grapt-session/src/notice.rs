@@ -1,4 +1,4 @@
-//! Durable user-facing notices about a Session's turns. Three kinds: the
+//! Durable notices about a Session's turns. Public examples include the
 //! MCP servers (or the MCP configuration) a turn could not use; a prompt
 //! that was admitted but not run yet because something blocked its turn
 //! before it began (it stays queued for the Session's next turn); an
@@ -10,8 +10,7 @@
 //! A notice is recorded only when the set CHANGES from the Session's last
 //! one, read back from the log, so an unchanged breakage is announced once
 //! however many turns or restarts follow, and a fix is announced once as an
-//! empty set. Reasons are product-authored text; a notice is never provider
-//! history.
+//! empty set. Private turn annotations are projected only into coding requests.
 //!
 //! A notice of a kind this build does not know (a later build wrote it) is
 //! informational, so the reader skips it instead of refusing the Session's
@@ -138,6 +137,7 @@ pub use query::{
 };
 mod sandbox_worktree_config;
 mod tool_excluded;
+pub mod turn_context;
 use context_trim::CONTEXT_TRIMMED;
 pub use context_trim::{record_context_trimmed, ContextEstimate, ContextTrimNotice};
 pub use tool_excluded::{record_tool_excluded, ExcludedTool, ToolExcludedNotice};
@@ -374,8 +374,8 @@ fn skipped(
                         THEN CASE WHEN json_valid(data) THEN data END END AS safe_data
                  FROM event WHERE aggregate_family = 'session' AND aggregate_id = ?1
                  AND type = 'session.notice.recorded.1' AND {visible}))
-             WHERE shape = 'text' AND kind NOT IN (?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
-             GROUP BY kind ORDER BY kind LIMIT ?2"
+             WHERE shape = 'text' AND kind NOT IN (?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, '{turn_context}')
+             GROUP BY kind ORDER BY kind LIMIT ?2", turn_context = turn_context::KIND
         ))
         ?;
     let limit = i64::try_from(MAX_SKIPPED_KINDS)?;
@@ -504,7 +504,7 @@ pub fn public_notice_predicate(data: &str) -> String {
     .map(|kind| format!("'{kind}'"))
     .join(",");
     let internal = format!(
-        "json_valid({data}) AND json_extract({data}, '$.kind') IN ('{TOKEN_CALIBRATION}', '{BODY_LIMIT}')"
+        "json_valid({data}) AND json_extract({data}, '$.kind') IN ('{TOKEN_CALIBRATION}', '{BODY_LIMIT}', '{}')", turn_context::KIND
     );
     format!("CASE WHEN {internal} THEN 0 WHEN length(CAST({data} AS BLOB)) > {MAX_NOTICE_DATA_BYTES} THEN 1 WHEN NOT json_valid({data}) THEN 1 WHEN json_type({data}, '$.kind') IS NOT 'text' THEN 1 ELSE json_extract({data}, '$.kind') IN ({kinds}) END")
 }

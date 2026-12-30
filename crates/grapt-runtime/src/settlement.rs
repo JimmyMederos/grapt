@@ -92,10 +92,30 @@ struct ToolSettlementCoordinate {
     created_ms: i64,
 }
 
+/// Keep settled identities across drops and steps with no new executions.
+/// Progress on a clean step or a new human input ends recovery. Keyed hashes keep
+/// arguments out of this bounded, chain-local replay check. Provider ids
+/// alone are insufficient because different Steps can reuse them.
+#[derive(Default)]
+pub(crate) struct StreamRecovery {
+    pub(crate) streak: u32,
+    keys: std::hash::RandomState,
+    calls: BTreeMap<u64, StepNumber>,
+}
+
+impl StreamRecovery {
+    fn replayed(&mut self, step: StepNumber, call: &ToolCallId, tool: &str, input: &str) -> bool {
+        use std::hash::BuildHasher;
+        let key = self.keys.hash_one((call, tool, input));
+        *self.calls.entry(key).or_insert(step) != step
+    }
+}
+
 /// The one-Step decorator installed at the existing `StepDriver` terminal
 /// commit. The inner owner is returned to the active chain after the driver.
 pub(crate) struct StepSettlementOwner<O> {
     inner: O,
+    pub(crate) recovery: StreamRecovery,
     gateway: InboxGateway,
     context: StepSettlementContext,
     advisory: StepTerminalAdvisory,
@@ -115,6 +135,7 @@ impl<O: AttemptOwner> StepSettlementOwner<O> {
     pub(crate) fn new(inner: O, gateway: InboxGateway, context: StepSettlementContext) -> Self {
         Self {
             inner,
+            recovery: StreamRecovery::default(),
             gateway,
             context,
             advisory: StepTerminalAdvisory::None,
@@ -411,6 +432,10 @@ impl<O: AttemptOwner> AttemptOwner for StepSettlementOwner<O> {
 
     fn committed_output(&self) -> bool {
         self.inner.committed_output()
+    }
+
+    fn replayed_local_call(&mut self, call: &ToolCallId, tool: &str, input: &str) -> bool {
+        self.recovery.replayed(self.context.step, call, tool, input)
     }
 
     async fn call_recorded(&mut self, call: &grapt_types::ToolCallId) -> Result<bool, OwnerError> {

@@ -38,6 +38,7 @@ pub(super) fn quiet_step() -> watch::Receiver<Option<grapt_types::InterruptionSo
 mod interrupt_refusal;
 mod nonclean_exit;
 mod reader_cancellation;
+mod stream_recovery;
 
 struct ScriptedReader(std::vec::IntoIter<AttemptFragment>);
 
@@ -289,13 +290,13 @@ async fn execute_report(
         quiet_step(),
     )
     .await;
-    let report = &result.1;
-    assert!(matches!(report.outcome, StepOutcome::Ended { .. }));
     (result.0.inner, result.1)
 }
 
 async fn execute(script: Vec<AttemptFragment>, name: &str) -> RecordingOwner {
-    execute_report(script, name).await.0
+    let (owner, report) = execute_report(script, name).await;
+    assert!(matches!(report.outcome, StepOutcome::Ended { .. }));
+    owner
 }
 
 fn script(terminal: AttemptFragment) -> Vec<AttemptFragment> {
@@ -410,6 +411,7 @@ async fn fixture_8_hosted_eof_settles_result_missing_before_attempt_failure() {
     )
     .await;
     assert!(matches!(report.outcome, StepOutcome::Failed { .. }));
+    assert!(!report.diagnostics.calls_settled);
     let facts = &owner.committed;
     let terminal_index = facts.iter().position(|fact| {
         matches!(
@@ -558,6 +560,7 @@ async fn provider_failure_aborts_never_returning_tool_before_attempt_failure() {
         Err(_) => panic!("provider failure waited forever for its local tool"),
     };
     assert!(matches!(report.outcome, StepOutcome::Failed { .. }));
+    assert!(!report.diagnostics.calls_settled);
     let facts = &owner.committed;
     let terminal_index = facts
         .iter()
@@ -611,6 +614,7 @@ async fn same_block_provider_deltas_report_one_exact_coalesced_fragment() {
         "att_coalesced_diagnostic",
     )
     .await;
+    assert!(matches!(report.outcome, StepOutcome::Ended { .. }));
     let deltas: Vec<_> = owner
         .committed
         .iter()
@@ -930,5 +934,72 @@ mod ending_precedence {
         assert!(!ending.is_cancelled());
         assert!(!ending.is_refused());
         assert_eq!(ending.cause(), None);
+    }
+}
+
+struct ConcurrentReads(Arc<tokio::sync::Barrier>);
+
+impl ToolRunner for ConcurrentReads {
+    fn run(
+        &self,
+        _call: ToolCallId,
+        tool: String,
+        _input: crate::BoundedToolInput,
+    ) -> BoxFuture<'static, ToolTerminalOutcome> {
+        let barrier = self.0.clone();
+        Box::pin(async move {
+            if tool == "edit" {
+                return ToolTerminalOutcome::Failed {
+                    reason: ToolFailureReason::AuthorityUnavailable,
+                    detail: None,
+                };
+            }
+            barrier.wait().await;
+            ToolTerminalOutcome::Completed { output: None }
+        })
+    }
+}
+
+#[tokio::test]
+async fn three_reads_overlap_even_after_a_refused_edit() {
+    for refused in [false, true] {
+        let mut script = Vec::new();
+        if refused {
+            script.push(tool_call(
+                call_named("refused"),
+                "edit",
+                ToolExecution::Local,
+            ));
+        }
+        for id in ["first", "second", "third"] {
+            script.push(tool_call(call_named(id), "read", ToolExecution::Local));
+        }
+        script.push(ProviderTerminal {
+            finish: FinishReason::ToolCalls,
+            usage: None,
+            state: AdapterState::none(),
+        });
+        let (tx, rx) = watch::channel(None);
+        let run = run_attempt(
+            attempt("att_parallel_reads"),
+            move || ScriptedReader(script.into_iter()),
+            Arc::new(ConcurrentReads(Arc::new(tokio::sync::Barrier::new(3)))),
+            RecordingOwner::new(),
+            tx,
+            rx,
+            DrainResidency::new().token(),
+            quiet_step(),
+        );
+        let result = tokio::time::timeout(std::time::Duration::from_secs(3), run).await;
+        assert!(matches!(
+            result,
+            Ok((
+                _,
+                AttemptReport {
+                    outcome: StepOutcome::Ended { .. },
+                    ..
+                }
+            ))
+        ));
     }
 }

@@ -137,6 +137,11 @@ fn request_diagnostic_metadata_is_closed_and_does_not_invent_a_miss_cause() -> R
         ("tools_changed", None, Some("tools changed")),
         ("input_changed", Some("2"), Some("input item 3 changed")),
         (
+            "input_changed",
+            Some("512"),
+            Some("input changed at or after item 513"),
+        ),
+        (
             "input_shortened",
             Some("512"),
             Some("input shortened at item 513"),

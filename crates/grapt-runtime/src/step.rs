@@ -158,6 +158,7 @@ const RULED_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 pub struct StepPolicy {
     version: PolicyVersion,
     max_attempts: u32,
+    continue_after_drop: bool,
     base_backoff: Duration,
     max_retry_delay: Duration,
     max_overflow_rebuilds: u32,
@@ -319,6 +320,7 @@ impl StepPolicy {
         Ok(Self {
             version,
             max_attempts,
+            continue_after_drop: false,
             base_backoff,
             max_retry_delay,
             max_overflow_rebuilds,
@@ -327,6 +329,12 @@ impl StepPolicy {
             no_output_timeout: RULED_NO_OUTPUT_TIMEOUT,
             attempt_timeout: RULED_ATTEMPT_TIMEOUT,
         })
+    }
+
+    /// Only the turn coordinator can supply a new Step and reload history.
+    /// The last permitted cut must retain its transport failure terminal.
+    pub(crate) fn arm_stream_recovery(&mut self, consecutive_drops: u32) {
+        self.continue_after_drop = consecutive_drops.saturating_add(1) < self.max_attempts;
     }
 
     pub fn max_attempts(&self) -> u32 {
@@ -698,7 +706,7 @@ impl StepTerminalHandoff {
     }
 }
 
-/// Which output-ceiling continuation cue, if any, the next Step carries.
+/// Which output continuation, if any, the next Step carries.
 ///
 /// `Partial` retains visible text or a settled tool exchange and asks the
 /// model to continue from where it stopped. `ReasoningOnly` is a `Length`
@@ -710,6 +718,8 @@ pub enum OutputContinuation {
     Disabled,
     Partial,
     ReasoningOnly,
+    /// Reload committed output without claiming the token ceiling was hit.
+    StreamDrop,
 }
 
 /// A deferred, one-shot provider stream opener.
@@ -752,6 +762,11 @@ pub trait AttemptSource {
     /// Rebind read-only context after a promoted human input joins recovery.
     fn promote_input(&mut self, _input: &grapt_types::MessageId) -> Result<(), InputContextError> {
         Ok(())
+    }
+
+    /// Can the next Step reload a committed tool exchange after a stream cut?
+    fn supports_stream_recovery(&self) -> bool {
+        false
     }
 
     /// Retain partial output and cue the next ordinary Step, if supported.
@@ -847,6 +862,9 @@ pub trait AttemptSource {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AttemptDecision {
     Settled,
+    /// This attempt failed after settled output. End the Step without a
+    /// completion assertion and advance through the coordinator boundary.
+    ContinueAfterDrop,
     Retry {
         after: Duration,
     },

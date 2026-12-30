@@ -176,7 +176,10 @@ fn a_session_moves_into_and_out_of_claude_after_a_midturn_instruction_edit(
 
 /// An attended Anthropic root serving `model`, with the old project policy
 /// and a file for the model to rewrite.
-fn prepare_epoch_root(root: &Path, model: &str) -> Result<(), Box<dyn std::error::Error>> {
+pub(super) fn prepare_epoch_root(
+    root: &Path,
+    model: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
     prepare(root, 120_000);
     attended(root);
     context_quality::configure_anthropic(root, 200_000);

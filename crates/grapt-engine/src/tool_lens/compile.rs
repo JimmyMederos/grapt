@@ -5,7 +5,7 @@ mod antigravity;
 mod lower;
 use grapt_types::tool_lens::arguments::{google_v2_aliases, google_v2_spec};
 
-use grapt_provider::ToolDefinition;
+use grapt_provider::{ToolDefinition, ToolInputFormat};
 use grapt_types::tool_lens::{HostShell, LensId, LensPin, LensVersion, SchemaDialect, WireCaps};
 use lower::{
     anthropic_wire_spec, google_wire_spec, inject_nullable_subagent_type,
@@ -78,6 +78,39 @@ impl LensDropPolicy {
     }
 }
 
+/// Keep one patch language and one normalized schema. Only the provider's
+/// input envelope changes. The product supplies the native grammar.
+fn lower_apply_patch(caps: &WireCaps, definitions: &mut [ToolDefinition]) -> bool {
+    let Some(tool) = definitions
+        .iter_mut()
+        .find(|tool| tool.name == APPLY_PATCH_TOOL)
+    else {
+        return false;
+    };
+    if !caps.freeform_text_tools {
+        tool.input_format = ToolInputFormat::Json;
+        let description = tool.description.get_or_insert_default();
+        description.insert_str(0, "Pass the patch text in the input field. ");
+    }
+    true
+}
+
+/// Reduced lenses need a patch tool only when their native editing and
+/// shell tools cannot cover the operation. Respect patch-only allowlists.
+fn retain_patch_fallback(
+    caps: &WireCaps,
+    definitions: &mut Vec<ToolDefinition>,
+    policy: LensDropPolicy,
+) {
+    let needed = !(policy.plan_mode || policy.allow_edit_write && policy.allow_shell);
+    let apply = needed && policy.allow_apply_patch && lower_apply_patch(caps, definitions);
+    definitions.retain(|tool| match tool.name.as_str() {
+        APPLY_PATCH_TOOL => apply,
+        PATCH_TOOL => needed && !apply,
+        _ => true,
+    });
+}
+
 /// A compiled, immutable ToolLens surface for one physical attempt.
 #[derive(Debug, Clone)]
 pub struct CompiledLens {
@@ -139,20 +172,21 @@ impl CompiledLens {
         self
     }
 
-    /// Compile the canonical control lens (`canonical@1` legacy or
-    /// `canonical@2` current), reproducing `selection.rs` byte-for-byte.
+    /// Only historical canonical pins select the operations schema on
+    /// function-only routes. Current pins always speak the text patch language.
     pub fn compile_canonical(
         version: LensVersion,
         host: HostShell,
         caps: &WireCaps,
         mut definitions: Vec<ToolDefinition>,
     ) -> Result<Self, ToolLensError> {
-        let withheld = if caps.freeform_text_tools {
+        let retire_legacy = version.value() >= LensVersion::V2.value();
+        let withheld = if retire_legacy || caps.freeform_text_tools {
+            lower_apply_patch(caps, &mut definitions);
             PATCH_TOOL
         } else {
             APPLY_PATCH_TOOL
         };
-        let retire_legacy = version.value() >= LensVersion::V2.value();
         definitions.retain(|tool| {
             tool.name != withheld
                 && (!retire_legacy || !RETIRED_CANONICAL_TOOLS.contains(&tool.name.as_str()))
@@ -172,10 +206,8 @@ impl CompiledLens {
     /// Compile `openai@1` (default OpenAI/Codex surface) or `openai-shell@1`
     /// (POSIX shell-only A/B arm) with a closed vocabulary.
     ///
-    /// - When `caps.freeform_text_tools` is true, `apply_patch` is the sole
-    ///   file-mutation surface (`edit`, `write`, `patch` are withheld). On
-    ///   routes without freeform grammar support, `patch`/`edit`/`write` stay
-    ///   offered and `apply_patch` is withheld so the model can still edit.
+    /// - Prefer `apply_patch` in the route's input format. Keep the other
+    ///   editing tools when policy or the catalog excludes it.
     /// - On non-ephemeral POSIX (`HostShell::PosixSh`), `exec_command` +
     ///   `write_stdin` replace one-shot `shell`. In ephemeral mode or on
     ///   Windows (`+cmd`), `shell` remains offered honestly.
@@ -191,14 +223,12 @@ impl CompiledLens {
         policy: LensDropPolicy,
     ) -> Result<Self, ToolLensError> {
         let all_builtin_names: Vec<String> = definitions.iter().map(|d| d.name.clone()).collect();
-        let has_apply_patch = definitions.iter().any(|tool| tool.name == APPLY_PATCH_TOOL);
         let has_shell = definitions.iter().any(|tool| tool.name == SHELL_TOOL);
         let has_exec = definitions
             .iter()
             .any(|tool| tool.name == EXEC_COMMAND_TOOL);
         let has_write_stdin = definitions.iter().any(|tool| tool.name == WRITE_STDIN_TOOL);
-        let use_freeform_patch =
-            caps.freeform_text_tools && policy.allow_apply_patch && has_apply_patch;
+        let use_apply_patch = policy.allow_apply_patch && lower_apply_patch(caps, &mut definitions);
         // Require BOTH halves of the persistent terminal pair (`exec_command`
         // AND `write_stdin`) to be present and allowed before dropping `shell`.
         let has_terminal_pair =
@@ -221,7 +251,7 @@ impl CompiledLens {
             if RETIRED_CANONICAL_TOOLS.contains(&name) {
                 return false;
             }
-            if use_freeform_patch {
+            if use_apply_patch {
                 if matches!(name, PATCH_TOOL | EDIT_TOOL | WRITE_TOOL) {
                     return false;
                 }
@@ -287,22 +317,11 @@ impl CompiledLens {
             && definitions.iter().any(|d| d.name == SUBAGENT_TOOL);
         let keep_async_control = policy.keep_background && !policy.plan_mode;
         let drop_async_subagents = has_subagent || policy.plan_mode;
-        // Require BOTH edit + write AND shell (for delete/rename) before dropping
-        // patch tools in Implement mode; Plan mode always omits patch tools.
-        let drop_patch_tools = policy.plan_mode || (policy.allow_edit_write && policy.allow_shell);
+        retain_patch_fallback(caps, &mut definitions, policy);
         let drop_view_image = policy.allow_multimodal_read;
-        let keep_freeform_apply_patch =
-            !drop_patch_tools && caps.freeform_text_tools && policy.allow_apply_patch;
-        let keep_structured_patch = !drop_patch_tools && !keep_freeform_apply_patch;
         definitions.retain(|tool| {
             let name = tool.name.as_str();
             if name == "read_lines" {
-                return false;
-            }
-            if name == APPLY_PATCH_TOOL && !keep_freeform_apply_patch {
-                return false;
-            }
-            if name == PATCH_TOOL && !keep_structured_patch {
                 return false;
             }
             if policy.drops_terminal(name) {
@@ -384,22 +403,11 @@ impl CompiledLens {
         policy: LensDropPolicy,
     ) -> Result<Self, ToolLensError> {
         let all_builtin_names: Vec<String> = definitions.iter().map(|d| d.name.clone()).collect();
-        // Require edit + write AND shell (for delete/rename) before dropping
-        // patch tools in Implement mode; Plan mode always omits patch tools.
-        let drop_patch_tools = policy.plan_mode || (policy.allow_edit_write && policy.allow_shell);
+        retain_patch_fallback(caps, &mut definitions, policy);
         let drop_view_image = policy.allow_multimodal_read;
-        let keep_freeform_apply_patch =
-            !drop_patch_tools && caps.freeform_text_tools && policy.allow_apply_patch;
-        let keep_structured_patch = !drop_patch_tools && !keep_freeform_apply_patch;
         definitions.retain(|tool| {
             let name = tool.name.as_str();
             if RETIRED_CANONICAL_TOOLS.contains(&name) {
-                return false;
-            }
-            if name == APPLY_PATCH_TOOL && !keep_freeform_apply_patch {
-                return false;
-            }
-            if name == PATCH_TOOL && !keep_structured_patch {
                 return false;
             }
             if policy.drops_terminal(name) {
@@ -445,20 +453,11 @@ impl CompiledLens {
         let posix = pin.host == HostShell::PosixSh;
         let agy = pin.version == LensVersion::V2;
         let background = policy.shell_continuation && !caps.ephemeral && !policy.plan_mode;
-        let drop_patch_tools = policy.plan_mode || (policy.allow_edit_write && policy.allow_shell);
+        retain_patch_fallback(caps, &mut definitions, policy);
         let drop_view_image = policy.allow_multimodal_read;
-        let keep_freeform_apply_patch =
-            !drop_patch_tools && caps.freeform_text_tools && policy.allow_apply_patch;
-        let keep_structured_patch = !drop_patch_tools && !keep_freeform_apply_patch;
         definitions.retain(|tool| {
             let name = tool.name.as_str();
             if RETIRED_CANONICAL_TOOLS.contains(&name) {
-                return false;
-            }
-            if name == APPLY_PATCH_TOOL && !keep_freeform_apply_patch {
-                return false;
-            }
-            if name == PATCH_TOOL && !keep_structured_patch {
                 return false;
             }
             if policy.drops_terminal(name) {

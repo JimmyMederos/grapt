@@ -36,6 +36,25 @@ impl ContinuationRead<'_, '_> {
         })
     }
 
+    /// Read anchors on the same snapshot that supplied their promoted inputs.
+    pub(crate) fn anchor_turns(
+        &self,
+        live: &request_context::turn_context::Live,
+        history: &mut request_context::PlannedRecoveryContext,
+    ) -> Result<
+        Option<(
+            grapt_types::EventSeq,
+            grapt_session::notice::turn_context::TurnDelta,
+        )>,
+        ContextError,
+    > {
+        live.project(
+            self.inbox.store().connection(),
+            &self.continuation.session,
+            history,
+        )
+    }
+
     /// The request a native-epoch route sends, and whether it replays a
     /// signature made under the leading-prefix format, which carries no epoch
     /// updates. Updates add rows and never remove a replay, so the assembly

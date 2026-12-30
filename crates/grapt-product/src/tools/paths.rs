@@ -27,6 +27,23 @@ pub(super) fn filesystem_capability(
     ))
 }
 
+/// Bind permission to every planned filesystem effect, including directories.
+pub(super) fn planned_write_capability<'a>(
+    root: &Path,
+    paths: impl Iterator<Item = &'a PathBuf>,
+) -> CapabilityId {
+    let writable = paths
+        .map(|path| PathIdentity::canonical(path_text(path)))
+        .collect();
+    CapabilityId::derive(&ResolvedCapability::new(
+        EffectClass::FilesystemWrite,
+        None,
+        FilesystemAuthority::new(Vec::new(), writable, protected_paths(root)),
+        EgressAuthority::default(),
+        RealizedEnforcement::HarnessOnly,
+    ))
+}
+
 pub(super) fn invoke_capability(root: &Path) -> CapabilityId {
     invoke_program_capability(root, None)
 }
@@ -150,10 +167,10 @@ pub(super) fn is_outside_workspace(root: &Path, target: &Path) -> bool {
     )
 }
 
-/// True when an absolute path outside the workspace targets protected control
+/// True when a workspace-relative or external path targets protected control
 /// metadata (`.git`, `.grapt`, `.secode`, `.stateengine`, `.codex`, or
 /// instruction files like `AGENTS.md` / `CLAUDE.md`).
-pub(super) fn is_protected_external_write(target: &Path) -> bool {
+pub(super) fn is_protected_write(target: &Path) -> bool {
     instruction_path(target)
         || target.components().any(|component| {
             matches!(component, Component::Normal(name) if name.to_str().is_some_and(|name|
@@ -200,7 +217,7 @@ pub(super) fn resolve_existing_allowing_external(
             if profile_path(&target) {
                 return Err(ResolveError::ProtectedMetadata);
             }
-            if writable && is_protected_external_write(&target) {
+            if writable && is_protected_write(&target) {
                 return Err(ResolveError::ProtectedMetadata);
             }
             Ok(target)

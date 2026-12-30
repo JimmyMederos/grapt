@@ -1,5 +1,6 @@
 mod authorize;
 mod dispatch;
+mod mutation_paths;
 mod prepare;
 
 #[cfg(test)]
@@ -73,6 +74,28 @@ impl EditQueue {
 }
 
 impl ToolRunner for PermissionToolRunner {
+    fn file_access(&self, tool: &str) -> grapt_runtime::supervisor::FileAccess {
+        use grapt_runtime::supervisor::FileAccess;
+        let vocabulary = self.vocabulary_for_call(false);
+        if let Some(access) = FileAccess::builtin(vocabulary.canonical_for(tool).unwrap_or(tool)) {
+            access
+        } else if self.serves(tool, &vocabulary) {
+            // CodeMode, MCP and plugin calls may run arbitrary file effects.
+            // Only their direct call participates in response ordering.
+            FileAccess::Command
+        } else {
+            FileAccess::Independent
+        }
+    }
+
+    fn mutation_paths(&self, tool: &str, input: &BoundedToolInput) -> Option<Vec<PathBuf>> {
+        let vocabulary = self.vocabulary_for_call(false);
+        let canonical = vocabulary.canonical_for(tool).unwrap_or(tool);
+        let (decoded, _) =
+            dispatch::decode_direct_input(&vocabulary, canonical, input.clone()).ok()?;
+        mutation_paths::keys(&self.workspace.root, canonical, &decoded)
+    }
+
     fn is_composition(&self, tool: &str) -> bool {
         tool == EXECUTE_TOOL
     }

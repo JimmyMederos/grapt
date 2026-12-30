@@ -305,6 +305,8 @@ impl Recovery {
 fn comparison_json(c: &grapt_types::request_cache::RequestCacheComparison) -> Value {
     json!({
         "changed_components": c.changed_components,
+        "cache_control_changed": c.cache_control_changed,
+        "cache_control_ttl_changed": c.cache_control_ttl_changed,
         "stable_input_items": c.stable_input_items,
         "stable_input_hash": c.stable_input_hash.as_ref().map(grapt_store::event::request_cache::hash_hex),
         "complete": c.complete,

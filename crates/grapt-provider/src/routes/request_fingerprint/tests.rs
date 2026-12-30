@@ -81,16 +81,38 @@ fn comparison_window_never_certifies_an_unseen_prefix() -> TestResult {
     let prior = fingerprint(&body)?;
     let mut changed = body.clone();
     changed["input"][MAX_ITEMS + 1] = json!({"content":"unseen"});
-    assert_eq!(
-        fingerprint(&changed)?.compare(&prior),
-        RequestDelta::ComparisonBound
-    );
-    let items = changed["input"].as_array_mut().ok_or("input")?;
-    items.push(json!({"content":"appended"}));
-    assert_eq!(
-        fingerprint(&changed)?.compare(&prior),
-        RequestDelta::ComparisonBound
-    );
+    let tail_edit = RequestDelta::InputChanged { index: MAX_ITEMS };
+    assert_eq!(fingerprint(&changed)?.compare(&prior), tail_edit);
+    for (mut next, expected) in [
+        (body.clone(), RequestDelta::AppendOnly),
+        (changed, tail_edit),
+    ] {
+        next["input"]
+            .as_array_mut()
+            .ok_or("input")?
+            .extend((0..50).map(|i| json!(i)));
+        assert_eq!(
+            fingerprint(&next)?.compare(&prior),
+            RequestDelta::ComparisonBound
+        );
+        let observed = RequestFingerprint::at_boundary(
+            &next,
+            &["route", "account-version"],
+            next.to_string().len(),
+            Some(prior.count),
+        )
+        .ok_or("bounded")?;
+        assert_eq!(observed.compare(&prior), expected);
+        let durable = observed.durable().ok_or("durable")?;
+        assert_eq!(durable.prefixes().len(), MAX_ITEMS);
+        let comparison = durable.compare(&prior.durable().ok_or("prior")?);
+        assert!(comparison.complete);
+        assert_eq!(comparison.append_only, expected == RequestDelta::AppendOnly);
+        assert_eq!(
+            comparison.changed_components.contains(&"input"),
+            expected == tail_edit
+        );
+    }
     assert_eq!(prior.compare(&prior), RequestDelta::Identical);
     body["input"]
         .as_array_mut()
@@ -573,12 +595,18 @@ fn multi_turn_anthropic_and_compatible_breakpoints_report_append_only() -> TestR
 #[test]
 fn mid_session_system_updates_stay_append_only_on_gemini_gemma_and_bedrock() -> TestResult {
     use crate::{BedrockConverseRequest, GoogleGeminiRequest, MaxOutputTokens, MessageRole as R};
-    let t1 = vec![text_item(R::System, "base"), text_item(R::User, "u1")];
+    let t1 = vec![
+        text_item(R::System, "base"),
+        text_item(R::User, "u1"),
+        text_item(R::System, "standing notice"),
+        text_item(R::User, "start hook"),
+    ];
     let mut t2 = t1.clone();
     t2.extend([
         text_item(R::Assistant, "a1"),
         text_item(R::System, "AGENTS.md updated"),
         text_item(R::User, "u2"),
+        text_item(R::User, "submit hook"),
     ]);
     fn roles_of(arr: &Value) -> Vec<&str> {
         arr.as_array()
@@ -617,6 +645,20 @@ fn mid_session_system_updates_stay_append_only_on_gemini_gemma_and_bedrock() -> 
             tool_choice: None,
         })?)
     };
+    let cohere = |messages| -> TestResult<_> {
+        Ok(crate::cohere::body(&crate::CohereChatRequest {
+            model: test_model("cohere", "command-a")?,
+            messages,
+            max_tokens: None,
+            tools: Vec::new(),
+            tool_choice: None,
+        })?)
+    };
+    let prior = fingerprint(&cohere(t1.clone())?)?;
+    assert_eq!(
+        fingerprint(&cohere(t2.clone())?)?.compare(&prior),
+        RequestDelta::AppendOnly
+    );
     let (br1, br2) = (mk_br(t1)?, mk_br(t2)?);
     assert_eq!(br1["system"], br2["system"]);
     assert_eq!(

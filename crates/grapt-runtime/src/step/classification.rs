@@ -22,6 +22,16 @@ impl StepOutcome {
     }
 }
 
+// Abandoned tools get cleanup terminals, which cannot authorize more
+// effects. Only results committed before the cut qualify here.
+fn recoverable_cut(report: &AttemptReport) -> bool {
+    report.outcome.provider_failure_class() == Some(TerminalClass::Transport)
+        && report.diagnostics.visible_output
+        && report.diagnostics.settled_local_calls > 0
+        && report.diagnostics.calls_settled
+        && report.diagnostics.post_terminal_fragments == 0
+}
+
 /// The whole policy decision, as one pure function over the attempt's result.
 ///
 /// `attempts_used` is the 1-based ordinal of the attempt just finished, so the
@@ -89,14 +99,7 @@ pub(super) fn classify(
     };
 
     if detail.classification == Some(FailureClassification::ContextOverflow) {
-        if report.diagnostics.visible_output {
-            return AttemptDecision::Stop {
-                reason: StepTerminalReason::ContextFailure {
-                    failure: ContextFailure::Overflow,
-                },
-            };
-        }
-        if rebuilds >= policy.max_overflow_rebuilds() {
+        if report.diagnostics.visible_output || rebuilds >= policy.max_overflow_rebuilds() {
             return AttemptDecision::Stop {
                 reason: StepTerminalReason::ContextFailure {
                     failure: ContextFailure::Overflow,
@@ -117,6 +120,12 @@ pub(super) fn classify(
         && detail.classification == Some(FailureClassification::CredentialRefreshed);
     if !detail.class.is_retryable() && !credential_recovered {
         return AttemptDecision::Settled;
+    }
+    if policy.continue_after_drop
+        && detail.class == ProviderFailureClass::Transport
+        && recoverable_cut(report)
+    {
+        return AttemptDecision::ContinueAfterDrop;
     }
     // A retryable failure that already produced output stops the Step, and the
     // Step keeps the provider's OWN class. The string carrier discarded it:

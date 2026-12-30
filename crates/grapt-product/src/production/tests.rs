@@ -311,6 +311,47 @@ fn swr_c5_h1_description_bytes_drive_exact_product_admission_boundary() -> Resul
     Ok(())
 }
 
+#[test]
+fn window_floor_discards_pending_annotations_even_on_admission() -> Result<(), String> {
+    let (mut plan, _scratch) =
+        ceiling_test_plan(ProtocolFamily::OpenAiResponses, "floor", 120_000, 4096)?;
+    let planned = plan
+        .plan(
+            StepNumber::new(1).ok_or("step")?,
+            1,
+            HistoryGeneration::new(1),
+        )
+        .map_err(|e| e.detail)?;
+    let floor = grapt_types::EventSeq::new(1);
+    plan.admission.window_floor = Some(floor);
+    plan.prompt_context.pending = Some((
+        floor,
+        grapt_session::notice::turn_context::TurnDelta {
+            session_start: Some("already anchored before floor".into()),
+            ..Default::default()
+        },
+    ));
+    // This plan has no instruction owner, so a durable write would fail.
+    assert_eq!(plan.context_admission(&planned), Ok(None));
+    assert!(plan.prompt_context.pending.is_none());
+    Ok(())
+}
+
+#[test]
+fn prompt_cache_freezes_new_warnings_between_tool_steps() {
+    let mut context = InstructionContext::new();
+    let warning = [grapt_provider::CodexInputItem::Message(
+        grapt_provider::InputMessage {
+            role: grapt_provider::MessageRole::System,
+            content: "AGENTS.md changed".into(),
+        },
+    )];
+    assert!(context.standing_notices(&[]).is_empty());
+    assert!(context.standing_notices(&warning).is_empty());
+    context.promoted();
+    assert_eq!(context.standing_notices(&warning), warning);
+}
+
 fn ceiling_test_plan(
     family: ProtocolFamily,
     label: &str,
@@ -565,10 +606,19 @@ fn assert_patch_catalog(
             .and_then(|tool| tool.description.as_deref()),
         Some("Available shells: fixture-shell-list.")
     );
-    let (offered, withheld) = match planned.request.family() {
-        ProtocolFamily::OpenAiResponses | ProtocolFamily::ChatGptCodex => ("apply_patch", "patch"),
-        _ => ("patch", "apply_patch"),
-    };
+    use grapt_provider::ToolInputFormat;
+    let (offered, withheld) = ("apply_patch", "patch");
+    let patch = tools.iter().find(|t| t.name == offered).ok_or("patch")?;
+    let native = matches!(
+        planned.request.family(),
+        ProtocolFamily::OpenAiResponses | ProtocolFamily::ChatGptCodex
+    );
+    let text = matches!(patch.input_format, ToolInputFormat::Text { .. });
+    assert_eq!(text, native);
+    if !native {
+        let description = patch.description.as_deref().ok_or("missing instructions")?;
+        assert!(description.contains("input field") && !description.contains("FREEFORM"));
+    }
     assert_eq!(tools.iter().filter(|tool| tool.name == offered).count(), 1);
     assert!(!tools.iter().any(|tool| tool.name == withheld));
     for (name, visible) in [(offered, true), (withheld, false)] {

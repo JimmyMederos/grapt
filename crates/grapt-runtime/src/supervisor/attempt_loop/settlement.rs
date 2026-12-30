@@ -270,6 +270,7 @@ impl<O: AttemptOwner> AttemptState<O> {
         shared: &SharedDiagnostics,
         discarded: usize,
         post_terminal: usize,
+        calls_settled: bool,
     ) -> Diagnostics {
         Diagnostics {
             provider_high_water: shared.provider_high_water.load(Ordering::Relaxed),
@@ -279,12 +280,14 @@ impl<O: AttemptOwner> AttemptState<O> {
                 .load(Ordering::Relaxed),
             producer_wait: Duration::from_nanos(shared.producer_wait_nanos.load(Ordering::Relaxed)),
             tools_started: self.tools_started,
+            settled_local_calls: self.settled_local_calls,
             tools_peak_concurrent: shared.tools_peak_concurrent.load(Ordering::Relaxed),
             tool_permit_waits: shared.tool_permit_waits.load(Ordering::Relaxed),
             discarded_on_cancel: discarded,
             post_terminal_fragments: post_terminal,
             visible_output: self.validator.visible_output() || self.owner.committed_output(),
             visible_progress: self.validator.visible_progress(),
+            calls_settled,
             cancelled: self.ending.is_cancelled(),
         }
     }

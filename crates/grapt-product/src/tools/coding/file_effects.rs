@@ -17,6 +17,7 @@ enum Check {
     },
     Create {
         requested: String,
+        parents: Vec<PathBuf>,
         create_only: bool,
     },
     Overwrite {
@@ -97,9 +98,10 @@ impl PreparedFile {
             }
             Check::Create {
                 requested,
+                parents,
                 create_only,
             } => {
-                if create_target(root, requested, *create_only)? != self.path {
+                if create_target(root, requested, *create_only, parents)? != self.path {
                     return Err(PatchError::Changed {
                         what: "write target",
                         when: "after authorization",
@@ -130,8 +132,21 @@ impl PreparedFile {
             .to_path_buf();
         let mut progress = patch::Progress::default();
         let mut given_mode = None;
+        let mut created = Vec::new();
         let output = (|| {
             self.verify(root)?;
+            if let Check::Create { parents, .. } = &self.check {
+                for directory in parents {
+                    if patch::create_parent(root, directory)? {
+                        created.push(
+                            directory
+                                .strip_prefix(root)
+                                .unwrap_or(directory)
+                                .to_path_buf(),
+                        );
+                    }
+                }
+            }
             let create = matches!(self.check, Check::Create { .. });
             let mode = if create {
                 None
@@ -177,7 +192,19 @@ impl PreparedFile {
                 mode
             };
             Ok(self.output)
-        })();
+        })()
+        .map_err(|source| {
+            // A concurrent writer may already rely on a new directory.
+            // Report only our own creations instead of unlinking by name.
+            if created.is_empty() {
+                source
+            } else {
+                PatchError::CreatedParents {
+                    paths: created,
+                    source: Box::new(source),
+                }
+            }
+        });
         let complete = output.is_ok();
         Ok(patch::FileExecution {
             output,
@@ -205,9 +232,10 @@ pub(super) fn prepare_write_target(
 ) -> Result<(CodingTarget, PathBuf), CodingError> {
     let args: WriteArguments = decode_tool_input(input)?;
     match write_target(root, args.path.as_str())? {
-        WriteTarget::New(path) => Ok((
+        WriteTarget::New(path, parents) => Ok((
             CodingTarget::Write {
                 path: path.clone(),
+                parents,
                 create_only,
             },
             path,
@@ -235,9 +263,10 @@ pub(in crate::tools) fn prepare_write(
     let (path, check, output) = match target {
         CodingTarget::Write {
             path: expected,
+            parents,
             create_only,
         } => {
-            let path = create_target(root, args.path.as_str(), *create_only)?;
+            let path = create_target(root, args.path.as_str(), *create_only, parents)?;
             if path != *expected {
                 return Err(PatchError::Changed {
                     what: "write target",
@@ -253,6 +282,7 @@ pub(in crate::tools) fn prepare_write(
             (
                 path,
                 Check::Create {
+                    parents: parents.clone(),
                     create_only: *create_only,
                     requested: args.path.as_str().to_owned(),
                 },
@@ -351,4 +381,43 @@ pub(in crate::tools) fn edit_file_metadata(
         serde_json::json!({"type":"update","relativePath":path,"filePath":path,
         "patch":patch,"additions":additions,"deletions":deletions,"patchOmitted":omitted}),
     )
+}
+
+/// Resolve the deepest existing prefix before planning any directories. An
+/// absent suffix must pass the same metadata checks as an existing path.
+pub(super) fn workspace_parent(
+    root: &Path,
+    relative: &Path,
+) -> Result<(PathBuf, Vec<PathBuf>), WriteError> {
+    let parent = relative.parent().ok_or(WriteError::MissingParent)?;
+    if paths::is_protected_write(relative) || paths::profile_path(relative) {
+        return Err(WriteError::ProtectedMetadata);
+    }
+    let mut prefix = PathBuf::new();
+    let mut suffix = parent.components().peekable();
+    while let Some(part) = suffix.peek() {
+        let next = prefix.join(part);
+        match std::fs::symlink_metadata(root.join(&next)) {
+            Ok(meta) if is_link(&meta) => return Err(PathWalkError::Linked(next).into()),
+            Ok(meta) if !meta.is_dir() => return Err(WriteError::ParentNotDirectory),
+            Ok(_) => prefix = next,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
+            Err(source) => return Err(PathWalkError::Unreadable { path: next, source }.into()),
+        }
+        suffix.next();
+    }
+    let mut current = resolve_existing_typed(
+        root,
+        prefix.to_str().ok_or(WriteError::ParentNotUtf8)?,
+        true,
+    )?;
+    let mut missing = Vec::new();
+    for part in suffix {
+        if missing.len() == MAX_NEW_DIRECTORIES {
+            return Err(WriteError::TooManyParents);
+        }
+        current.push(part);
+        missing.push(current.clone());
+    }
+    Ok((current, missing))
 }

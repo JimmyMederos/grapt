@@ -208,26 +208,21 @@ mod tests {
         lens.definitions().iter().map(|d| d.name.as_str()).collect()
     }
 
-    /// Exact pre-PR (`b5870b42`) selection algorithm reproduced verbatim to
-    /// verify zero behavioral or wire-byte drift across every ProtocolFamily
-    /// and session mode (`legacy`, `current`, `ephemeral`).
-    fn b5870b42_baseline(
+    /// Preserve historical selection and all unrelated catalog bytes. Only
+    /// current function-only routes replace operations with JSON text input.
+    fn expected_catalog(
         family: ProtocolFamily,
         retire_legacy: bool,
         ephemeral: bool,
     ) -> Vec<grapt_provider::ToolDefinition> {
-        let withheld = match family {
-            ProtocolFamily::OpenAiResponses | ProtocolFamily::ChatGptCodex => {
-                crate::tools::PATCH_TOOL
-            }
-            ProtocolFamily::AnthropicMessages
-            | ProtocolFamily::VertexAnthropic
-            | ProtocolFamily::WatsonxChat
-            | ProtocolFamily::OpenAiCompatible
-            | ProtocolFamily::BedrockConverse
-            | ProtocolFamily::GoogleGemini
-            | ProtocolFamily::VertexGemini
-            | ProtocolFamily::CohereChat => crate::tools::APPLY_PATCH_TOOL,
+        let native = matches!(
+            family,
+            ProtocolFamily::OpenAiResponses | ProtocolFamily::ChatGptCodex
+        );
+        let withheld = if native || retire_legacy {
+            "patch"
+        } else {
+            "apply_patch"
         };
         let retired: &[&str] = if retire_legacy || ephemeral {
             &[crate::tools::READ_LINES_TOOL, crate::tools::SUBAGENT_TOOL]
@@ -238,6 +233,14 @@ mod tests {
         tools.retain(|tool| tool.name != withheld && !retired.contains(&tool.name.as_str()));
         if ephemeral {
             tools.retain(|tool| crate::tools::ephemeral::ensure_supported(&tool.name).is_ok());
+        }
+        if !native && retire_legacy {
+            for def in tools.iter_mut().filter(|def| def.name == "apply_patch") {
+                def.input_format = grapt_provider::ToolInputFormat::Json;
+                def.description
+                    .get_or_insert_default()
+                    .insert_str(0, "Pass the patch text in the input field. ");
+            }
         }
         tools
     }
@@ -260,8 +263,7 @@ mod tests {
     }
 
     #[test]
-    fn canonical_tool_lens_matches_b5870b42_baseline_byte_for_byte_for_every_family_and_mode(
-    ) -> Result<(), String> {
+    fn canonical_catalog_matches_expected_bytes_for_every_family_and_mode() -> Result<(), String> {
         let all_families = [
             ProtocolFamily::GoogleGemini,
             ProtocolFamily::CohereChat,
@@ -276,18 +278,18 @@ mod tests {
         ];
         for family in all_families {
             for (retire_legacy, ephemeral) in [(false, false), (true, false), (true, true)] {
-                let expected = b5870b42_baseline(family, retire_legacy, ephemeral);
+                let expected = expected_catalog(family, retire_legacy, ephemeral);
                 let compiled = compile_builtin_lens(family, retire_legacy, ephemeral)
                     .map_err(|error| error.to_string())?;
                 assert_eq!(
                     compiled.definitions(),
                     expected.as_slice(),
-                    "ToolLens definitions diverged from b5870b42 for {family:?} (retire_legacy={retire_legacy}, ephemeral={ephemeral})"
+                    "ToolLens definitions diverged from expected selection for {family:?} (retire_legacy={retire_legacy}, ephemeral={ephemeral})"
                 );
                 assert_eq!(
                     digest_definitions(compiled.definitions()),
                     digest_definitions(&expected),
-                    "ToolLens wire bytes diverged from b5870b42 for {family:?}"
+                    "ToolLens wire bytes diverged from expected selection for {family:?}"
                 );
                 assert!(
                     !compiled.vocabulary().has_projected_renames(),
@@ -428,7 +430,7 @@ mod tests {
         let author = test_pol(Preset::Author, SessionMode::Implement);
         let an = compiled_names(pin, ProtocolFamily::OpenAiCompatible, false, Some(&author))?;
         assert!(
-            an.iter().any(|n| n == "patch") && !an.iter().any(|n| n == "write_stdin"),
+            an.iter().any(|n| n == "apply_patch") && !an.iter().any(|n| n == "write_stdin"),
             "{an:?}"
         );
         for (allow, want) in [
@@ -521,16 +523,8 @@ mod tests {
                 .map_err(|e| e.to_string())?;
         let an = names(&g_auth);
         assert!(
-            an.contains(&"patch") && an.contains(&"replace") && !an.contains(&"write_stdin"),
+            an.contains(&"apply_patch") && an.contains(&"replace") && !an.contains(&"write_stdin"),
             "{an:?}"
-        );
-        let ps = &definition(&g_auth, "patch")?.input_schema;
-        assert!(
-            !ps.contains(r#""const""#)
-                && !ps.contains(r#""oneOf""#)
-                && ps.contains(r#""anyOf""#)
-                && ps.contains(r#""enum":["create"]"#),
-            "{ps}"
         );
         let inspect = test_pol(Preset::Inspect, SessionMode::Implement);
         let ins = compiled_names(pin, ProtocolFamily::GoogleGemini, false, Some(&inspect))?;
@@ -563,6 +557,14 @@ mod tests {
         let gw =
             compile_builtin_lens_for_pin(pin, ProtocolFamily::GoogleGemini, false, Some(&wpol))
                 .map_err(|e| e.to_string())?;
+        let ps = &definition(&gw, "patch")?.input_schema;
+        assert!(
+            !ps.contains(r#""const""#)
+                && !ps.contains(r#""oneOf""#)
+                && ps.contains(r#""anyOf""#)
+                && ps.contains(r#""enum":["create"]"#),
+            "{ps}"
+        );
         let kept: Vec<_> = gw
             .definitions()
             .iter()
@@ -651,7 +653,7 @@ mod tests {
         let author = test_pol(Preset::Author, SessionMode::Implement);
         let an = compiled_names(pin, ProtocolFamily::AnthropicMessages, false, Some(&author))?;
         assert!(
-            an.iter().any(|n| n == "patch") && !an.iter().any(|n| n == "write_stdin"),
+            an.iter().any(|n| n == "apply_patch") && !an.iter().any(|n| n == "write_stdin"),
             "{an:?}"
         );
         let wp_pol = test_pol(Preset::Maintainer, SessionMode::Implement)

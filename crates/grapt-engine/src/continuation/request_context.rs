@@ -6,6 +6,7 @@ mod lineage;
 mod preserved;
 mod retained_parts;
 mod segment;
+pub mod turn_context;
 pub use crate::continuation::rows::ReasoningOmission;
 pub use lineage::{PlannedHistoryIndices, PreservedPrefixContext};
 use retained_parts::{retained_parts, RetainedParts};
@@ -268,7 +269,20 @@ pub fn request_with_instructions_recovery<S: ExposedStore>(
         return Err("instruction update repeats a conversation position".into());
     }
     let identity = context.identity.clone();
+    let (current, ceiling, until) = (
+        context.current_input,
+        context.ceiling,
+        context.preserved.until,
+    );
     let (positioned, protected_from, mut indices) = context.into_marked_input();
+    indices.turns = turn_context::Positions::new(
+        current,
+        ceiling,
+        bytes,
+        &positioned,
+        indices.preserved_prefix_items,
+        until,
+    );
     indices.unknown_notices = unknown_notices;
     let protected_from = protected_from.ok_or("current input has no projected durable position")?;
     let turn_end = protected_from

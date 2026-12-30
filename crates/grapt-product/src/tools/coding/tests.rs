@@ -652,7 +652,7 @@ fn fu02_root_overwrite_and_invalid_input_refuse() -> Result<(), String> {
         "nested/AGENTS.override.md",
         "nested/agents.override.md",
         ".git",
-        "missing/file",
+        "missing/AGENTS.md",
     ] {
         let error = call(
             root,

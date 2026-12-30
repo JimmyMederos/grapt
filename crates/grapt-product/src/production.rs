@@ -38,6 +38,8 @@ mod agent_mail {
 mod coding_request;
 pub(crate) use coding_request::request_authority;
 mod context_trim;
+mod instruction_context;
+use instruction_context::{InstructionContext, Pending};
 mod parking;
 pub(crate) use parking::Parking;
 mod wire_metrics;
@@ -71,47 +73,6 @@ use context_hook::{apply_session_context_hook, ContextHook};
 enum PlanContext {
     Durable(Box<DurableContinuation>),
     Transient(Vec<grapt_provider::CodexInputItem>),
-}
-
-/// Effective instructions, one-shot notices, continuity resume state, and
-/// preparation progress broadcast for a `ProductPlan`.
-struct InstructionContext {
-    instructions: Option<crate::instructions::EffectiveInstructions>,
-    notices: Option<Vec<grapt_provider::CodexInputItem>>,
-    continuity_resume: Option<crate::application::stateengine_resume::ResumeContext>,
-    preparation_progress: tokio::sync::watch::Sender<grapt_runtime::step::ContextPreparationStage>,
-}
-
-impl InstructionContext {
-    fn new() -> Self {
-        Self {
-            instructions: None,
-            notices: None,
-            continuity_resume: None,
-            preparation_progress: tokio::sync::watch::channel(
-                grapt_runtime::step::ContextPreparationStage::Context,
-            )
-            .0,
-        }
-    }
-
-    fn set_continuity_resume(
-        &mut self,
-        resume: crate::application::stateengine_resume::ResumeContext,
-    ) {
-        self.continuity_resume =
-            Some(resume.with_preparation_progress(self.preparation_progress.clone()));
-    }
-
-    fn report_stage(&self, stage: grapt_runtime::step::ContextPreparationStage) {
-        self.preparation_progress.send_replace(stage);
-    }
-
-    fn subscribe_progress(
-        &self,
-    ) -> tokio::sync::watch::Receiver<grapt_runtime::step::ContextPreparationStage> {
-        self.preparation_progress.subscribe()
-    }
 }
 
 pub(crate) struct ProductPlan {
@@ -176,6 +137,7 @@ impl PlanRoute {
 struct RequestBoundary {
     history_start: usize,
     protected_from: usize,
+    /// Legacy splice position. Epoch routes already contain their annotations.
     turn_end: usize,
     /// Indices of user inputs a generated notice shortened or replaced.
     shortened_retained_users: std::collections::BTreeSet<usize>,
@@ -672,12 +634,17 @@ impl grapt_runtime::AttemptPlan for ProductPlan {
         }
         if let PlanContext::Durable(continuation) = &mut self.context {
             self.prompt = continuation.promote_input(input)?;
+            self.prompt_context.promoted();
         }
         Ok(())
     }
 
+    fn supports_stream_recovery(&self) -> bool {
+        matches!(self.context, PlanContext::Durable(_))
+    }
+
     fn output_continuation(&mut self, kind: grapt_runtime::OutputContinuation) -> bool {
-        let supported = matches!(&self.context, PlanContext::Durable(_));
+        let supported = self.supports_stream_recovery();
         self.output_continuation.set(if supported {
             kind
         } else {
@@ -725,7 +692,19 @@ impl grapt_runtime::AttemptPlan for ProductPlan {
         planned: &PlannedAttempt,
     ) -> Result<Option<grapt_types::CompactionTrigger>, ContextAdmissionRefusal> {
         let budget = self.route.targets.context_tokens();
-        self.admission.admit(&self.context, planned, budget)
+        let trigger = self.admission.admit(&self.context, planned, budget)?;
+        if let Some(pending) = self
+            .prompt_context
+            .pending
+            .take()
+            .filter(|_| trigger.is_none() && self.admission.untrimmed())
+        {
+            self.record_turn_context(pending).map_err(|error| {
+                crate::diagnostics::report(format!("turn context persistence failed: {error:?}"));
+                ContextAdmissionRefusal::Context(grapt_types::ContextFailure::CompactionFailed)
+            })?;
+        }
+        Ok(trigger)
     }
 
     fn context_preparation_progress(
@@ -845,6 +824,7 @@ impl grapt_runtime::AttemptPlan for ProductPlan {
             return planned;
         }
         if requested {
+            self.prompt_context.pending = None;
             return Err(PlanRefusal::new(
                 "a requested compaction runs before this input".to_owned(),
                 Some(grapt_types::CompactionTrigger::UserRequested),

@@ -173,6 +173,9 @@ pub struct ProviderAdapter {
     compatible_protocol: crate::CompatibleProtocol,
     service_tier: Option<crate::ServiceTier>,
     session_routing: SessionRouting,
+    // Hints select where to checkpoint, never what to compare. A missed
+    // stage or an eviction cannot certify a different-length prefix.
+    input_counts: Mutex<VecDeque<(SessionId, usize)>>,
     deadlines: CodexDeadlines,
     active: ActiveAttempts,
     children: ActiveAttempts,
@@ -205,6 +208,7 @@ impl ProviderAdapter {
             compatible_protocol: crate::CompatibleProtocol::OpenAi,
             service_tier: None,
             session_routing: SessionRouting::default(),
+            input_counts: Mutex::default(),
             deadlines,
             active,
             children,
@@ -363,6 +367,22 @@ impl ProviderAdapter {
         })
     }
 
+    fn remember_count(
+        &self,
+        session: Option<&SessionId>,
+        request_fingerprint: Option<&crate::RequestFingerprint>,
+    ) {
+        if let (Some(session), Some(fp)) = (session, request_fingerprint) {
+            if let Ok(mut counts) = self.input_counts.try_lock() {
+                counts.retain(|(key, _)| key != session);
+                if counts.len() >= 512 {
+                    counts.pop_front();
+                }
+                counts.push_back((session.clone(), fp.input_count()));
+            }
+        }
+    }
+
     /// [`Self::stage`], with the attempt's slot already reserved.
     pub(crate) fn stage_reserved(
         &self,
@@ -408,20 +428,20 @@ impl ProviderAdapter {
         // Snapshot sticky routing once: diagnostics and the actual HTTP request
         // must describe the same header, even if a response captures a token.
         let turn = self.staged_turn(&input, session);
-        let session_header = if let ProviderRequest::ChatGptCodex(codex) = &input.request {
-            codex
-                .prompt_cache_key
-                .as_ref()
-                .map(|key| key.session_header())
-        } else {
-            None
-        };
+        let affinity = super::gateway_headers::affinity(&input.request, endpoint.base());
         let turn_state = turn.as_ref().and_then(|turn| turn.sent.as_deref());
         let target_url = request_url(&input).map_err(|reason| CodexError::RequestBuild {
             reason: reason.into(),
         })?;
+        let previous = session.and_then(|session| {
+            let counts = self.input_counts.try_lock().ok()?;
+            counts
+                .iter()
+                .find(|(key, _)| key == session)
+                .map(|(_, count)| *count)
+        });
         let request_fingerprint = (|| {
-            crate::RequestFingerprint::of(
+            crate::RequestFingerprint::at_boundary(
                 &projected,
                 &[
                     &format!("{family:?}"),
@@ -430,8 +450,9 @@ impl ProviderAdapter {
                     input.lease.credential_version().as_str(),
                 ],
                 body.len(),
+                previous,
             )?
-            .with_routing(session_header, turn_state)
+            .with_routing(affinity.map(|(_, value)| value), turn_state)
         })();
         let decoder = decoder_for(&input, usage_only)?;
         let PooledClient {
@@ -439,10 +460,14 @@ impl ProviderAdapter {
             client,
         } = self.clients.for_attempt(&input.lease, &input.endpoint)?;
         let wire_bytes = u64::try_from(body.len()).unwrap_or(u64::MAX);
-        let request = self
-            .headers(&client, &input, family, turn_state)?
-            .body(body);
+        let request = self.headers(&client, &input, family, turn_state)?;
+        let request = match affinity {
+            Some((name, value)) => request.header(name, value),
+            None => request,
+        }
+        .body(body);
 
+        self.remember_count(session, request_fingerprint.as_ref());
         let error_lease = Some(input.lease);
         Ok(StagedAttempt {
             clients: self.clients.clone(),
@@ -513,3 +538,6 @@ struct StagedTurn {
 
 /// The Codex route's sticky-routing header, in both directions.
 const TURN_STATE_HEADER: &str = "x-codex-turn-state";
+
+#[cfg(test)]
+mod cache_tests;
