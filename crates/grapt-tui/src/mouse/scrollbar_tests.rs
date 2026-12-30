@@ -249,6 +249,6 @@ fn scrollbar_end_steps_do_not_page_or_select_transcript_text() -> Result<(), Str
     assert_eq!(ui.transcript.scroll, 1, "bottom end must step down");
     ui.modal = Some(crate::test_support::agents(Vec::new()));
     assert!(!tick(&mut ui, std::time::Duration::from_secs(2)));
-    assert!(!ticking(&ui), "modal must cancel held end");
+    assert!(ticking(&ui).is_none(), "modal must cancel held end");
     Ok(())
 }

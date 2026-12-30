@@ -152,7 +152,7 @@ impl Ui {
             recovery.len() + policy_rows,
             switcher_rows,
             self.activity.active(),
-            self.question_band_height(area.height),
+            self.question_band_height(area),
             crate::ui::chrome::footer_height(self, area.width),
         );
         if let Some(policy) = policy {

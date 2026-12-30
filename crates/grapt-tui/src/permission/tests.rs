@@ -318,7 +318,7 @@ fn expanding_permission_details_keeps_the_request_and_draft_until_an_explicit_re
     };
     ui.forms.update(Some(session), None, vec![form.clone()]);
     ui.forms.paste("unfinished answer");
-    assert!(ui.question_band_height(24).is_some());
+    assert!(ui.question_shown());
     let request = ask(None)?;
     ui.input.composer.insert_str("unfinished draft");
     ui.permission_update(Some(request.clone()));
@@ -331,7 +331,7 @@ fn expanding_permission_details_keeps_the_request_and_draft_until_an_explicit_re
             &backend,
         )?;
         assert_eq!(ui.permissions.permission_details, expanded);
-        assert!(ui.question_band_height(24).is_none());
+        assert!(!ui.question_shown());
         assert!(ui.forms.input_band());
         assert_eq!(ui.permissions.permission.as_ref(), Some(&request));
         assert_eq!(keys::draft(&ui), "unfinished draft");
@@ -357,7 +357,7 @@ fn expanding_permission_details_keeps_the_request_and_draft_until_an_explicit_re
     assert_eq!(reply.request_id, next.request_id);
     assert_eq!(choice, grapt_client::wire::PermissionReplyChoice::Reject);
     ui.permission_update(None);
-    assert!(ui.question_band_height(24).is_some());
+    assert!(ui.question_shown());
     keys::handle_key(
         KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL),
         &mut ui,

@@ -3,7 +3,7 @@ use grapt_client::{Client, ClientError, Connection, PeriodicRead};
 mod transaction;
 use std::time::Duration;
 use tokio::time::Instant;
-pub(super) use transaction::{begin, Flow};
+pub(super) use transaction::{begin, status, Flow};
 const INTERVAL: Duration = Duration::from_secs(2);
 
 /// Each form read's due time, and a hint that arrived while that read was

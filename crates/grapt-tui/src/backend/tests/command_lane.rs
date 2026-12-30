@@ -867,22 +867,52 @@ fn a_session_search_settles_while_startup_is_paused() -> Result {
     Ok(())
 }
 
+/// A question the service now asks in the fixture's Session, as listed.
+fn raised_form(fixture: &Fixture) -> Result<grapt_client::wire::FormRow> {
+    let mut source = fixture.source.lock().map_err(|_| "source lock")?;
+    source
+        .raise_form(&fixture.session, "Checked")
+        .ok_or("form")?;
+    let list = WireRequest::new(
+        Operation::Form(FormOperation::SessionList),
+        Some(&fixture.session),
+        None,
+    )?;
+    let rows = grapt_client::wire::decode_session_forms(&source.call(&list)?.body)?;
+    Ok(rows.into_iter().next().ok_or("form row")?)
+}
+
+/// A settled question used to leave "Answer confirmed" up as a red service
+/// notice. One settled by someone else still says so.
+#[test]
+fn a_question_that_went_through_leaves_no_service_notice() -> Result {
+    let fixture = Fixture::ready()?;
+    let form = raised_form(&fixture)?;
+    let cancel = || crate::forms::Request {
+        target: crate::forms::Target::Session(fixture.session.clone()),
+        form: form.clone(),
+        decision: Some(crate::forms::Decision::Cancel),
+    };
+    let id = fixture.command(Command::Form(cancel()))?;
+    let update = fixture.take_until(|update| update.outcomes.iter().any(|s| s.id == id))?;
+    let mut ui = crate::ui::Ui::new(false);
+    ui.status = update.status;
+    assert_eq!(crate::ui::recovery::rows(&ui, 80), Vec::<String>::new());
+    let answer = crate::forms::Request {
+        decision: Some(crate::forms::Decision::Answer(Default::default())),
+        ..cancel()
+    };
+    let id = fixture.command(Command::Form(answer))?;
+    let update = fixture.take_until(|update| update.outcomes.iter().any(|s| s.id == id))?;
+    ui.status = update.status;
+    assert!(!crate::ui::recovery::rows(&ui, 80).is_empty());
+    Ok(())
+}
+
 #[test]
 fn a_quit_during_a_form_check_sends_no_decision() -> Result {
     let fixture = Fixture::ready()?;
-    let form = {
-        let mut source = fixture.source.lock().map_err(|_| "source lock")?;
-        source
-            .raise_form(&fixture.session, "Checked")
-            .ok_or("form")?;
-        let list = WireRequest::new(
-            Operation::Form(FormOperation::SessionList),
-            Some(&fixture.session),
-            None,
-        )?;
-        let rows = grapt_client::wire::decode_session_forms(&source.call(&list)?.body)?;
-        rows.into_iter().next().ok_or("form row")?
-    };
+    let form = raised_form(&fixture)?;
     fixture
         .gate
         .hold(Operation::Form(FormOperation::SessionState))?;

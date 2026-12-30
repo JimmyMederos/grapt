@@ -325,6 +325,7 @@ impl TerminalLoop<'_> {
             observed.other_input = true;
             self.dirty = true;
         }
+        crate::keys::modal::send_clicked(&mut self.ui, self.backend);
         if !grabbed && self.ui.transcript.dragging_scrollbar() && self.ui.navigation.loading() {
             history_request(
                 &mut self.ui,
@@ -530,6 +531,9 @@ impl TerminalLoop<'_> {
             &mut self.ui,
             self.input_started.elapsed(),
         );
+        if let Err(error) = self.ui.clipboard.send_to(self.terminal.backend_mut()) {
+            self.write_failed(error);
+        }
         match self.ui.transcript.refresh_highlights() {
             Ok(changed) => self.dirty |= changed,
             Err(error) => {
@@ -690,10 +694,11 @@ impl TerminalLoop<'_> {
                 .saturating_sub(self.last.elapsed())
                 .max(self.typing_pause.remaining(tokio::time::Instant::now()));
             let _ = self.notification.recv_timeout(remaining);
+        } else if let Some(step) = mouse::ticking(&self.ui) {
+            let _ = self.notification.recv_timeout(step);
         } else if self.refresh_connections
             || self.ui.session.stoppable()
             || self.ui.switcher.ticking()
-            || mouse::ticking(&self.ui)
             || self.ui.transcript.tools_running()
             || self.ui.transcript.compacting()
             || self.ui.quit.hint().is_some()

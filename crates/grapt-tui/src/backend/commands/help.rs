@@ -41,6 +41,7 @@ Setup copying uses guarded Unix/Windows access; unsupported platforms permit pla
 Worktree failures/cancellation can leave effects: inspect checkouts and Sessions before retrying; no automatic retries.
 /quit — close the terminal
 /diff — read the selected workspace's changes
+/copy — copy the whole last response (or click [ Copy ] under any response)
 /plugin marketplace add <path> | /plugin install <name@marketplace>
 /import [claude|codex] — preview setup; /import apply imports the previewed sources
 /context — inspect last-captured instructions, not a disk refresh
@@ -61,6 +62,7 @@ Up/Down recall from an empty draft · Ctrl+R searches prompt history
 Wheel/PgUp/PgDn scroll transcript · Ctrl+Home first · End/Ctrl+End live tail
 Ctrl+O expands/collapses a focused or latest visible diff file
 Shift+Tab focuses visible tools/files · Tab cycles focused tools/files · Enter/Space toggles details
+Drag selects and copies text; hold it past the top or bottom edge to scroll
 Shift+drag selects text; use the terminal's native copy action (not Ctrl+C)
 F8 expands/collapses an automated prompt visible in the transcript
 Alt+R checks/retries the original uncertain submission; edits stay

@@ -35,6 +35,14 @@ impl Transcript {
             return true;
         };
         let reading = self.reading_anchor();
+        // The same text at the same places: rows already named stay named.
+        let extends = self.cells.len() <= rows.len()
+            && self
+                .cells
+                .iter()
+                .zip(&rows)
+                .all(|(cell, row)| cell.slice.kind == row.kind && cell.slice.text == row.text);
+        let page = self.page;
         let expanded: BTreeSet<_> = self
             .cells
             .iter()
@@ -58,6 +66,9 @@ impl Transcript {
             .collect();
         let groups = self.tool_groups.expanded_ids();
         let changed = self.update(true, 0, rows);
+        if extends {
+            self.page = page;
+        }
         self.tool_groups.restore_expanded(&groups);
         for cell in &mut self.cells {
             if let Some((expanded, observed)) = cell

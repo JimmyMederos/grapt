@@ -11,6 +11,8 @@ use std::{
 
 pub enum Action {
     Copy(String),
+    /// A reply's text, and whether it is all of the reply.
+    CopyReply(crate::transcript::view::Reply),
     Paste,
     PastedPath {
         path: std::path::PathBuf,
@@ -22,6 +24,46 @@ pub enum Action {
     },
 }
 
+/// The most text sent through the terminal. Terminals drop a longer sequence
+/// without a word, so it is refused here instead.
+const MAX_TERMINAL_COPY: usize = 512 * 1024;
+
+/// What a finished copy tells the user.
+fn copied(action: &Action) -> String {
+    let lines = |text: &str| match text.lines().count() {
+        1 => "1 line".to_owned(),
+        count => format!("{count} lines"),
+    };
+    match action {
+        Action::Copy(text) if text.contains('\n') => format!("Copied {}", lines(text)),
+        Action::CopyReply(reply) if reply.whole => {
+            format!("Copied response · {}", lines(&reply.text))
+        }
+        Action::CopyReply(reply) => format!(
+            "Copied {} · scroll up to load the rest of this response",
+            lines(&reply.text)
+        ),
+        Action::Copy(_) | Action::Paste | Action::PastedPath { .. } | Action::Attach { .. } => {
+            "Copied".into()
+        }
+    }
+}
+
+/// The sequence that asks the terminal itself to hold `text`, which reaches
+/// the user's own computer from an SSH session. tmux forwards it only wrapped,
+/// or takes it plain, by its settings.
+fn terminal_copy(text: &str, tmux: bool) -> Vec<u8> {
+    use base64::Engine;
+    let text = base64::engine::general_purpose::STANDARD.encode(text);
+    let plain = format!("\x1b]52;c;{text}\x07").into_bytes();
+    if !tmux {
+        return plain;
+    }
+    let mut both = crate::notify::tmux_passthrough(&plain);
+    both.extend(plain);
+    both
+}
+
 /// The footer's word while an image is read; the read's reply replaces it.
 const READING: &str = "Reading image…";
 
@@ -30,6 +72,8 @@ pub struct State {
     epoch: u64,
     pending: Option<Action>,
     hint: Option<(String, Duration)>,
+    /// A copy to write to the terminal, which owns its own output.
+    terminal: Option<Vec<u8>>,
 }
 
 impl State {
@@ -45,6 +89,16 @@ impl State {
     }
     pub fn take_request(&mut self) -> Option<Action> {
         self.pending.take()
+    }
+    /// Ask the terminal behind `output` to hold a waiting copy, once.
+    pub fn send_to(&mut self, output: &mut impl std::io::Write) -> std::io::Result<()> {
+        match self.terminal.take() {
+            Some(sequence) => {
+                output.write_all(&sequence)?;
+                output.flush()
+            }
+            None => Ok(()),
+        }
     }
     pub fn hint(&self) -> Option<&str> {
         self.hint.as_ref().map(|(text, _)| text.as_str())
@@ -65,11 +119,15 @@ impl State {
 struct Request {
     epoch: u64,
     action: Action,
+    /// What the user is told once the action is a finished copy.
+    copied: String,
 }
 pub(crate) enum Content {
     Text(String),
     Literal(String),
     Image(crate::images::Attachment, Option<String>),
+    /// The platform holds no clipboard here; the terminal is asked instead.
+    Terminal(Vec<u8>),
 }
 /// Why a clipboard action produced nothing to apply.
 #[derive(Debug, thiserror::Error)]
@@ -88,6 +146,7 @@ pub enum ClipboardError {
 struct Reply {
     epoch: u64,
     result: Result<Option<Content>, ClipboardError>,
+    copied: String,
 }
 
 pub struct Worker {
@@ -111,6 +170,7 @@ impl Worker {
                         .send(Reply {
                             epoch: request.epoch,
                             result,
+                            copied: request.copied,
                         })
                         .is_err()
                     {
@@ -161,7 +221,13 @@ impl Worker {
             }
             if reply.epoch == state.epoch {
                 match reply.result {
-                    Ok(None) => state.notice("Copied", now),
+                    Ok(None) => state.notice(&reply.copied, now),
+                    // The terminal never answers, so this says only what was sent.
+                    Ok(Some(Content::Terminal(sequence))) => {
+                        state.terminal = Some(sequence);
+                        let sent = reply.copied.replacen("Copied", "Sent", 1);
+                        state.notice(&format!("{sent} to your terminal's clipboard"), now);
+                    }
                     Ok(Some(content)) if can_paste => apply(state, content),
                     Ok(Some(_)) => state.notice("Paste cancelled: composer is not active", now),
                     Err(error) => state.notice(&error.to_string(), now),
@@ -182,6 +248,7 @@ impl Worker {
                     .requests
                     .try_send(Request {
                         epoch: state.epoch,
+                        copied: copied(&action),
                         action,
                     })
                     .is_ok()
@@ -214,7 +281,7 @@ impl Platform {
     }
     fn text(&mut self, action: Action) -> Result<Option<String>, &'static str> {
         match action {
-            Action::Attach { .. } | Action::PastedPath { .. } => {
+            Action::Attach { .. } | Action::PastedPath { .. } | Action::CopyReply(_) => {
                 Err("Invalid text clipboard request")
             }
             Action::Paste => read::read_text().and_then(paste_text).map(Some),
@@ -247,7 +314,7 @@ impl Platform {
         use clipboard_win::{formats::CF_UNICODETEXT, raw, Clipboard};
         let _clipboard = Clipboard::new_attempts(5).map_err(|_| "Clipboard busy; try again")?;
         match action {
-            Action::Attach { .. } | Action::PastedPath { .. } => {
+            Action::Attach { .. } | Action::PastedPath { .. } | Action::CopyReply(_) => {
                 Err("Invalid text clipboard request")
             }
             Action::Copy(text) => raw::set_string(&text)
@@ -304,17 +371,83 @@ impl Platform {
                     .map(|text| text.map(Content::Text))
                     .map_err(ClipboardError::Platform)
             }
-            Action::Copy(text) => self
-                .text(Action::Copy(text))
-                .map(|text| text.map(Content::Text))
-                .map_err(ClipboardError::Platform),
+            Action::Copy(text) => self.copy(text),
+            Action::CopyReply(reply) => self.copy(reply.text),
         }
+    }
+
+    /// Copy to this computer's clipboard, or through the terminal when there
+    /// is none, or when it is not the user's: an SSH session runs elsewhere.
+    fn copy(&mut self, text: String) -> Result<Option<Content>, ClipboardError> {
+        let set = |name| std::env::var_os(name).is_some();
+        // A forwarded display is the user's own, so Linux tries it first.
+        let elsewhere = !cfg!(target_os = "linux") && (set("SSH_CONNECTION") || set("SSH_TTY"));
+        let refused = if elsewhere {
+            "Clipboard unavailable"
+        } else {
+            match self.text(Action::Copy(text.clone())) {
+                Ok(_) => return Ok(None),
+                Err(refused) => refused,
+            }
+        };
+        if text.len() > MAX_TERMINAL_COPY {
+            return Err(ClipboardError::Platform(refused));
+        }
+        let tmux = set("TMUX") || set("TMUX_PANE");
+        Ok(Some(Content::Terminal(terminal_copy(&text, tmux))))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_copy_through_the_terminal_is_whole_and_says_it_was_sent(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let sequence = terminal_copy("héllo\nthere", false);
+        assert_eq!(sequence, b"\x1b]52;c;aMOpbGxvCnRoZXJl\x07");
+        // tmux takes it wrapped, with every escape doubled, or plain.
+        let wrapped = terminal_copy("héllo\nthere", true);
+        assert!(wrapped.starts_with(b"\x1bPtmux;\x1b\x1b]52;c;") && wrapped.ends_with(&sequence));
+
+        let text = "one\ntwo".to_owned();
+        let (requests, _received) = mpsc::sync_channel(1);
+        let (sender, replies) = mpsc::sync_channel(1);
+        let mut worker = Worker {
+            requests,
+            replies,
+            busy: true,
+            pasting: false,
+        };
+        let mut state = State::default();
+        let whole = |whole| {
+            let text = text.clone();
+            copied(&Action::CopyReply(crate::transcript::view::Reply {
+                text,
+                whole,
+            }))
+        };
+        assert_eq!(whole(true), "Copied response · 2 lines");
+        assert!(whole(false).contains("load the rest"));
+        assert_eq!(copied(&Action::Copy(text.clone())), "Copied 2 lines");
+        sender.send(Reply {
+            epoch: 0,
+            result: Ok(Some(Content::Terminal(sequence.clone()))),
+            copied: whole(true),
+        })?;
+        worker.poll_with(&mut state, false, Duration::ZERO, |_, _| {});
+        let mut terminal = Vec::new();
+        state.send_to(&mut terminal)?;
+        state.send_to(&mut terminal)?;
+        assert_eq!(terminal, sequence, "sent once");
+        assert_eq!(
+            state.hint(),
+            Some("Sent response · 2 lines to your terminal's clipboard")
+        );
+        Ok(())
+    }
+
     #[test]
     fn ordinary_paste_and_failed_automatic_paths_preserve_the_original_text(
     ) -> Result<(), Box<dyn std::error::Error>> {

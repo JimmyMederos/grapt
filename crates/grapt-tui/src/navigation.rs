@@ -28,6 +28,9 @@ pub struct Navigation {
     /// The command whose settlement answers the pending request.
     ticket: Option<CommandId>,
     pub edges: (bool, bool),
+    /// A selection is being dragged through this page: loading another would
+    /// take its text away, so scrolling stops at the page's ends.
+    pub stay: bool,
     /// The hero rows heading the scroll space, spent before the transcript.
     pub hero: hero::Scroll,
 }
@@ -150,7 +153,8 @@ impl Navigation {
     }
 
     fn request(&mut self, older: bool, remaining: usize) -> Option<HistoryMove> {
-        if self.pending.is_some() || !(if older { self.edges.0 } else { self.edges.1 }) {
+        if self.stay || self.pending.is_some() || !(if older { self.edges.0 } else { self.edges.1 })
+        {
             return None;
         }
         let movement = if older {

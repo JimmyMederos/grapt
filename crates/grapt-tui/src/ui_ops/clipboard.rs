@@ -23,6 +23,8 @@ pub fn poll(worker: &mut Worker, ui: &mut Ui, now: Duration) -> bool {
                 crate::ui_ops::paste::insert_paste(&text, ui);
             }
         }
+        // The worker's owner keeps this one: it is no paste.
+        Content::Terminal(_) => {}
         Content::Image(_, _) if ui.connect.visible() => {
             state.notice("Paste a text credential here", now);
         }
@@ -38,6 +40,14 @@ pub fn poll(worker: &mut Worker, ui: &mut Ui, now: Duration) -> bool {
     });
     ui.clipboard = state;
     changed
+}
+
+/// Copy the reply whose footer chip was just chosen, if one was.
+pub(crate) fn copy_chosen(ui: &mut Ui) {
+    if let Some(reply) = ui.transcript.take_copied_reply() {
+        ui.clipboard
+            .request(crate::clipboard::Action::CopyReply(reply));
+    }
 }
 
 /// What Ctrl+C did with a selection.

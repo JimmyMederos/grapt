@@ -331,7 +331,7 @@ impl Lane {
     }
 
     pub(super) fn form(&mut self, id: CommandId, reply: crate::forms::Reply) {
-        self.settled.status = Some(reply.note.clone());
+        self.settled.status = Some(crate::backend::forms::status(&reply));
         self.outcome(id, Outcome::Form(reply));
     }
 

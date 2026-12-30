@@ -148,9 +148,20 @@ impl Ui {
             .update(|permissions| permissions.replace(permission, status))
     }
 
-    pub fn question_band_height(&self, height: u16) -> Option<u16> {
+    /// The rows a question card takes in the composer's place: what it needs,
+    /// leaving the conversation at least a third of a short screen.
+    pub fn question_band_height(&self, area: ratatui::layout::Rect) -> Option<u16> {
+        let limit = area.height.saturating_sub(8).max(area.height / 3 * 2);
         (self.permissions.permission.is_none() && self.forms.input_band())
-            .then_some(height.saturating_sub(8).min(18))
+            .then(|| self.forms.card_height(area.width, limit))
+    }
+
+    /// Whether the question card is what the pointer acts on.
+    pub(crate) fn question_shown(&self) -> bool {
+        self.permissions.permission.is_none()
+            && !self.connect.visible()
+            && self.modal.is_none()
+            && self.forms.input_band()
     }
 
     pub fn model_update(
@@ -665,6 +676,9 @@ impl Ui {
                 Some("Wait for session setup")
             }
             Action::Questions if self.forms.count() == 0 => Some("No outstanding questions"),
+            Action::CopyReply if self.transcript.last_reply().is_none() => {
+                Some("No response to copy yet")
+            }
             _ => None,
         }
     }
@@ -688,6 +702,7 @@ impl Ui {
             return None;
         }
         let fit = self.hero_fit(self.layout.transcript_viewport).1;
+        self.navigation.stay = self.selection.reaching();
         self.navigation.advance(&mut self.transcript, fit)
     }
 

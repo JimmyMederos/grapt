@@ -8,7 +8,30 @@ use ratatui::layout::{Position, Rect};
 
 mod draft;
 mod scrollbar;
-pub(crate) use scrollbar::{tick, ticking};
+
+/// Advance whatever a held button repeats; whether anything moved.
+pub(crate) fn tick(ui: &mut crate::ui::Ui, now: std::time::Duration) -> bool {
+    let stepped = scrollbar::tick(ui, now);
+    // A view that opened over the transcript takes the drag's screen away.
+    if ui.selection.pressed() && ui.input_owned() {
+        return ui.selection.clear() || stepped;
+    }
+    let area = ui.layout.transcript_area;
+    let Some(rows) = ui.selection.step(area, &ui.transcript, now) else {
+        return stepped;
+    };
+    ui.navigation.scroll(rows);
+    true
+}
+
+/// How soon a held button next needs [`tick`], if one repeats anything.
+pub(crate) fn ticking(ui: &crate::ui::Ui) -> Option<std::time::Duration> {
+    if ui.selection.pulling(ui.layout.transcript_area) {
+        Some(crate::selection::STEP)
+    } else {
+        scrollbar::ticking(ui).then_some(std::time::Duration::from_millis(100))
+    }
+}
 
 /// Why a terminal mouse report was dropped.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -97,6 +120,9 @@ pub fn handle(event: MouseEvent, ui: &mut crate::ui::Ui) -> bool {
     {
         return true;
     }
+    if ui.question_shown() && !event.modifiers.contains(KeyModifiers::SHIFT) {
+        return question(event, ui);
+    }
     // Modal views and native Shift-selection own input before either pointer
     // region; an open picker's list takes its own wheel and scrollbar.
     let native = event.modifiers.contains(KeyModifiers::SHIFT);
@@ -119,7 +145,13 @@ pub fn handle(event: MouseEvent, ui: &mut crate::ui::Ui) -> bool {
                 return true;
             }
             MouseEventKind::Up(MouseButton::Left) => {
-                let (dragged, text) = ui.selection.release(point);
+                let (dragged, text) = if ui.selection.reaching() {
+                    let area = ui.layout.transcript_area;
+                    let transcript = &mut ui.transcript;
+                    (true, ui.selection.finish_reach(point, area, transcript))
+                } else {
+                    ui.selection.release(point)
+                };
                 if let Some(text) = text {
                     if ui.preferences.values.copy_on_select {
                         ui.clipboard.request(crate::clipboard::Action::Copy(text));
@@ -132,6 +164,7 @@ pub fn handle(event: MouseEvent, ui: &mut crate::ui::Ui) -> bool {
                 {
                     ui.transcript.click_tool(event.column, event.row);
                     crate::ui_ops::usage::open(ui);
+                    crate::ui_ops::clipboard::copy_chosen(ui);
                 }
                 // Resolve against the painted disclosure before changing focus.
                 ui.transcript.clear_tool_focus();
@@ -171,6 +204,22 @@ pub fn handle(event: MouseEvent, ui: &mut crate::ui::Ui) -> bool {
     match &mut ui.workspace.edit().seat_view {
         Some(view) => view.scroll(rows),
         None => ui.navigation.scroll(rows),
+    }
+    true
+}
+
+/// The question card takes the pointer: a press on what it painted, and the
+/// wheel to read a question taller than the screen.
+fn question(event: MouseEvent, ui: &mut crate::ui::Ui) -> bool {
+    ui.cancel_mouse();
+    let cleared = ui.selection.clear();
+    match event.kind {
+        MouseEventKind::Down(MouseButton::Left) => {
+            ui.forms.click(Position::new(event.column, event.row));
+        }
+        MouseEventKind::ScrollUp => ui.forms.wheel(-1),
+        MouseEventKind::ScrollDown => ui.forms.wheel(1),
+        _ => return cleared,
     }
     true
 }

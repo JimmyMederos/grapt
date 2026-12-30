@@ -84,12 +84,12 @@ fn eligible(ui: &Ui) -> bool {
     !ui.input_owned() && !ui.input.mentions.visible() && !ui.input.slash.visible()
 }
 
-pub(crate) fn ticking(ui: &Ui) -> bool {
+pub(super) fn ticking(ui: &Ui) -> bool {
     matches!(ui.layout.scrollbar_grab, Some(Grab::Step { .. }))
 }
 
 /// Uses the event loop's elapsed time; one step per tick prevents catch-up bursts.
-pub(crate) fn tick(ui: &mut Ui, now: Duration) -> bool {
+pub(super) fn tick(ui: &mut Ui, now: Duration) -> bool {
     if !eligible(ui)
         || (ticking(ui) && ui.navigation.loading())
         || (ticking(ui)

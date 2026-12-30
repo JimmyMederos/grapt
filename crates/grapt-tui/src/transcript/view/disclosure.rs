@@ -2,6 +2,7 @@
 // Copyright 2025 OpenAI. Licensed under Apache-2.0.
 // link_at and interaction-key ownership, at 33d306d457a4632b22bebf214e0c25d91f90f6e8.
 use super::*;
+use crate::transcript::turn_footer::Chip;
 use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::layout::Position;
 
@@ -12,8 +13,8 @@ pub enum Focus {
     Compaction(usize),
     Mail(usize),
     Diff(usize, usize),
-    /// A reply footer's cached share, which opens that reply's details.
-    Cached(usize),
+    /// A chip in a reply's footer.
+    Footer(usize, Chip),
 }
 impl Focus {
     pub(super) fn cell(self) -> usize {
@@ -23,7 +24,7 @@ impl Focus {
             | Self::Compaction(index)
             | Self::Mail(index)
             | Self::Diff(index, _)
-            | Self::Cached(index) => index,
+            | Self::Footer(index, _) => index,
         }
     }
 }
@@ -43,22 +44,24 @@ impl Transcript {
             .then_some(area)
     }
 
-    /// The columns of a painted footer row's cached share, from its left.
-    fn cached_columns(&self, row: PaintedRow, width: u16) -> Option<std::ops::Range<u16>> {
-        let cell = self.cells.get(row.cell)?;
-        if cell.slice.kind != SliceKind::AssistantFooter {
-            return None;
+    /// The chips on a painted footer row, each with its columns.
+    fn row_chips(&self, row: PaintedRow, width: u16) -> Vec<(Focus, std::ops::Range<u16>)> {
+        if !self
+            .cells
+            .get(row.cell)
+            .is_some_and(|cell| cell.slice.kind == SliceKind::AssistantFooter)
+        {
+            return Vec::new();
         }
-        let footer = cell.slice.footer.as_deref()?;
-        let (_, at) =
-            crate::transcript::turn_footer::painted(footer, width, Palette::new(false), false);
-        at.filter(|at| at.row == row.row).map(|at| at.columns)
+        self.footer_rows(row.cell, width, Palette::new(false))
+            .1
+            .into_iter()
+            .filter(|at| at.row == row.row)
+            .map(|at| (Focus::Footer(row.cell, at.chip), at.columns))
+            .collect()
     }
 
     fn summary_row(&self, row: PaintedRow, width: u16) -> Option<Focus> {
-        if self.cached_columns(row, width).is_some() {
-            return Some(Focus::Cached(row.cell));
-        }
         let cell = self.cells.get(row.cell)?;
         if envelope(&cell.slice).is_some() {
             return (row.row == 0).then_some(Focus::Mail(row.cell));
@@ -92,17 +95,15 @@ impl Transcript {
         let Some(painted) = self.painted.get(usize::from(row - area.y)).copied() else {
             return false;
         };
-        let Some(target) = self.summary_row(painted, area.width) else {
+        // A footer row acts only from one of its chips, never from its text.
+        let chip = self
+            .row_chips(painted, area.width)
+            .into_iter()
+            .find(|(_, columns)| columns.contains(&(column - area.x)))
+            .map(|(target, _)| target);
+        let Some(target) = chip.or_else(|| self.summary_row(painted, area.width)) else {
             return false;
         };
-        // A footer row opens details only from its cached share itself.
-        if matches!(target, Focus::Cached(_))
-            && !self
-                .cached_columns(painted, area.width)
-                .is_some_and(|columns| columns.contains(&(column - area.x)))
-        {
-            return false;
-        }
         self.clear_tool_focus();
         self.toggle_disclosure(target);
         true
@@ -150,18 +151,8 @@ impl Transcript {
                 self.toggle_tool(index)
             }
             Focus::Diff(index, file) => self.toggle_diff(index, file),
-            Focus::Cached(index) => {
-                self.opened_reply = self
-                    .cells
-                    .get(index)
-                    .and_then(|cell| cell.slice.footer.clone());
-            }
+            Focus::Footer(index, chip) => self.choose_chip(index, chip),
         }
-    }
-
-    /// The reply whose cached share was just chosen, once.
-    pub fn take_opened_reply(&mut self) -> Option<Box<grapt_client::wire::AssistantFooter>> {
-        self.opened_reply.take()
     }
 
     fn focus_tool(&mut self, index: Option<Focus>) {
@@ -223,6 +214,8 @@ impl Transcript {
             };
             let mut headers = Vec::new();
             for row in &self.painted {
+                let chips = self.row_chips(*row, area.width);
+                headers.extend(chips.into_iter().map(|(target, _)| target));
                 if let Some(target) = self
                     .summary_row(*row, area.width)
                     .filter(|target| headers.last() != Some(target))

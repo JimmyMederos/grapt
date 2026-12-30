@@ -2131,3 +2131,44 @@ fn classify_reads_what_cmd_hands_on_as_deeply() {
         assert_eq!(check(allowed), None, "{allowed}");
     }
 }
+
+/// Windows resolves the directory and shell of every terminal command to a
+/// verbatim path. Its `?` once read as a pattern, so every command asked.
+#[test]
+fn a_verbatim_directory_or_shell_never_makes_an_ordinary_command_ask() {
+    let shells = [r"C:\x.exe", r"\\?\C:\x.exe"];
+    let terminal = |command: &str, workdir: &str, shell: &str| {
+        format!("{command}\nworkdir: {workdir}\nshell: {shell}\nlogin: false\nterminal: false")
+    };
+    for (workspace, workdir) in [
+        (r"C:\work\repo", r"\\?\C:\work\repo"),
+        (r"\\?\C:\work\repo", r"\\?\c:\work\repo\a"),
+        (r"C:\Windows", r"\\?\C:\Windows"),
+        (r"\\host\share\app", r"\\?\UNC\host\share\app"),
+    ] {
+        for shell in shells {
+            for command in ["git status", "cargo test", "echo hi > out.txt"] {
+                let resource = terminal(command, workdir, shell);
+                assert_eq!(classify(&resource, Some(workspace)), None, "{resource}");
+            }
+            for command in [
+                "Remove-Item -Recurse -Force src",
+                "git reset --hard",
+                "rm -rf .",
+            ] {
+                let resource = terminal(command, workdir, shell);
+                assert!(classify(&resource, Some(workspace)).is_some(), "{resource}");
+            }
+        }
+    }
+    // Outside the workspace, and text forged behind the prefix, still ask.
+    let workspace = Some(r"C:\work\repo");
+    for workdir in [
+        r"\\?\C:\Windows",
+        r"\\?\C:\work\repo; rm -rf src",
+        r"\\?\Volume{0}\app",
+    ] {
+        let resource = terminal("echo hi > out.txt", workdir, shells[0]);
+        assert!(classify(&resource, workspace).is_some(), "{workdir}");
+    }
+}

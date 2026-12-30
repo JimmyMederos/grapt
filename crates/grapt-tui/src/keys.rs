@@ -7,7 +7,7 @@ use crate::{
 use crossterm::event::{self, KeyCode, KeyModifiers};
 
 mod composer;
-mod modal;
+pub(crate) mod modal;
 
 #[cfg(test)]
 pub(crate) use modal::palette_key;

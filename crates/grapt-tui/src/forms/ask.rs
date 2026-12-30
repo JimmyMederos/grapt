@@ -1,142 +1,381 @@
-//! Assistant questions share canonical form editing and occupy the composer band.
-use crate::forms::{draft::Draft, fields, Board};
-use crate::transcript::{markdown::literal, palette::Palette};
-use grapt_client::wire::FormField;
+//! The assistant's question card, in the composer's place: one question, its
+//! options, and the buttons that answer it, as tall as they need.
+use crate::forms::{card::Press, draft::Draft, editor, fields, Board};
+use crate::transcript::{
+    markdown::{literal, wrap},
+    palette::Palette,
+};
+use grapt_client::{
+    cells::{cells, cut},
+    wire::{FormField, FormValue},
+};
 use ratatui::{
     layout::Rect,
-    text::Line,
-    widgets::{Block, Borders, Clear, Paragraph},
+    style::{Modifier, Style},
+    text::{Line, Span},
+    widgets::{Block, Borders, Clear, Padding},
     Frame,
 };
+use std::ops::Range;
+
+/// The borders and one cell of padding on either side.
+const FRAME: u16 = 4;
+/// Rows of the question kept in view before the buttons give any up.
+const LEAST_BODY: usize = 3;
+/// Columns before an option's text: the pointer, its box and the gaps.
+const INDENT: usize = 6;
+
+/// A row of buttons, with the columns each one takes.
+type ButtonRow = (Line<'static>, Vec<(Range<u16>, Press)>);
+
+/// The question and its options, laid out for one width.
+struct Body {
+    rows: Vec<(Line<'static>, Option<Press>)>,
+    /// The highlighted option's rows, or the row being typed on.
+    focus: Range<usize>,
+}
 
 impl Board {
-    pub fn draw_ask(&self, frame: &mut Frame<'_>, area: Rect, p: Palette) {
-        let Some(draft) = self.drafts.get(self.selected) else {
-            return;
+    /// The rows the card takes at `width`, at most `limit`.
+    pub fn card_height(&self, width: u16, limit: u16) -> u16 {
+        let Some((draft, field)) = self.shown() else {
+            return 0;
         };
-        let Some(field) = draft.row.fields.get(draft.field) else {
-            return;
-        };
+        let p = Palette::new(false);
+        let width = width.saturating_sub(FRAME);
+        let below = 2 + buttons(draft, width, p).len();
+        let room = usize::from(limit).saturating_sub(2 + below);
+        let rows = body(draft, field, width, p, room).rows.len() + below;
+        u16::try_from(rows + 2).unwrap_or(u16::MAX).min(limit)
+    }
+
+    fn shown(&self) -> Option<(&Draft, &FormField)> {
+        let draft = self.drafts.get(self.selected)?;
+        Some((draft, draft.row.fields.get(draft.field)?))
+    }
+
+    pub fn draw_ask(&mut self, frame: &mut Frame<'_>, area: Rect, p: Palette) {
+        self.hits.clear();
         frame.render_widget(Clear, area);
-        let answered = draft.values.len();
+        let Some((draft, field)) = self.shown() else {
+            return;
+        };
         let block = Block::default()
             .borders(Borders::ALL)
+            .border_style(p.normal().fg(p.rule()))
             .style(p.normal())
-            .title(format!(
-                " {} · question {}/{} · {answered} answered ",
-                literal(field.title.as_deref().unwrap_or("Assistant question")),
-                draft.field + 1,
-                draft.row.fields.len(),
-            ));
+            .padding(Padding::horizontal(1))
+            .title(title(draft, field, area.width.saturating_sub(FRAME), p));
         let inner = block.inner(area);
         frame.render_widget(block, area);
-        let footer = inner.height.min(3);
-        let mut body = Rect {
-            height: inner.height.saturating_sub(footer),
+        let height = usize::from(inner.height);
+        let buttons = buttons(draft, inner.width, p);
+        let hint = usize::from(height > buttons.len() + LEAST_BODY);
+        let gap = usize::from(height > buttons.len() + hint + LEAST_BODY);
+        let below = (buttons.len() + hint + gap).min(height.saturating_sub(1));
+        let room = height - below;
+        let body = body(draft, field, inner.width, p, room);
+        let most = body.rows.len().saturating_sub(room);
+        let top = if draft.follow {
+            body.focus.end.saturating_sub(room).min(body.focus.start)
+        } else {
+            draft.scroll
+        }
+        .min(most);
+        let mut hits = Vec::new();
+        let row = |y: usize| Rect {
+            y: inner.y + u16::try_from(y).unwrap_or(u16::MAX),
+            height: 1,
             ..inner
         };
-        let question = field
-            .attributes
-            .get("description")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or("");
-        let lines =
-            crate::transcript::markdown::wrap(vec![Line::raw(literal(question))], inner.width);
-        let header = body.height.min(3).min(lines.len() as u16);
-        let offset = draft
-            .scroll
-            .min(lines.len().saturating_sub(usize::from(header)));
-        frame.render_widget(
-            Paragraph::new(
-                lines
-                    .into_iter()
-                    .skip(offset)
-                    .take(usize::from(header))
-                    .collect::<Vec<_>>(),
-            )
-            .style(p.normal().fg(p.accent)),
-            Rect {
-                height: header,
-                ..body
-            },
-        );
-        body.y = body.y.saturating_add(header);
-        body.height = body.height.saturating_sub(header);
-        let details = body.height.min(2);
-        let editing = Rect {
-            height: body.height.saturating_sub(details),
-            ..body
-        };
-        if draft.custom_edit {
-            let (rows, cursor) = crate::forms::editor::rows(&draft.editor, editing.width, p);
-            let top = cursor.saturating_sub(usize::from(editing.height.saturating_sub(1)));
-            frame.render_widget(
-                Paragraph::new(
-                    rows.into_iter()
-                        .skip(top)
-                        .take(usize::from(editing.height))
-                        .collect::<Vec<_>>(),
-                )
-                .style(p.normal().bg(p.panel)),
-                editing,
-            );
-        } else {
-            super::choice_draw::draw_options(frame, editing, p, draft, field);
+        for (y, (line, press)) in body.rows.into_iter().skip(top).take(room).enumerate() {
+            frame.render_widget(line, row(y));
+            hits.extend(press.map(|press| (row(y), press)));
         }
-        let cursor = draft.choices.get(&field.key).copied().unwrap_or(0);
-        let detail = fields::options(field)
-            .get(cursor)
-            .and_then(|option| option["description"].as_str())
-            .unwrap_or("");
-        let detail =
-            crate::transcript::markdown::wrap(vec![Line::raw(literal(detail))], inner.width);
-        frame.render_widget(
-            Paragraph::new(detail).style(p.normal().fg(p.muted)),
-            Rect {
-                y: editing.bottom(),
-                height: details,
-                ..body
-            },
-        );
-        draw_ask_footer(
-            frame,
-            Rect {
-                y: inner.bottom().saturating_sub(footer),
-                height: footer,
-                ..inner
-            },
-            p,
-            draft,
-            field,
-        );
+        for (y, (line, places)) in buttons.into_iter().take(below).enumerate() {
+            let area = row(room + gap + y);
+            if area.y >= inner.bottom() {
+                break;
+            }
+            frame.render_widget(line, area);
+            hits.extend(places.into_iter().map(|(columns, press)| {
+                let button = Rect {
+                    x: area.x + columns.start,
+                    width: columns.end - columns.start,
+                    ..area
+                };
+                (button, press)
+            }));
+        }
+        if hint > 0 {
+            frame.render_widget(self::hint(draft, field, inner.width, p), row(height - 1));
+        }
+        self.hits = hits;
+        // Scrolling goes on from what is shown, not from past either end.
+        if let Some(draft) = self.drafts.get_mut(self.selected) {
+            draft.scroll = top;
+        }
     }
 }
 
-fn draw_ask_footer(
-    frame: &mut Frame<'_>,
-    area: Rect,
-    p: Palette,
-    draft: &Draft,
-    field: &FormField,
-) {
-    let hint = if draft.pending {
-        "Sending answer…"
-    } else if draft.custom_edit {
-        "Other: type your answer · Enter chooses · Ctrl+E options"
-    } else if field.kind == "multiselect" {
-        "↑/↓ move · Space toggles · Ctrl+E Other (write an answer)"
+/// The question's own short name, and how far along the questions are.
+fn title(draft: &Draft, field: &FormField, width: u16, p: Palette) -> Line<'static> {
+    let name = literal(field.title.as_deref().unwrap_or("Question")).replace('\n', " ");
+    let (at, count) = draft.progress();
+    let answered = draft
+        .visible_fields()
+        .iter()
+        .filter_map(|index| draft.row.fields.get(*index))
+        .filter(|field| draft.answered(field))
+        .count();
+    let step = if count > 1 {
+        format!("Question {} of {count} · {answered} answered ", at + 1)
     } else {
-        "↑/↓ move · Space/Enter chooses · Ctrl+E Other (write an answer)"
+        String::new()
     };
-    let lines = vec![
-        Line::styled(
-            grapt_client::cells::cut(&literal(&draft.note), usize::from(area.width)),
-            p.normal().fg(p.accent),
+    let room = usize::from(width).saturating_sub(cells(&step) + 3);
+    let mut spans = vec![Span::raw(" ")];
+    let name = cut(&name, room).to_string();
+    if !name.is_empty() {
+        let bold = p.normal().add_modifier(Modifier::BOLD);
+        spans.push(Span::styled(format!("{name} "), bold));
+    }
+    if !step.is_empty() {
+        if spans.len() > 1 {
+            spans.push(Span::styled("· ", p.normal().fg(p.faint())));
+        }
+        spans.push(Span::styled(step, p.normal().fg(p.muted)));
+    }
+    Line::from(spans)
+}
+
+/// Lay the question out. Every option shows its description when all of it
+/// fits in `room`; otherwise only the highlighted one does.
+fn body(draft: &Draft, field: &FormField, width: u16, p: Palette, room: usize) -> Body {
+    let every = lay_out(draft, field, width, p, true);
+    if every.rows.len() <= room {
+        every
+    } else {
+        lay_out(draft, field, width, p, false)
+    }
+}
+
+fn lay_out(draft: &Draft, field: &FormField, width: u16, p: Palette, every: bool) -> Body {
+    let question = field
+        .attributes
+        .get("description")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or(&draft.row.title);
+    let strong = p.normal().add_modifier(Modifier::BOLD);
+    let mut rows: Vec<_> = wrapped(question, width, strong)
+        .into_iter()
+        .chain([Line::default()])
+        .map(|line| (line, None))
+        .collect();
+    let mut focus = 0..0;
+    let input = fields::input(field);
+    if let Ok(fields::Input::Choice | fields::Input::Multi) = input {
+        let cursor = draft.choices.get(&field.key).copied().unwrap_or(0);
+        let values = draft.choice_values(field);
+        let inner = width.saturating_sub(INDENT as u16);
+        for (index, value) in values.iter().enumerate() {
+            let on = index == cursor && !draft.custom_edit;
+            let start = rows.len();
+            let option = fields::options(field).get(index);
+            let label = option
+                .and_then(|option| option["label"].as_str())
+                .unwrap_or(value);
+            let chosen = match draft.values.get(&field.key) {
+                Some(FormValue::Text(text)) => text == value,
+                Some(FormValue::Texts(items)) => items.contains(value),
+                _ => false,
+            };
+            let mark = match (matches!(input, Ok(fields::Input::Multi)), chosen) {
+                (true, true) => "[✓]",
+                (true, false) => "[ ]",
+                (false, true) => "(•)",
+                (false, false) => "( )",
+            };
+            let press = Some(Press::Option(index));
+            rows.push((option_row(mark, chosen, label, on, width, p), press));
+            let detail = option
+                .and_then(|option| option["description"].as_str())
+                .filter(|detail| (every || on) && !detail.trim().is_empty());
+            rows.extend(
+                detail
+                    .into_iter()
+                    .flat_map(|detail| wrapped(detail, inner, p.normal().fg(p.muted)))
+                    .map(|line| (indented(line), press)),
+            );
+            if on {
+                focus = start..rows.len();
+            }
+        }
+        if fields::custom(field) {
+            let on = draft.custom_edit || cursor >= values.len();
+            let start = rows.len();
+            let other = "Other (type custom answer)...";
+            let row = option_row(" + ", false, other, on, width, p);
+            rows.push((row, Some(Press::Other)));
+            if draft.custom_edit {
+                focus = typed(draft, inner, p, true, &mut rows);
+            } else if on {
+                focus = start..rows.len();
+            }
+        }
+    } else if let Ok(fields::Input::Text | fields::Input::Number) = input {
+        focus = typed(draft, width, p, false, &mut rows);
+    } else {
+        let shown = match (&input, draft.values.get(&field.key)) {
+            (Err(error), _) => error.to_string(),
+            (Ok(_), Some(FormValue::Flag(true))) => "Yes".into(),
+            (Ok(_), Some(FormValue::Flag(false))) => "No".into(),
+            (Ok(_), _) => "Space chooses yes or no".into(),
+        };
+        rows.push((Line::styled(shown, p.normal()), None));
+    }
+    Body { rows, focus }
+}
+
+/// Append the answer being typed; the row its cursor is on.
+fn typed(
+    draft: &Draft,
+    width: u16,
+    p: Palette,
+    indent: bool,
+    rows: &mut Vec<(Line<'static>, Option<Press>)>,
+) -> Range<usize> {
+    let (lines, cursor) = editor::rows(&draft.editor, width, p);
+    let at = rows.len() + cursor;
+    rows.extend(lines.into_iter().map(|line| {
+        let line = if indent { indented(line) } else { line };
+        (line, None)
+    }));
+    at..at + 1
+}
+
+fn option_row(
+    mark: &str,
+    chosen: bool,
+    label: &str,
+    on: bool,
+    width: u16,
+    p: Palette,
+) -> Line<'static> {
+    let ground = if on { p.selection() } else { p.background };
+    let style = |color| Style::default().fg(color).bg(ground);
+    let label = cut(
+        &literal(label).replace('\n', " "),
+        usize::from(width).saturating_sub(INDENT),
+    );
+    let used = INDENT + cells(&label);
+    let mut text = style(p.text);
+    if on {
+        text = text.add_modifier(Modifier::BOLD);
+    }
+    Line::from(vec![
+        Span::styled(if on { "› " } else { "  " }, style(p.accent)),
+        Span::styled(
+            format!("{mark} "),
+            style(if chosen { p.good } else { p.muted }),
         ),
-        Line::raw(hint),
-        Line::raw("Tab/Shift+Tab question · Ctrl+S send all answers · Esc decline"),
+        Span::styled(label.to_string(), text),
+        Span::styled(
+            " ".repeat(usize::from(width).saturating_sub(used)),
+            style(p.text),
+        ),
+    ])
+}
+
+fn wrapped(text: &str, width: u16, style: Style) -> Vec<Line<'static>> {
+    let lines = text
+        .lines()
+        .map(|line| Line::styled(literal(line).into_owned(), style))
+        .collect();
+    wrap(lines, width.max(1))
+}
+
+fn indented(mut line: Line<'static>) -> Line<'static> {
+    line.spans.insert(0, Span::raw(" ".repeat(INDENT)));
+    line
+}
+
+/// The buttons, over as many rows as `width` needs, each with the columns it
+/// takes. A button with nothing to do keeps its place, so pressing twice in
+/// one spot never reaches a different one.
+fn buttons(draft: &Draft, width: u16, p: Palette) -> Vec<ButtonRow> {
+    let (at, count) = draft.progress();
+    let open = draft.editable();
+    let settled = !draft.pending && draft.decision.is_some();
+    let ready = draft.unanswered().is_none();
+    let steps = [
+        ("[ ← Back ]", Press::Back, open && at > 0),
+        ("[ Next → ]", Press::Next, open && at + 1 < count),
     ];
-    frame.render_widget(Paragraph::new(lines).style(p.normal()), area);
+    let ends = [
+        ("[ Submit ]", Press::Submit, open || settled),
+        ("[ Decline ]", Press::Decline, open || settled),
+    ];
+    let mut rows: Vec<ButtonRow> = vec![Default::default()];
+    let mut used = 0u16;
+    for (label, press, live) in steps.into_iter().filter(|_| count > 1).chain(ends) {
+        let size = cells(label) as u16;
+        if used > 0 && used + 1 + size > width {
+            rows.push(Default::default());
+            used = 0;
+        }
+        let Some((line, places)) = rows.last_mut() else {
+            break;
+        };
+        if used > 0 {
+            line.spans.push(Span::styled(" ", p.normal()));
+            used += 1;
+        }
+        let style = match (live, press) {
+            (false, _) => p.normal().fg(p.faint()),
+            (true, Press::Submit) if ready => p.normal().fg(p.accent).add_modifier(Modifier::BOLD),
+            (true, _) => p.normal().fg(p.text),
+        };
+        line.spans.push(Span::styled(label, style));
+        if live {
+            places.push((used..(used + size).min(width), press));
+        }
+        used += size;
+    }
+    rows
+}
+
+/// What the keys do now, or what stands in the way of the answer.
+fn hint(draft: &Draft, field: &FormField, width: u16, p: Palette) -> Line<'static> {
+    let note = literal(&draft.note).replace('\n', " ");
+    if draft.pending {
+        return Line::styled("Sending your answer…", p.normal().fg(p.muted));
+    }
+    if !note.is_empty() {
+        return Line::styled(
+            cut(&note, usize::from(width)).to_string(),
+            p.normal().fg(p.amber()),
+        );
+    }
+    let (at, count) = draft.progress();
+    let onward = if at + 1 < count { "next" } else { "submit" };
+    let answered = draft.answered(field);
+    let hint = match (draft.custom_edit, fields::input(field)) {
+        (true, _) => "Enter keep answer · Esc options".to_owned(),
+        (false, Ok(fields::Input::Multi)) if answered => {
+            format!("↑/↓ move · Space toggle · Enter {onward} · Esc decline")
+        }
+        (false, Ok(fields::Input::Multi)) => "↑/↓ move · Space toggle · Esc decline".to_owned(),
+        (false, Ok(fields::Input::Choice)) if answered => {
+            format!("↑/↓ move · Enter {onward} · Esc decline")
+        }
+        (false, Ok(fields::Input::Choice)) => "↑/↓ move · Enter choose · Esc decline".to_owned(),
+        (false, _) => format!("Enter {onward} · Esc decline"),
+    };
+    Line::styled(
+        cut(&hint, usize::from(width)).to_string(),
+        p.normal().fg(p.muted),
+    )
 }
 
 #[cfg(test)]

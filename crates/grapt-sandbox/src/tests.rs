@@ -817,3 +817,31 @@ fn linux_commands_see_only_their_own_leases_in_the_shared_registry(
     assert_eq!(fs::read_to_string(workspace.join("receipt"))?, "ran");
     Ok(())
 }
+
+#[test]
+fn a_denied_windows_environment_says_nothing_ran_and_what_to_do() {
+    let denied = "failed to create the process security environment: \
+                  CreateProcessSecurityEnvironment failed (HRESULT = 0x80070005)";
+    let refuse = |reason: &str, root: &str| {
+        let windows = std::path::Path::new(r"C:\WINDOWS");
+        crate::launch_refusal::from_backend(reason.to_owned(), &[root.into()], Some(windows))
+    };
+    let system = refuse(denied, r"\\?\C:\Windows");
+    assert!(!system.effects_possible);
+    assert!(system
+        .reason
+        .contains(r"works in C:\Windows, a Windows system folder"));
+    assert!(system.reason.contains("0x80070005"));
+    for project in [r"\\host\work\app", r"\\host\Windows"] {
+        let refused = refuse(denied, project);
+        assert!(!refused.effects_possible);
+        assert!(!refused.reason.contains("system folder"), "{project}");
+        assert!(refused.reason.contains("No command ran."));
+    }
+    // Another environment failure keeps its text, and still ran nothing.
+    let other = denied.replace("0x80070005", "0x80070057");
+    let refused = refuse(&other, r"C:\Windows");
+    assert_eq!((refused.reason, refused.effects_possible), (other, false));
+    // A later failure may follow process creation.
+    assert!(refuse("job setup failed (0x80070005)", r"\\host\app").effects_possible);
+}

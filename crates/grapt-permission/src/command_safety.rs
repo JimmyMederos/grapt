@@ -283,7 +283,12 @@ impl Analyzer {
                         typed = true;
                         segments.push(String::new());
                     }
-                    line = rest;
+                    // Windows resolves every directory and program to a
+                    // verbatim path. Its `?` is a prefix, never a pattern.
+                    line = match label {
+                        "workdir: " | "shell: " => workspace::without_verbatim_prefix(rest),
+                        _ => rest,
+                    };
                 }
             }
             whole.push_str(line);

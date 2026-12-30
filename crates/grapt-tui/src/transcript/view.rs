@@ -6,6 +6,7 @@ use crate::transcript::{
     markdown::{self, Markdown},
     palette::Palette,
 };
+pub use footer::Reply;
 use grapt_client::{
     projection::{Mark, ToolPhase},
     SharedSlice, Slice, SliceKind,
@@ -36,6 +37,8 @@ mod paint;
 mod plan;
 mod prose;
 mod raster;
+mod reach;
+pub use reach::RowId;
 mod scrollbar;
 mod stalled;
 mod tool_groups;
@@ -129,9 +132,11 @@ pub struct Transcript {
     painted: Vec<PaintedRow>,
     painted_area: Option<Rect>,
     tool_focus: Option<disclosure::Focus>,
-    /// A reply whose cached share was chosen, for the UI to show its details.
-    opened_reply: Option<Box<grapt_client::wire::AssistantFooter>>,
+    /// What a reply's chosen chip asks for, until the UI takes it.
+    asked: Option<footer::Asked>,
     paint_epoch: u64,
+    /// Counts the pages loaded, so a row named on one is never read on another.
+    page: u64,
     raster: raster::Raster,
     pending: VecDeque<usize>,
     cached: VecDeque<usize>,
@@ -171,8 +176,9 @@ impl Transcript {
             painted: Vec::new(),
             painted_area: None,
             tool_focus: None,
-            opened_reply: None,
+            asked: None,
             paint_epoch: 0,
+            page: 0,
             raster: raster::Raster::default(),
             pending: VecDeque::new(),
             cached: VecDeque::new(),
@@ -267,6 +273,7 @@ impl Transcript {
         };
         self.pin_tail();
         if reset {
+            self.page = self.page.saturating_add(1);
             self.seek = None;
             self.overflow = None;
             self.tool_groups.clear();

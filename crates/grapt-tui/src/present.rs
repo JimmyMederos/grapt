@@ -167,8 +167,12 @@ impl Presenter {
         let drawn = terminal
             .draw(|frame| {
                 self.render(ui, frame, input);
-                ui.selection
-                    .paint(frame.buffer_mut(), ui.layout.transcript_area, ui.palette);
+                ui.selection.paint(
+                    frame.buffer_mut(),
+                    ui.layout.transcript_area,
+                    &ui.transcript,
+                    ui.palette,
+                );
             })
             .map(|_| ());
         let ended = execute!(terminal.backend_mut(), EndSynchronizedUpdate);

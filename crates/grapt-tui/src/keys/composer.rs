@@ -81,6 +81,7 @@ pub(super) fn composer_overlay_key(
     }
     if !ui.input.picking() && ui.transcript.tool_key(key) {
         crate::ui_ops::usage::open(ui);
+        crate::ui_ops::clipboard::copy_chosen(ui);
         return Some(Ok(false));
     }
     if ui.mentions_enabled() {

@@ -240,9 +240,7 @@ impl Transcript {
                     return height;
                 }
             }
-            let height = cell.slice.footer.as_deref().map_or(0, |footer| {
-                crate::transcript::turn_footer::reply(footer, width, Palette::new(false)).len()
-            });
+            let height = self.footer_rows(index, width, Palette::new(false)).0.len();
             self.cells[index].height = Some((width, height));
             return height;
         }

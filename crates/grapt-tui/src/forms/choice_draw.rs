@@ -88,6 +88,23 @@ pub(super) fn draw_options(
                 }),
             )
         })
+        .chain(
+            (fields::custom(field) && start + usize::from(area.height) > values.len()).then(|| {
+                let on = cursor == values.len();
+                Line::styled(
+                    grapt_client::cells::cut(
+                        &format!(
+                            "{}     Other (type custom answer)...",
+                            if on { ">" } else { " " }
+                        ),
+                        usize::from(area.width),
+                    ),
+                    palette
+                        .normal()
+                        .fg(if on { palette.accent } else { palette.muted }),
+                )
+            }),
+        )
         .collect::<Vec<_>>();
     frame.render_widget(Paragraph::new(rows).wrap(Wrap { trim: false }), area);
 }

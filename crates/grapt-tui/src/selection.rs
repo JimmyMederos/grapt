@@ -7,6 +7,9 @@ use ratatui::{
 };
 use unicode_width::UnicodeWidthStr;
 
+mod reach;
+pub(crate) use reach::STEP;
+
 #[derive(Default)]
 pub struct Selection {
     anchor: Option<Position>,
@@ -16,6 +19,11 @@ pub struct Selection {
     /// Copy-on-select already copied this selection on release.
     copied: bool,
     canvas: Option<Buffer>,
+    /// Where the pointer is, on the transcript or past it.
+    pointer: Position,
+    /// When a drag held past an edge may scroll again.
+    next: std::time::Duration,
+    reach: Option<reach::Reach>,
 }
 
 impl Selection {
@@ -43,6 +51,7 @@ impl Selection {
         self.clear();
         self.anchor = Some(point);
         self.end = point;
+        self.pointer = point;
         self.pressed = true;
     }
 
@@ -81,6 +90,7 @@ impl Selection {
     }
 
     pub fn drag(&mut self, point: Position) {
+        self.pointer = point;
         if let (Some(anchor), Some(canvas)) = (self.anchor, &self.canvas) {
             self.end = Position::new(
                 point.x.clamp(canvas.area.x, canvas.area.right() - 1),
@@ -124,6 +134,9 @@ impl Selection {
 
     /// The selected text, once a drag has selected any.
     pub fn text(&self) -> Option<String> {
+        if let Some(reach) = &self.reach {
+            return reach.text.clone();
+        }
         let (first, last) = self.ordered()?;
         let canvas = self.canvas.as_ref()?;
         let mut result = String::new();
@@ -152,7 +165,7 @@ impl Selection {
         let Some(canvas) = &self.canvas else {
             return false;
         };
-        if !self.pressed {
+        if !self.pressed || self.reach.is_some() {
             return false;
         }
         if area != canvas.area || area != area.intersection(target.area) {
@@ -171,8 +184,13 @@ impl Selection {
         &mut self,
         target: &mut Buffer,
         area: Rect,
+        transcript: &crate::transcript::view::Transcript,
         palette: crate::transcript::palette::Palette,
     ) {
+        if self.reach.is_some() {
+            self.paint_reach(target, area, transcript, palette);
+            return;
+        }
         let Some((first, last)) = self.ordered() else {
             return;
         };
@@ -194,18 +212,35 @@ impl Selection {
         }
         for y in first.y..=last.y {
             let (start, end) = Self::columns(area, first, last, y);
-            let mut x = area.x;
-            while x < area.right() {
-                let width = UnicodeWidthStr::width(canvas[(x, y)].symbol()).max(1) as u16;
-                if x < end && x.saturating_add(width) > start {
-                    for column in x..x.saturating_add(width).min(area.right()) {
-                        target[(column, y)]
-                            .set_bg(palette.accent)
-                            .set_fg(palette.background);
-                    }
-                }
-                x = x.saturating_add(width);
+            let row = Rect {
+                y,
+                height: 1,
+                ..area
+            };
+            mark(target, row, (start - area.x, end - area.x), palette);
+        }
+    }
+}
+
+/// Paint `row` selected from one column up to another, counted from its left
+/// edge, taking a wide character whole.
+fn mark(
+    target: &mut Buffer,
+    row: Rect,
+    (start, end): (u16, u16),
+    palette: crate::transcript::palette::Palette,
+) {
+    let mut x = row.x;
+    while x < row.right() && row.height > 0 {
+        let width = UnicodeWidthStr::width(target[(x, row.y)].symbol()).max(1) as u16;
+        let next = x.saturating_add(width);
+        if x - row.x < end && next - row.x > start {
+            for column in x..next.min(row.right()) {
+                target[(column, row.y)]
+                    .set_bg(palette.accent)
+                    .set_fg(palette.background);
             }
         }
+        x = next;
     }
 }
