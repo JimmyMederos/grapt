@@ -57,21 +57,6 @@ fn is_absolute(path: &str) -> bool {
         || (bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':')
 }
 
-/// A verbatim drive or share path without its `\\?\` prefix; any other text
-/// as it is. What follows the prefix is kept, so it is still read.
-pub(super) fn without_verbatim_prefix(path: &str) -> &str {
-    let Some(rest) = path.strip_prefix(r"\\?\") else {
-        return path;
-    };
-    let drive =
-        matches!(rest.as_bytes(), [letter, b':', b'\\', ..] if letter.is_ascii_alphabetic());
-    if drive || rest.starts_with(r"UNC\") {
-        rest
-    } else {
-        path
-    }
-}
-
 /// A relative path whose `..` segments climb above its starting directory.
 fn escapes(path: &str) -> bool {
     let mut depth: usize = 0;

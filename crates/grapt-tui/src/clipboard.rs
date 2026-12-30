@@ -9,9 +9,11 @@ use std::{
     time::Duration,
 };
 
+use crate::transcript::view::Missing;
+
 pub enum Action {
     Copy(String),
-    /// A reply's text, and whether it is all of the reply.
+    /// A reply's text, and what of the reply it lacks.
     CopyReply(crate::transcript::view::Reply),
     Paste,
     PastedPath {
@@ -24,9 +26,11 @@ pub enum Action {
     },
 }
 
-/// The most text sent through the terminal. Terminals drop a longer sequence
-/// without a word, so it is refused here instead.
+/// The most text sent through the terminal, in bytes of the text itself;
+/// Base64 makes the sequence a third longer. Terminals drop one that is too
+/// long without a word, so it is refused here instead.
 const MAX_TERMINAL_COPY: usize = 512 * 1024;
+const TERMINAL_COPY_TOO_LONG: &str = "Copy exceeds 512 KiB terminal clipboard limit";
 
 /// What a finished copy tells the user.
 fn copied(action: &Action) -> String {
@@ -36,13 +40,17 @@ fn copied(action: &Action) -> String {
     };
     match action {
         Action::Copy(text) if text.contains('\n') => format!("Copied {}", lines(text)),
-        Action::CopyReply(reply) if reply.whole => {
-            format!("Copied response · {}", lines(&reply.text))
-        }
-        Action::CopyReply(reply) => format!(
-            "Copied {} · scroll up to load the rest of this response",
-            lines(&reply.text)
-        ),
+        Action::CopyReply(reply) => match reply.missing {
+            None => format!("Copied response · {}", lines(&reply.text)),
+            Some(Missing::Cut(bytes)) => format!(
+                "Copied {} · partial: {bytes} bytes of this long response were not kept",
+                lines(&reply.text)
+            ),
+            Some(Missing::Earlier) => format!(
+                "Copied {} · scroll up to load the rest of this response",
+                lines(&reply.text)
+            ),
+        },
         Action::Copy(_) | Action::Paste | Action::PastedPath { .. } | Action::Attach { .. } => {
             "Copied".into()
         }
@@ -52,16 +60,19 @@ fn copied(action: &Action) -> String {
 /// The sequence that asks the terminal itself to hold `text`, which reaches
 /// the user's own computer from an SSH session. tmux forwards it only wrapped,
 /// or takes it plain, by its settings.
-fn terminal_copy(text: &str, tmux: bool) -> Vec<u8> {
+fn terminal_copy(text: &str, tmux: bool) -> Result<Vec<u8>, ClipboardError> {
     use base64::Engine;
+    if text.len() > MAX_TERMINAL_COPY {
+        return Err(ClipboardError::Platform(TERMINAL_COPY_TOO_LONG));
+    }
     let text = base64::engine::general_purpose::STANDARD.encode(text);
     let plain = format!("\x1b]52;c;{text}\x07").into_bytes();
     if !tmux {
-        return plain;
+        return Ok(plain);
     }
     let mut both = crate::notify::tmux_passthrough(&plain);
     both.extend(plain);
-    both
+    Ok(both)
 }
 
 /// The footer's word while an image is read; the read's reply replaces it.
@@ -382,19 +393,11 @@ impl Platform {
         let set = |name| std::env::var_os(name).is_some();
         // A forwarded display is the user's own, so Linux tries it first.
         let elsewhere = !cfg!(target_os = "linux") && (set("SSH_CONNECTION") || set("SSH_TTY"));
-        let refused = if elsewhere {
-            "Clipboard unavailable"
-        } else {
-            match self.text(Action::Copy(text.clone())) {
-                Ok(_) => return Ok(None),
-                Err(refused) => refused,
-            }
-        };
-        if text.len() > MAX_TERMINAL_COPY {
-            return Err(ClipboardError::Platform(refused));
+        if !elsewhere && self.text(Action::Copy(text.clone())).is_ok() {
+            return Ok(None);
         }
         let tmux = set("TMUX") || set("TMUX_PANE");
-        Ok(Some(Content::Terminal(terminal_copy(&text, tmux))))
+        terminal_copy(&text, tmux).map(|sequence| Some(Content::Terminal(sequence)))
     }
 }
 
@@ -405,10 +408,10 @@ mod tests {
     #[test]
     fn a_copy_through_the_terminal_is_whole_and_says_it_was_sent(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let sequence = terminal_copy("héllo\nthere", false);
+        let sequence = terminal_copy("héllo\nthere", false)?;
         assert_eq!(sequence, b"\x1b]52;c;aMOpbGxvCnRoZXJl\x07");
         // tmux takes it wrapped, with every escape doubled, or plain.
-        let wrapped = terminal_copy("héllo\nthere", true);
+        let wrapped = terminal_copy("héllo\nthere", true)?;
         assert!(wrapped.starts_with(b"\x1bPtmux;\x1b\x1b]52;c;") && wrapped.ends_with(&sequence));
 
         let text = "one\ntwo".to_owned();
@@ -421,20 +424,30 @@ mod tests {
             pasting: false,
         };
         let mut state = State::default();
-        let whole = |whole| {
+        let most = "x".repeat(MAX_TERMINAL_COPY);
+        assert!(terminal_copy(&most, false).is_ok());
+        let refused = terminal_copy(&format!("{most}x"), false);
+        assert_eq!(
+            refused.err().map(|error| error.to_string()).as_deref(),
+            Some("Copy exceeds 512 KiB terminal clipboard limit")
+        );
+        let reply = |missing| {
             let text = text.clone();
             copied(&Action::CopyReply(crate::transcript::view::Reply {
                 text,
-                whole,
+                missing,
             }))
         };
-        assert_eq!(whole(true), "Copied response · 2 lines");
-        assert!(whole(false).contains("load the rest"));
+        assert_eq!(reply(None), "Copied response · 2 lines");
+        assert!(reply(Some(Missing::Earlier)).contains("scroll up"));
+        // Scrolling cannot bring back what the projection cut.
+        let cut = reply(Some(Missing::Cut(7)));
+        assert!(cut.contains("partial: 7 bytes") && !cut.contains("scroll"));
         assert_eq!(copied(&Action::Copy(text.clone())), "Copied 2 lines");
         sender.send(Reply {
             epoch: 0,
             result: Ok(Some(Content::Terminal(sequence.clone()))),
-            copied: whole(true),
+            copied: reply(None),
         })?;
         worker.poll_with(&mut state, false, Duration::ZERO, |_, _| {});
         let mut terminal = Vec::new();

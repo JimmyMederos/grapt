@@ -188,12 +188,13 @@ a cache hit, so a percentage below 100% alone does not establish a cache miss.
 - In a form from an MCP server (`F6`), Tab moves between fields, arrows move
   through choices and Space or Enter chooses an option. `Ctrl+S` submits the
   whole answer and `Ctrl+R` declines. Enter never submits the whole form.
-- Click `[ Copy ]` under a response, or send `/copy` for the last one, to copy the
-  whole response, including what is off screen. The `copy_reply` action takes a key
-  of your own. Dragging selects text; hold the drag
-  past the top or bottom edge to scroll and select more. When the computer
-  running Grapt has no clipboard, as over SSH, the copy goes to your terminal.
-  Terminals may ignore such a copy, and Grapt sends at most 512 KiB that way.
+- Click `[ Copy ]` under a response, or send `/copy` for the newest one, even
+  while an older page is shown, to copy the whole response, including what is off
+  screen. The footer says when a copy is only part of a response. The `copy_reply`
+  action takes a key of your own. Dragging selects text; hold the drag past the
+  top or bottom edge to scroll and select more. When the computer running Grapt
+  has no clipboard, as over SSH, the copy goes to your terminal. Terminals may
+  ignore such a copy, and Grapt sends at most 512 KiB of text that way.
 - To resume a profile, run `grapt code --profile <profile> [repository]`
   without `--setup`. Before updating or reverting, quit apps and stop services
   from that installation; preserve the profile.

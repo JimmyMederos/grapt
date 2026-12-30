@@ -24,6 +24,28 @@ pub(super) struct Reach {
     pub(super) text: Option<String>,
 }
 
+/// The rows on screen when a step was made, and which way it went.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct Shown {
+    older: bool,
+    area: Rect,
+    ends: Option<(RowId, RowId)>,
+    revision: u64,
+}
+
+impl Shown {
+    fn now(rows: i64, area: Rect, transcript: &Transcript) -> Self {
+        Self {
+            older: rows > 0,
+            area,
+            ends: transcript
+                .row_at(area.y)
+                .zip(transcript.row_at(area.bottom())),
+            revision: transcript.revision(),
+        }
+    }
+}
+
 impl Reach {
     fn ordered(&self) -> (End, End) {
         if self.anchor <= self.end {
@@ -40,15 +62,21 @@ impl Selection {
         self.pressed && self.reach.is_some()
     }
 
-    /// Whether the pointer is held past an edge of the transcript.
-    pub fn pulling(&self, area: Rect) -> bool {
-        self.pull(area) != 0
+    /// Whether the pointer is held past an edge with more text to reach. At
+    /// the end of the loaded page this rests until the pointer turns round or
+    /// the text changes.
+    pub fn pulling(&self, area: Rect, transcript: &Transcript) -> bool {
+        let rows = self.pull(area);
+        rows != 0 && self.stepped != Some(Shown::now(rows, area, transcript))
     }
 
     /// The rows one step scrolls: positive toward older text, faster the
     /// farther the pointer is past the edge. A transcript touching the top of
     /// the screen has nothing above it, so its first row is that edge.
     fn pull(&self, area: Rect) -> i64 {
+        if area.is_empty() {
+            return 0;
+        }
         let Some(anchor) = self.anchor.filter(|_| self.pressed && self.dragged) else {
             return 0;
         };
@@ -59,7 +87,7 @@ impl Selection {
         } else if y == 0 && (anchor.y > 0 || self.reach.is_some()) {
             rows(1)
         } else if y >= area.bottom() {
-            -rows(y - area.bottom() + 1)
+            -rows((y - area.bottom()).saturating_add(1))
         } else {
             0
         }
@@ -68,9 +96,11 @@ impl Selection {
     /// One step of a held drag, when one is due: the rows to scroll by.
     pub fn step(&mut self, area: Rect, transcript: &Transcript, now: Duration) -> Option<i64> {
         let rows = self.pull(area);
-        if rows == 0 || now < self.next {
+        let shown = Shown::now(rows, area, transcript);
+        if rows == 0 || now < self.next || self.stepped == Some(shown) {
             return None;
         }
+        self.stepped = Some(shown);
         self.next = now.saturating_add(STEP);
         if self.reach.is_none() {
             // Nothing has been painted since the press, so the anchor's

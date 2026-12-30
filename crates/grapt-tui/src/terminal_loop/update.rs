@@ -163,10 +163,7 @@ impl TerminalLoop<'_> {
             .model_update(update.catalog.model, update.catalog.models, None);
         self.ui.session.set(|part| &mut part.title, update.title);
         if !obsolete_history {
-            self.ui.session.set(
-                |part| &mut part.history.browsing,
-                update.transcript.browsing,
-            );
+            self.install_page(update.transcript.browsing, update.transcript.live_reply);
         }
         self.dirty |= self.ui.restore_failed_input();
         if !obsolete_history {
@@ -176,6 +173,13 @@ impl TerminalLoop<'_> {
             &update.transcript.navigation,
             &update.transcript.navigation_dropped,
         );
+    }
+
+    /// Whether an older page is shown, and the newest reply it leaves out.
+    fn install_page(&mut self, browsing: bool, live_reply: Vec<grapt_client::SharedSlice>) {
+        let session = &mut self.ui.session;
+        session.set(|part| &mut part.history.browsing, browsing);
+        session.set(|part| &mut part.history.live_reply, live_reply);
     }
 
     fn install_status(&mut self, update: &mut backend::Update) {

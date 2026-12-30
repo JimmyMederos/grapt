@@ -117,6 +117,7 @@ impl Ui {
     fn draw_frame(&mut self, frame: &mut Frame<'_>) {
         let area = frame.area();
         let p = self.palette;
+        self.forms.unpainted();
         frame.render_widget(Block::default().style(p.normal()), area);
         if self.connect.visible()
             && self.permissions.permission.is_none()

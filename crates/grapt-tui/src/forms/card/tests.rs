@@ -261,3 +261,114 @@ fn the_card_fits_its_question_and_keeps_its_buttons_on_a_short_screen() -> Resul
     }
     Ok(())
 }
+
+/// A resize moves every button before the next frame paints it: a click in
+/// between means nothing, not whatever used to be there.
+#[test]
+fn a_click_before_the_card_is_painted_again_sends_nothing() -> Result {
+    let mut card = Card::new(json!([field("color", "string", &["Blue", "Red"])]))?;
+    card.ui.forms.unpainted();
+    assert!(card.click("[ Decline ]")?.is_none());
+    // An approval over the card hides it, and hidden buttons take no click.
+    let ask = grapt_client::PermissionAsk {
+        session_id: wire::session_id("ses_card")?,
+        request_id: wire::permission_id("per_card")?,
+        title: "Approval".into(),
+        subtitle: String::new(),
+        live: true,
+        allow_always: true,
+        call: None,
+        preview: None,
+    };
+    let at = card.find("[ Decline ]").ok_or("decline")?;
+    card.ui.permissions.edit().permission = Some(ask);
+    card.paint()?;
+    card.ui.permissions.edit().permission = None;
+    card.ui.forms.click(at);
+    assert!(card.ui.forms.take_clicked().is_none());
+    card.paint()?;
+    assert!(card.click("[ Decline ]")?.is_some());
+    Ok(())
+}
+
+#[test]
+fn nothing_is_decided_while_the_question_is_being_read() -> Result {
+    let mut card = Card::new(json!([field("color", "string", &["Blue", "Red"])]))?;
+    card.click("Blue")?;
+    let read = KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL);
+    keys::handle_key(read, &mut card.ui, &card.backend)?;
+    let read = card.sent()?.ok_or("state read")?;
+    assert!(read.decision.is_none() && card.shows("Checking this question"));
+    for code in [KeyCode::Enter, KeyCode::Esc] {
+        assert!(card.key(code)?.is_none());
+    }
+    for button in ["[ Submit ]", "[ Decline ]"] {
+        if card.shows(button) {
+            assert!(card.click(button)?.is_none());
+        }
+    }
+    card.ui.forms.reply(crate::forms::Reply {
+        target: read.target,
+        form: read.form.id,
+        state: Some(wire::FormState::Pending),
+        validation_refused: false,
+        note: String::new(),
+    });
+    card.paint()?;
+    // The read found it open, and no key pressed meanwhile stands as an answer.
+    card.click("Red")?;
+    let request = card.click("[ Submit ]")?;
+    assert_eq!(answer(request)?, BTreeMap::from([one("color", "Red")]));
+    Ok(())
+}
+
+#[test]
+fn options_alike_until_their_ends_are_told_apart_when_narrow() -> Result {
+    let shared = "Rebuild the whole index from the archive and";
+    let labels = [format!("{shared} keep it"), format!("{shared} drop it")];
+    let options = [labels[0].as_str(), labels[1].as_str()];
+    let mut card = Card::new(json!([field("index", "string", &options)]))?;
+    card.terminal = Terminal::new(TestBackend::new(40, 30))?;
+    card.paint()?;
+    assert!(card.shows("keep it") && card.shows("drop it"));
+    card.click("drop it")?;
+    let request = card.click("[ Submit ]")?;
+    assert_eq!(answer(request)?, BTreeMap::from([one("index", &labels[1])]));
+    Ok(())
+}
+
+#[test]
+fn an_answer_the_question_refuses_says_why_and_stays_open() -> Result {
+    let mut color = field("color", "string", &["Blue", "Red"]);
+    color["maxLength"] = json!(12);
+    let mut parts = field("parts", "multiselect", &["Lid", "Box"]);
+    parts["maxItems"] = json!(1);
+    let mut card = Card::new(json!([color, parts]))?;
+    card.click(OTHER)?;
+    card.paste("much too long an answer")?;
+    for press in ["enter", "[ Submit ]", "Next"] {
+        let sent = match press {
+            "enter" => card.key(KeyCode::Enter)?,
+            button => card.click(button)?,
+        };
+        assert!(sent.is_none() && card.shows("Text is too long"), "{press}");
+        assert!(card.shows("much too long an answer"), "{press}");
+    }
+    card.key(KeyCode::Esc)?;
+    card.click("Red")?;
+    card.click("Lid")?;
+    card.click("Box")?;
+    assert!(card.click("[ Submit ]")?.is_none());
+    assert!(card.shows("Too many selections"));
+    Ok(())
+}
+
+#[test]
+fn a_question_with_a_default_keeps_the_card_s_own_hint() -> Result {
+    let mut color = field("color", "string", &["Blue", "Red"]);
+    color["default"] = json!("Red");
+    let card = Card::new(json!([color]))?;
+    assert!(card.shows("(•) Red") && card.shows("Enter submit"));
+    assert!(!card.shows("Defaults filled") && !card.shows("Ctrl+S"));
+    Ok(())
+}

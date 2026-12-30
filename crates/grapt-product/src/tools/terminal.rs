@@ -63,8 +63,8 @@ mod windows_msys;
 #[cfg(windows)]
 pub(super) mod windows_shim;
 pub(super) use arguments::{
-    permission_resource, prepare_exec, process_capability, ExecArguments, ExecSpec, InputLine,
-    StdinArguments, StdinSpec,
+    permission_resource, prepare_exec, process_capability, resolved, ExecArguments, ExecSpec,
+    InputLine, StdinArguments, StdinSpec,
 };
 #[cfg(windows)]
 pub(crate) use windows_shim::shim_main;

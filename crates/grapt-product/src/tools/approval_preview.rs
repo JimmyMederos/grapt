@@ -174,9 +174,13 @@ pub(super) fn build(
     };
     let shell_verdict =
         |environment: &super::shell_environment::Environment| -> Option<&'static str> {
-            grapt_permission::command_safety::classify(&prepared.resource, root.to_str())
-                .map(grapt_permission::command_safety::Danger::describe)
-                .or_else(|| environment.msys_reason())
+            grapt_permission::command_safety::classify_call(
+                &prepared.resource,
+                terminal::resolved(&prepared.target).as_deref(),
+                root.to_str(),
+            )
+            .map(grapt_permission::command_safety::Danger::describe)
+            .or_else(|| environment.msys_reason())
         };
     let value = match &prepared.target {
         EffectTarget::Shell {

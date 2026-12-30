@@ -156,6 +156,16 @@ impl Ui {
             .then(|| self.forms.card_height(area.width, limit))
     }
 
+    /// The conversation's newest reply, whichever page of it is shown.
+    pub(crate) fn last_reply(&self) -> Option<crate::transcript::view::Reply> {
+        let history = &self.session.history;
+        if history.browsing {
+            crate::transcript::view::Reply::last_in(history.live_reply.iter())
+        } else {
+            self.transcript.last_reply()
+        }
+    }
+
     /// Whether the question card is what the pointer acts on.
     pub(crate) fn question_shown(&self) -> bool {
         self.permissions.permission.is_none()
@@ -676,9 +686,7 @@ impl Ui {
                 Some("Wait for session setup")
             }
             Action::Questions if self.forms.count() == 0 => Some("No outstanding questions"),
-            Action::CopyReply if self.transcript.last_reply().is_none() => {
-                Some("No response to copy yet")
-            }
+            Action::CopyReply if self.last_reply().is_none() => Some("No response to copy yet"),
             _ => None,
         }
     }

@@ -1,6 +1,6 @@
 use super::*;
 use crate::application::read_projection::InboxDispatchError;
-use grapt_permission::command_safety::ShellDialect;
+use grapt_permission::command_safety::{ShellCall, ShellDialect};
 use grapt_permission::preset::Layer;
 use grapt_permission::{PermissionConsequence, PermissionCreateEffect};
 
@@ -20,8 +20,8 @@ pub(super) struct PermissionPlan {
     pub(super) layers: Vec<Layer>,
     pub(super) metadata: Option<serde_json::Value>,
     pub(super) typed_input: bool,
-    /// The shell that will read the command text.
-    pub(super) shell: Option<ShellDialect>,
+    /// How the command text reaches its shell.
+    pub(super) shell: ShellCall,
 }
 
 const MAX_REJECTION_FAMILY_DEPTH: usize = 64;
@@ -248,6 +248,14 @@ fn external_write_consequence(root: &Path, target: &EffectTarget) -> Option<Perm
     })
 }
 
+/// How `target` reaches its shell, for the checks the service makes itself.
+fn shell_call(target: &EffectTarget) -> ShellCall {
+    ShellCall {
+        dialect: shell_dialect(target),
+        terminal: terminal::resolved(target),
+    }
+}
+
 impl PermissionToolRunner {
     pub(super) fn permission_plan(
         &self,
@@ -355,7 +363,7 @@ impl PermissionToolRunner {
             layers,
             metadata,
             typed_input,
-            shell: shell_dialect(&prepared.target),
+            shell: shell_call(&prepared.target),
         })
     }
 
@@ -384,7 +392,7 @@ impl PermissionToolRunner {
         let consequences = plan.consequences.clone();
         let checks = plan.checks.clone();
         let typed_input = plan.typed_input;
-        let shell = plan.shell;
+        let shell = plan.shell.clone();
         let action = prepared.action.clone();
         let preview = crate::application::read_projection::on_inbox_writer(
             &self.store.gateway,
@@ -414,7 +422,7 @@ impl PermissionToolRunner {
                         &resources,
                         consequences.as_deref(),
                         escalated,
-                        shell,
+                        Some(&shell),
                     )
                 });
                 Ok::<_, InboxDispatchError>(result)
@@ -462,10 +470,10 @@ fn layers_for_target(
     match target {
         EffectTarget::TerminalExec(spec) => policy
             .with_shell_containment(spec.environment.shell_containment())
-            .terminal_layers(checks, &spec.command, spec.prefix_grants()),
+            .terminal_layers(checks, &spec.command, spec.prefix_grants(), spec.resolved()),
         EffectTarget::TerminalStdin(spec) => policy
             .with_shell_containment(spec.shell_containment)
-            .layers(None, checks),
+            .terminal_input_layers(checks, spec.resolved.clone()),
         EffectTarget::Shell { environment, .. } => policy
             .with_shell_containment(environment.shell_containment())
             .layers(None, checks),
@@ -513,6 +521,7 @@ mod tests {
                 page_bytes: 4096,
                 cursor: None,
                 line: None,
+                resolved: None,
                 shell_containment: c,
             }))
         };

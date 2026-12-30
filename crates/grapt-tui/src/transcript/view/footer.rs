@@ -5,9 +5,80 @@ use crate::transcript::turn_footer::{self, Chip, Offers};
 #[derive(Debug, PartialEq, Eq)]
 pub struct Reply {
     pub text: String,
-    /// Whether the text starts where the reply does and nothing in it was cut:
-    /// a long history keeps only some of its pages loaded.
-    pub whole: bool,
+    pub missing: Option<Missing>,
+}
+
+/// Why a reply's text is not all of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Missing {
+    /// This many bytes were cut to bound the view; nothing here has them.
+    Cut(usize),
+    /// It starts on an earlier page, which scrolling up loads.
+    Earlier,
+}
+
+/// The rows of the newest reply in `rows` with any text, finished or still
+/// arriving, and the row before it when that is loaded.
+pub fn last_reply_rows(rows: &[SharedSlice]) -> &[SharedSlice] {
+    let Some(last) = rows.iter().rposition(speaks) else {
+        return &[];
+    };
+    let rows = &rows[..=last];
+    &rows[reply_start(rows.iter()).map_or(0, |start| start - 1)..]
+}
+
+impl Reply {
+    /// The newest reply in `rows` with any text.
+    pub fn last_in<'a>(
+        rows: impl DoubleEndedIterator<Item = &'a SharedSlice> + ExactSizeIterator + Clone,
+    ) -> Option<Self> {
+        let last = rows.clone().rposition(speaks)?;
+        Self::ending(rows.take(last + 1))
+    }
+
+    /// All the text of the reply that ends with `rows`. Tool calls between
+    /// its paragraphs are not part of it.
+    fn ending<'a>(
+        rows: impl DoubleEndedIterator<Item = &'a SharedSlice> + ExactSizeIterator + Clone,
+    ) -> Option<Self> {
+        let start = reply_start(rows.clone());
+        let texts = || {
+            rows.clone()
+                .skip(start.unwrap_or(0))
+                .filter(|slice| speaks(slice))
+        };
+        let text = texts()
+            .map(|slice| slice.text.trim_matches('\n'))
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        let cut: usize = texts().map(|slice| slice.truncated_bytes).sum();
+        (!text.is_empty()).then_some(Self {
+            text,
+            missing: match (cut, start) {
+                (0, Some(_)) => None,
+                (0, None) => Some(Missing::Earlier),
+                (cut, _) => Some(Missing::Cut(cut)),
+            },
+        })
+    }
+}
+
+fn speaks(slice: &SharedSlice) -> bool {
+    slice.kind == SliceKind::Text && !slice.text.trim().is_empty()
+}
+
+/// The first row after the prompt or footer that comes before the reply
+/// ending with `rows`; `None` when neither is loaded.
+fn reply_start<'a>(
+    mut rows: impl DoubleEndedIterator<Item = &'a SharedSlice> + ExactSizeIterator,
+) -> Option<usize> {
+    rows.rposition(|slice| match slice.kind {
+        SliceKind::AssistantFooter | SliceKind::SeatStartup => true,
+        // Mail reaches a turn already under way.
+        SliceKind::User | SliceKind::Automated => disclosure::envelope(slice).is_none(),
+        _ => false,
+    })
+    .map(|before| before + 1)
 }
 
 /// What choosing a chip under a reply asks the UI for.
@@ -19,56 +90,20 @@ pub(super) enum Asked {
 }
 
 impl Transcript {
-    /// The newest reply with any text, finished or still arriving.
+    /// The newest reply on the loaded page with any text.
     pub fn last_reply(&self) -> Option<Reply> {
-        let last = self.cells.iter().rposition(|cell| {
-            cell.slice.kind == SliceKind::Text && !cell.slice.text.trim().is_empty()
-        })?;
-        self.reply_before(last + 1)
+        Reply::last_in(self.cells.iter().map(|cell| &cell.slice))
     }
 
-    /// All the text of the reply that ends before `end`, however little of it
-    /// is on screen. Tool calls between its paragraphs are not part of it.
     fn reply_before(&self, end: usize) -> Option<Reply> {
-        let start = self.reply_start(end);
-        let texts = || {
-            self.cells[start.unwrap_or(0)..end]
-                .iter()
-                .map(|cell| &cell.slice)
-                .filter(|slice| slice.kind == SliceKind::Text && !slice.text.trim().is_empty())
-        };
-        let text = texts()
-            .map(|slice| slice.text.trim_matches('\n'))
-            .collect::<Vec<_>>()
-            .join("\n\n");
-        (!text.is_empty()).then(|| Reply {
-            text,
-            whole: start.is_some() && texts().all(|slice| slice.truncated_bytes == 0),
-        })
-    }
-
-    /// The first cell after the prompt or footer that comes before the reply
-    /// ending at `end`; `None` when neither is loaded.
-    fn reply_start(&self, end: usize) -> Option<usize> {
-        self.cells[..end]
-            .iter()
-            .rposition(|cell| match cell.slice.kind {
-                SliceKind::AssistantFooter | SliceKind::SeatStartup => true,
-                // Mail reaches a turn already under way.
-                SliceKind::User | SliceKind::Automated => {
-                    disclosure::envelope(&cell.slice).is_none()
-                }
-                _ => false,
-            })
-            .map(|before| before + 1)
+        Reply::ending(self.cells[..end].iter().map(|cell| &cell.slice))
     }
 
     fn footer_offers(&self, index: usize) -> Offers {
-        let start = self.reply_start(index).unwrap_or(0);
+        let before = self.cells[..index].iter().map(|cell| &cell.slice);
+        let start = reply_start(before.clone()).unwrap_or(0);
         Offers {
-            copy: self.cells[start..index].iter().any(|cell| {
-                cell.slice.kind == SliceKind::Text && !cell.slice.text.trim().is_empty()
-            }),
+            copy: before.skip(start).any(speaks),
             focused: match self.tool_focus {
                 Some(disclosure::Focus::Footer(at, chip)) if at == index => Some(chip),
                 _ => None,

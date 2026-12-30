@@ -24,6 +24,9 @@ pub struct Selection {
     /// When a drag held past an edge may scroll again.
     next: std::time::Duration,
     reach: Option<reach::Reach>,
+    /// What the last step scrolled from: a step that would start there again
+    /// has nothing left to reach.
+    stepped: Option<reach::Shown>,
 }
 
 impl Selection {
@@ -96,7 +99,10 @@ impl Selection {
                 point.x.clamp(canvas.area.x, canvas.area.right() - 1),
                 point.y.clamp(canvas.area.y, canvas.area.bottom() - 1),
             );
-            self.dragged |= self.end != anchor;
+            // Straight up from the first row, or down from the last, ends in
+            // the cell it began in.
+            let past = point.y < canvas.area.y || point.y >= canvas.area.bottom();
+            self.dragged |= self.end != anchor || past;
         }
     }
 

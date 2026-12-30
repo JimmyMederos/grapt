@@ -1,4 +1,5 @@
 use crate::tools::*;
+use grapt_permission::command_safety::ResolvedTerminal;
 
 const MAX_LIFETIME_MS: u64 = 24 * 60 * 60 * 1000;
 
@@ -90,6 +91,9 @@ pub(in crate::tools) struct StdinSpec {
     pub cursor: Option<u64>,
     /// The input line this write was decided against; `None` until decided.
     pub line: Option<InputLine>,
+    /// What this write is approved as, with the terminal's own directory kept
+    /// apart from the input; `None` until bound to a live entry.
+    pub resolved: Option<Arc<ResolvedTerminal>>,
     /// Whether the target terminal runs under an offline OS sandbox; defaults
     /// to uncontained (fail-closed) until bound to a live entry.
     pub shell_containment: grapt_permission::preset::ShellContainment,
@@ -181,6 +185,7 @@ pub(super) fn decode_stdin(input: &BoundedToolInput) -> Result<StdinSpec, Termin
         page_bytes: page_bytes(args.max_output_tokens),
         cursor: args.cursor.map(OutputCursor::get),
         line: None,
+        resolved: None,
         shell_containment: grapt_permission::preset::ShellContainment::Uncontained,
     })
 }
@@ -201,14 +206,17 @@ pub(in crate::tools) fn prepare_exec(
 }
 
 pub(in crate::tools) fn permission_resource(spec: &ExecSpec) -> String {
-    format!(
-        "{}\nworkdir: {}\nshell: {}\nlogin: {}\nterminal: {}",
-        spec.command,
-        path_text(&spec.cwd),
-        path_text(&spec.program),
-        spec.login,
-        spec.tty
-    )
+    spec.resolved().resource().to_owned()
+}
+
+/// The directory and shell `target`'s resolver settled, for the calls whose
+/// resource names them.
+pub(in crate::tools) fn resolved(target: &EffectTarget) -> Option<Arc<ResolvedTerminal>> {
+    match target {
+        EffectTarget::TerminalExec(spec) => Some(spec.resolved()),
+        EffectTarget::TerminalStdin(spec) => spec.resolved.clone(),
+        _ => None,
+    }
 }
 
 pub(in crate::tools) fn process_capability(root: &Path, spec: &ExecSpec) -> CapabilityId {
@@ -248,6 +256,17 @@ pub(in crate::tools) enum TerminalInputError {
 }
 
 impl ExecSpec {
+    /// What this call is approved as, with its resolved paths kept apart from
+    /// the command.
+    pub(in crate::tools) fn resolved(&self) -> Arc<ResolvedTerminal> {
+        Arc::new(ResolvedTerminal::new(
+            &self.command,
+            &path_text(&self.cwd),
+            Some(&path_text(&self.program)),
+            &format!("login: {}\nterminal: {}", self.login, self.tty),
+        ))
+    }
+
     /// A command prefix does not authorize startup profiles or another executable.
     pub(in crate::tools) fn prefix_grants(&self) -> bool {
         let native_arguments =

@@ -352,6 +352,12 @@ impl Board {
         }
         self.drafts.get_mut(self.selected)?.key(key)
     }
+    /// Forget where the card was painted: until it is painted again, no
+    /// click can mean any part of it.
+    pub fn unpainted(&mut self) {
+        self.hits.clear();
+    }
+
     /// Press what the question card painted at `point`.
     pub fn click(&mut self, point: ratatui::layout::Position) {
         let hit = self.hits.iter().find(|(area, _)| area.contains(point));

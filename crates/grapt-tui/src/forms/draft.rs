@@ -87,7 +87,7 @@ impl Draft {
             self.note = "Defaults exceed the 64 KiB answer bound; enter answers explicitly".into();
             return;
         }
-        if !self.values.is_empty() {
+        if !self.values.is_empty() && !super::is_ask(&self.row) {
             self.note =
                 "Defaults filled; review or edit, then Ctrl+S answers. Ctrl+R declines".into();
         }
@@ -278,6 +278,15 @@ impl Draft {
     }
 
     pub(super) fn decision_key(&mut self, code: KeyCode) -> Option<Request> {
+        // Recorded only when it is sent: one kept from a refused key would
+        // later pass for a decision the service may have seen.
+        if self.pending {
+            self.note = "Waiting for the last request; nothing sent".into();
+            return None;
+        }
+        if !self.addressed() {
+            return self.request(None);
+        }
         if self.state.as_ref().is_some_and(|state| !state.is_open()) {
             self.note = "Question already settled; no reply sent".into();
             return None;
@@ -566,6 +575,13 @@ impl Draft {
         if matches!(&value, FormValue::Texts(items) if items.len() > fields::MAX_OPTIONS) {
             self.note = "Too many custom selections; draft kept".into();
             return;
+        }
+        if super::is_ask(&self.row) {
+            // The editor stays open on an answer the question refuses.
+            if let Err(error) = fields::validate_value(field, &value) {
+                self.note = error.to_string();
+                return;
+            }
         }
         if value.to_json().to_string().len() > MAX_ANSWER {
             self.note = "Custom selections exceed 64 KiB; draft kept".into();

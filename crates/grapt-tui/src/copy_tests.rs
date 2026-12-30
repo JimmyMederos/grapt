@@ -2,6 +2,7 @@
 //! reach past the edge of the transcript.
 use crate::clipboard::Action;
 use crate::test_support::{slice, Result};
+use crate::transcript::view::{last_reply_rows, Missing, Reply};
 use crate::{mouse, ui::Ui};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use grapt_client::{wire, Bounds, SessionView, SliceKind};
@@ -112,7 +113,7 @@ fn one_click_copies_a_whole_response_longer_than_the_screen() -> Result {
         match chat.ui.clipboard.take_request() {
             Some(Action::CopyReply(reply)) if copies => {
                 assert_eq!(reply.text, format!("{long}\n\nAnd the end."));
-                assert!(reply.whole);
+                assert_eq!(reply.missing, None);
             }
             None if !copies => {}
             _ => return Err(format!("copied {copies} at {at}").into()),
@@ -137,7 +138,7 @@ fn the_copy_command_takes_the_last_response_still_arriving() -> Result {
     let Some(Action::CopyReply(reply)) = chat.ui.clipboard.take_request() else {
         return Err("nothing was copied".into());
     };
-    assert_eq!((reply.text, reply.whole), (long, true));
+    assert_eq!((reply.text, reply.missing), (long, None));
     Ok(())
 }
 
@@ -207,5 +208,104 @@ fn a_drag_held_below_reaches_the_end_while_the_reply_is_saved() -> Result {
     mouse::tick(&mut chat.ui, Duration::from_secs(9));
     assert!(!chat.ui.selection.pressed() && mouse::ticking(&chat.ui).is_none());
     chat.ui.modal = None;
+    Ok(())
+}
+
+/// While an older page is shown its own buttons copy its own replies, and
+/// `/copy` still means the conversation's newest one.
+#[test]
+fn the_copy_command_takes_the_live_response_while_browsing() -> Result {
+    let mut old = finished(&["An old answer"])?;
+    old.truncate(3);
+    let mut chat = Chat::new(old)?;
+    let live = [
+        slice(SliceKind::Text, 0, "Before", true),
+        slice(SliceKind::User, 1, "Now", true),
+        slice(SliceKind::Text, 2, "The newest", true),
+        slice(SliceKind::Text, 3, "answer", false),
+        slice(SliceKind::User, 4, "Queued next", true),
+    ];
+    let rows = last_reply_rows(&live);
+    assert_eq!(rows.len(), 3, "only the prompt and its reply travel");
+    let history = &mut chat.ui.session.edit().history;
+    history.browsing = true;
+    history.live_reply = rows.to_vec();
+    let (backend, _received, _ready) = crate::test_support::backend();
+    crate::actions::run(crate::actions::Action::CopyReply, &mut chat.ui, &backend)?;
+    let Some(Action::CopyReply(reply)) = chat.ui.clipboard.take_request() else {
+        return Err("nothing was copied".into());
+    };
+    assert_eq!(reply.text, "The newest\n\nanswer");
+    assert_eq!(reply.missing, None);
+    let chip = chat.find("[ Copy ]").ok_or("no copy button")?;
+    chat.pointer(MouseEventKind::Down(LEFT), chip);
+    chat.pointer(MouseEventKind::Up(LEFT), chip);
+    let Some(Action::CopyReply(reply)) = chat.ui.clipboard.take_request() else {
+        return Err("the button copied nothing".into());
+    };
+    assert_eq!(reply.text, "An old answer");
+    Ok(())
+}
+
+#[test]
+fn a_reply_cut_by_the_view_is_not_one_scrolling_completes() {
+    let row = |cut| {
+        let mut row = (*slice(SliceKind::Text, 1, "Part", true)).clone();
+        row.truncated_bytes = cut;
+        grapt_client::SharedSlice::from(row)
+    };
+    let missing = |rows: &[grapt_client::SharedSlice]| Reply::last_in(rows.iter())?.missing;
+    let prompt = slice(SliceKind::User, 0, "Go", true);
+    assert_eq!(missing(&[prompt.clone(), row(0)]), None);
+    assert_eq!(missing(&[row(0)]), Some(Missing::Earlier));
+    assert_eq!(missing(&[prompt, row(9)]), Some(Missing::Cut(9)));
+    assert_eq!(missing(&[row(9)]), Some(Missing::Cut(9)));
+}
+
+/// Straight down from the last row ends in the cell it began in, and still
+/// scrolls; at the end of the page the clock rests until there is more.
+#[test]
+fn a_straight_edge_drag_scrolls_then_rests_at_the_end_of_the_page() -> Result {
+    let mut chat = Chat::new(vec![slice(SliceKind::Text, 0, paragraphs(80), true)])?;
+    chat.ui.navigation.scroll(1_000);
+    chat.paint()?;
+    chat.paint()?;
+    let area = chat.ui.layout.transcript_area;
+    let first = chat.ui.transcript.row_at(area.y);
+    let last = Position::new(area.x + 4, area.bottom() - 1);
+    let below = Position::new(last.x, area.bottom());
+    chat.pointer(MouseEventKind::Down(LEFT), last);
+    chat.pointer(MouseEventKind::Drag(LEFT), below);
+    assert!(mouse::ticking(&chat.ui).is_some());
+    chat.hold(4)?;
+    assert_ne!(
+        chat.ui.transcript.row_at(area.y),
+        first,
+        "it did not scroll"
+    );
+    chat.hold(100)?;
+    assert!(chat.find("Paragraph 80.").is_some());
+    assert!(
+        mouse::ticking(&chat.ui).is_none(),
+        "ticking with no more text"
+    );
+    let more = slice(SliceKind::Text, 0, paragraphs(120), true);
+    chat.ui.transcript.update(false, 0, vec![more]);
+    while chat.ui.transcript.drain() {}
+    assert!(
+        mouse::ticking(&chat.ui).is_some(),
+        "new text was not followed"
+    );
+    chat.hold(100)?;
+    assert!(chat.find("Paragraph 120.").is_some());
+    assert!(mouse::ticking(&chat.ui).is_none());
+    chat.pointer(MouseEventKind::Drag(LEFT), Position::new(last.x, 0));
+    assert!(
+        mouse::ticking(&chat.ui).is_some(),
+        "turning round was ignored"
+    );
+    // With no transcript left there is no edge to pull past.
+    chat.ui.layout.transcript_area = ratatui::layout::Rect::default();
+    assert!(mouse::ticking(&chat.ui).is_none());
     Ok(())
 }

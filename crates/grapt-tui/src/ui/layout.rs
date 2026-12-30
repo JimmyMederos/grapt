@@ -92,6 +92,12 @@ pub(crate) enum Grab {
 }
 
 impl super::Ui {
+    /// Nothing drawn is still where it was: a press waits for the next frame.
+    pub(crate) fn unpainted(&mut self) {
+        self.transcript.invalidate_hits();
+        self.forms.unpainted();
+    }
+
     /// End every mouse drag: the scrollbar's, the draft's, and the
     /// transcript's own.
     pub(crate) fn cancel_mouse(&mut self) {

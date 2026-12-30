@@ -197,7 +197,8 @@ fn lay_out(draft: &Draft, field: &FormField, width: u16, p: Palette, every: bool
                 (false, false) => "( )",
             };
             let press = Some(Press::Option(index));
-            rows.push((option_row(mark, chosen, label, on, width, p), press));
+            let label = option_rows(mark, chosen, label, on, width, p);
+            rows.extend(label.into_iter().map(|line| (line, press)));
             let detail = option
                 .and_then(|option| option["description"].as_str())
                 .filter(|detail| (every || on) && !detail.trim().is_empty());
@@ -215,8 +216,8 @@ fn lay_out(draft: &Draft, field: &FormField, width: u16, p: Palette, every: bool
             let on = draft.custom_edit || cursor >= values.len();
             let start = rows.len();
             let other = "Other (type custom answer)...";
-            let row = option_row(" + ", false, other, on, width, p);
-            rows.push((row, Some(Press::Other)));
+            let label = option_rows(" + ", false, other, on, width, p);
+            rows.extend(label.into_iter().map(|line| (line, Some(Press::Other))));
             if draft.custom_edit {
                 focus = typed(draft, inner, p, true, &mut rows);
             } else if on {
@@ -254,37 +255,44 @@ fn typed(
     at..at + 1
 }
 
-fn option_row(
+/// An option's whole label, over as many rows as it needs: options may differ
+/// only at their ends.
+fn option_rows(
     mark: &str,
     chosen: bool,
     label: &str,
     on: bool,
     width: u16,
     p: Palette,
-) -> Line<'static> {
+) -> Vec<Line<'static>> {
     let ground = if on { p.selection() } else { p.background };
     let style = |color| Style::default().fg(color).bg(ground);
-    let label = cut(
-        &literal(label).replace('\n', " "),
-        usize::from(width).saturating_sub(INDENT),
-    );
-    let used = INDENT + cells(&label);
     let mut text = style(p.text);
     if on {
         text = text.add_modifier(Modifier::BOLD);
     }
-    Line::from(vec![
-        Span::styled(if on { "› " } else { "  " }, style(p.accent)),
-        Span::styled(
-            format!("{mark} "),
-            style(if chosen { p.good } else { p.muted }),
-        ),
-        Span::styled(label.to_string(), text),
-        Span::styled(
+    let label = Line::styled(literal(label).replace('\n', " "), text);
+    let mut rows = wrap(vec![label], width.saturating_sub(INDENT as u16).max(1));
+    for (row, line) in rows.iter_mut().enumerate() {
+        let used = INDENT + line.width();
+        let lead = if row == 0 {
+            vec![
+                Span::styled(if on { "› " } else { "  " }, style(p.accent)),
+                Span::styled(
+                    format!("{mark} "),
+                    style(if chosen { p.good } else { p.muted }),
+                ),
+            ]
+        } else {
+            vec![Span::styled(" ".repeat(INDENT), text)]
+        };
+        line.spans.splice(0..0, lead);
+        line.spans.push(Span::styled(
             " ".repeat(usize::from(width).saturating_sub(used)),
             style(p.text),
-        ),
-    ])
+        ));
+    }
+    rows
 }
 
 fn wrapped(text: &str, width: u16, style: Style) -> Vec<Line<'static>> {
@@ -349,7 +357,12 @@ fn buttons(draft: &Draft, width: u16, p: Palette) -> Vec<ButtonRow> {
 fn hint(draft: &Draft, field: &FormField, width: u16, p: Palette) -> Line<'static> {
     let note = literal(&draft.note).replace('\n', " ");
     if draft.pending {
-        return Line::styled("Sending your answer…", p.normal().fg(p.muted));
+        let waiting = if draft.decision.is_some() {
+            "Sending your answer…"
+        } else {
+            "Checking this question…"
+        };
+        return Line::styled(waiting, p.normal().fg(p.muted));
     }
     if !note.is_empty() {
         return Line::styled(

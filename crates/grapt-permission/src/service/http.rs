@@ -433,7 +433,7 @@ impl PermissionHttpState {
         consequences: Option<&[PermissionConsequence]>,
         approver_attached: bool,
         after_rejection: bool,
-        shell: Option<crate::command_safety::ShellDialect>,
+        shell: Option<&crate::command_safety::ShellCall>,
     ) -> Result<crate::tool_authority::PendingToolEffect, PermissionHttpError> {
         if let Some(patterns) = save {
             validate_http_rule_save(project, action, patterns)?;

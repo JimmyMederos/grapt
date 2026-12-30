@@ -6,7 +6,7 @@ use crate::transcript::{
     markdown::{self, Markdown},
     palette::Palette,
 };
-pub use footer::Reply;
+pub use footer::{last_reply_rows, Missing, Reply};
 use grapt_client::{
     projection::{Mark, ToolPhase},
     SharedSlice, Slice, SliceKind,

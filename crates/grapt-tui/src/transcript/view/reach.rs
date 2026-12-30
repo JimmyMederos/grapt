@@ -15,6 +15,11 @@ pub struct RowId {
 }
 
 impl Transcript {
+    /// Counts the changes to the loaded text.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
     /// The painted row nearest to screen row `y`.
     pub fn row_at(&self, y: u16) -> Option<RowId> {
         let area = self.painted_area?;

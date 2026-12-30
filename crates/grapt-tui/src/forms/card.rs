@@ -26,6 +26,21 @@ impl Draft {
             .is_some_and(|value| fields::validate_value(field, value).is_ok())
     }
 
+    /// Why the shown question has no answer to send: what is wrong with the
+    /// one it holds, or that it holds none.
+    fn trouble(&self) -> String {
+        let held = self
+            .current()
+            .and_then(|field| Some((field, self.values.get(&field.key)?)));
+        match held {
+            Some((field, value)) if !matches!(value, FormValue::Texts(items) if items.is_empty()) => {
+                fields::validate_value(field, value).err().map(|error| error.to_string())
+            }
+            _ => None,
+        }
+        .unwrap_or_else(|| "This question still needs an answer".into())
+    }
+
     /// The shown question's place among the visible ones, and their count.
     pub(super) fn progress(&self) -> (usize, usize) {
         let visible = self.visible_fields();
@@ -100,7 +115,7 @@ impl Draft {
             }
             if let Some(missing) = self.unanswered() {
                 self.show(missing);
-                self.note = "This question still needs an answer".into();
+                self.note = self.trouble();
                 return None;
             }
         }
@@ -132,7 +147,7 @@ impl Draft {
             self.save();
         }
         if !self.answered(&field) {
-            self.note = "This question still needs an answer".into();
+            self.note = self.trouble();
             return None;
         }
         let (at, count) = self.progress();

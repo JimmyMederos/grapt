@@ -26,7 +26,10 @@ pub(crate) fn tick(ui: &mut crate::ui::Ui, now: std::time::Duration) -> bool {
 
 /// How soon a held button next needs [`tick`], if one repeats anything.
 pub(crate) fn ticking(ui: &crate::ui::Ui) -> Option<std::time::Duration> {
-    if ui.selection.pulling(ui.layout.transcript_area) {
+    if ui
+        .selection
+        .pulling(ui.layout.transcript_area, &ui.transcript)
+    {
         Some(crate::selection::STEP)
     } else {
         scrollbar::ticking(ui).then_some(std::time::Duration::from_millis(100))

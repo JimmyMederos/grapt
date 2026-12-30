@@ -86,7 +86,7 @@ pub fn run(action: Action, ui: &mut Ui, backend: &Backend) -> Result<bool, SendE
             ui.forms.focused = focused;
         }
         Action::CopyReply => {
-            if let Some(reply) = ui.transcript.last_reply() {
+            if let Some(reply) = ui.last_reply() {
                 ui.clipboard
                     .request(crate::clipboard::Action::CopyReply(reply));
             }

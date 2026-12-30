@@ -27,6 +27,7 @@ mod lexer;
 mod prefix;
 mod rules;
 mod targets;
+mod terminal;
 mod unfinished;
 mod windows;
 mod workspace;
@@ -34,6 +35,8 @@ mod wrappers;
 
 pub use dialect::ShellDialect;
 pub use prefix::{posix_commands, simple_commands, CommandReading};
+pub(crate) use terminal::call_removes_files;
+pub use terminal::{classify_call, ResolvedTerminal, ShellCall};
 pub use windows::literal_windows_command;
 
 use dialect::{program_name, ShellDialect as Dialect};
@@ -283,12 +286,7 @@ impl Analyzer {
                         typed = true;
                         segments.push(String::new());
                     }
-                    // Windows resolves every directory and program to a
-                    // verbatim path. Its `?` is a prefix, never a pattern.
-                    line = match label {
-                        "workdir: " | "shell: " => workspace::without_verbatim_prefix(rest),
-                        _ => rest,
-                    };
+                    line = rest;
                 }
             }
             whole.push_str(line);

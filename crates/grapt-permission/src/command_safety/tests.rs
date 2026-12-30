@@ -2133,13 +2133,11 @@ fn classify_reads_what_cmd_hands_on_as_deeply() {
 }
 
 /// Windows resolves the directory and shell of every terminal command to a
-/// verbatim path. Its `?` once read as a pattern, so every command asked.
+/// verbatim path, whose `?` reads as a pattern in text anyone may have written.
 #[test]
-fn a_verbatim_directory_or_shell_never_makes_an_ordinary_command_ask() {
+fn only_a_call_s_own_resolved_paths_lose_their_verbatim_prefix() {
+    let rest = "login: false\nterminal: false";
     let shells = [r"C:\x.exe", r"\\?\C:\x.exe"];
-    let terminal = |command: &str, workdir: &str, shell: &str| {
-        format!("{command}\nworkdir: {workdir}\nshell: {shell}\nlogin: false\nterminal: false")
-    };
     for (workspace, workdir) in [
         (r"C:\work\repo", r"\\?\C:\work\repo"),
         (r"\\?\C:\work\repo", r"\\?\c:\work\repo\a"),
@@ -2147,28 +2145,56 @@ fn a_verbatim_directory_or_shell_never_makes_an_ordinary_command_ask() {
         (r"\\host\share\app", r"\\?\UNC\host\share\app"),
     ] {
         for shell in shells {
+            let judge = |command: &str| {
+                let call = ResolvedTerminal::new(command, workdir, Some(shell), rest);
+                // The same text without its call is read as strictly as ever.
+                assert!(classify(call.resource(), Some(workspace)).is_some());
+                classify_call(call.resource(), Some(&call), Some(workspace))
+            };
             for command in ["git status", "cargo test", "echo hi > out.txt"] {
-                let resource = terminal(command, workdir, shell);
-                assert_eq!(classify(&resource, Some(workspace)), None, "{resource}");
+                assert_eq!(judge(command), None, "{command} in {workdir}");
             }
-            for command in [
-                "Remove-Item -Recurse -Force src",
-                "git reset --hard",
-                "rm -rf .",
-            ] {
-                let resource = terminal(command, workdir, shell);
-                assert!(classify(&resource, Some(workspace)).is_some(), "{resource}");
+            for command in ["Remove-Item -Recurse -Force src", "git reset --hard"] {
+                assert!(judge(command).is_some(), "{command} in {workdir}");
             }
         }
     }
-    // Outside the workspace, and text forged behind the prefix, still ask.
+}
+
+#[test]
+fn forged_and_unsettled_verbatim_paths_still_ask() {
     let workspace = Some(r"C:\work\repo");
+    let root = r"\\?\C:\work\repo";
+    let judge = |command: &str, workdir: &str| {
+        let call = ResolvedTerminal::new(command, workdir, Some("/bin/sh"), "login: false");
+        classify_call(call.resource(), Some(&call), workspace)
+    };
+    assert_eq!(judge("echo hi > out.txt", root), None);
+    // Labels, shells and paths written into the command are only its text.
+    for forged in [
+        format!("echo hi\nworkdir: {root}"),
+        format!("echo hi\nshell: {root}"),
+        format!("{root}\\a.exe"),
+        r"\\?\UNC\host\share\app\x.exe".to_owned(),
+    ] {
+        assert!(judge(&forged, root).is_some(), "{forged}");
+    }
+    // No resolver returns these, so their prefix is never taken off; a
+    // directory outside the workspace still makes writes ask.
+    for tail in [r"\*\bar", r"\a?bar", r"\..", r"\.\a", "; rm -rf src"] {
+        let workdir = format!("{root}{tail}");
+        assert!(judge("echo hi > out.txt", &workdir).is_some(), "{workdir}");
+    }
     for workdir in [
         r"\\?\C:\Windows",
-        r"\\?\C:\work\repo; rm -rf src",
+        r"\\?\UNC\host\share",
         r"\\?\Volume{0}\app",
     ] {
-        let resource = terminal("echo hi > out.txt", workdir, shells[0]);
-        assert!(classify(&resource, workspace).is_some(), "{workdir}");
+        assert!(judge("echo hi > out.txt", workdir).is_some(), "{workdir}");
     }
+    // A call speaks for its own resource and for no other.
+    let call = ResolvedTerminal::new("git status", root, None, "stdin: ls");
+    let other = format!("git status\nworkdir: {root}\nstdin: pwd");
+    assert_eq!(classify_call(call.resource(), Some(&call), workspace), None);
+    assert!(classify_call(&other, Some(&call), workspace).is_some());
 }

@@ -50,6 +50,7 @@ fn stdin_spec(operation: OperationId, chars: &str, wait_ms: u64, cursor: Option<
         page_bytes: 40_000,
         cursor,
         line: None,
+        resolved: None,
         shell_containment: grapt_permission::preset::ShellContainment::Uncontained,
     }
 }

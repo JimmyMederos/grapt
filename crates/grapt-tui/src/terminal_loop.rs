@@ -238,7 +238,7 @@ impl TerminalLoop<'_> {
             }
             Ok(Event::Resize(width, height)) => {
                 self.ui.cancel_mouse();
-                self.ui.transcript.invalidate_hits();
+                self.ui.unpainted();
                 self.ui.selection.clear();
                 self.presenter = present::Presenter::default();
                 if let Err(error) = self
