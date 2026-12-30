@@ -14,7 +14,9 @@ pub use grapt_types::DETERMINISTIC_FALLBACK_RETENTION_POLICY;
 pub const MAX_SELECTION_BYTES: u64 = 16 * 1024;
 pub const MAX_SUMMARY_BYTES: u64 = 64 * 1024;
 /// The most a provider compaction artifact may hold: its items' retained
-/// states (each within the adapter state bound) and their framing.
+/// states, as received. The items alone may fill
+/// [`grapt_provider::MAX_COMPACTION_ITEM_BYTES`]; the rest is for their
+/// framing, escaping and any fields the replay ignores.
 pub const MAX_PROVIDER_SUMMARY_BYTES: u64 = 320 * 1024;
 /// The most compaction items one provider compaction may commit.
 pub const MAX_COMPACTION_ITEMS: usize = 4;

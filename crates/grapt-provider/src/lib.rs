@@ -288,8 +288,8 @@ pub mod tool_eligibility;
 #[cfg(any(test, feature = "loopback-testkit", feature = "deterministic-testkit"))]
 pub use replay::compaction_fixture_state;
 pub use replay::{
-    replace_tool_call, CompactionTarget, ProviderReplay, ReplayError, COMPACTION_MALFORMED,
-    COMPACTION_OVERSIZE, MAX_COMPACTION_ITEM_BYTES,
+    opaque_tokens, replace_tool_call, CompactionBound, CompactionOversize, CompactionTarget,
+    ProviderReplay, ReplayError, COMPACTION_MALFORMED, MAX_COMPACTION_ITEM_BYTES,
 };
 pub use request::RequestEncodingError;
 pub use request_encoding::RequestEncoding;

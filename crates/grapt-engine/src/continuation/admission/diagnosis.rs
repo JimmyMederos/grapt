@@ -5,8 +5,9 @@ use std::sync::Arc;
 
 use grapt_types::ContextFailure;
 
-use super::sizing::{estimate, fits, input, summary_output_reserve};
-use super::Calibration;
+use super::sizing::{fits, input, summary_output_reserve};
+use super::{encoded_tokens, Calibration, Units};
+use crate::continuation::rows::ReasoningOmission;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EstimateBasis {
@@ -35,6 +36,15 @@ impl EstimateBasis {
             Self::StructuralWindow => "structural-window",
         }
     }
+
+    /// The method itself, for diagnostics that no durable reader decodes.
+    pub const fn method(self) -> &'static str {
+        match self {
+            Self::Calibrated => "calibrated",
+            Self::Provisional => "provisional",
+            Self::ConfirmedPrefix | Self::Estimated | Self::StructuralWindow => self.name(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,6 +53,28 @@ pub struct AdmissionDiagnosis {
     pub estimate_basis: EstimateBasis,
     pub estimate: u64,
     pub budget: u64,
+    /// The last input count the provider confirmed on this target, if any.
+    pub confirmed: Option<u64>,
+    /// The newest reasoning the judged request could not carry, if any.
+    pub reasoning_omitted: Option<ReasoningOmission>,
+}
+
+/// What a compaction was decided on. The committed selection keeps the closed
+/// vocabulary older releases decode, so the exact basis and the confirmed
+/// count are reported here instead. Counts only, never content.
+impl std::fmt::Display for AdmissionDiagnosis {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (basis, estimate, budget) = (self.estimate_basis.method(), self.estimate, self.budget);
+        write!(f, "estimate={estimate} basis={basis} budget={budget}")?;
+        match self.confirmed {
+            Some(confirmed) => write!(f, " confirmed_input={confirmed}")?,
+            None => f.write_str(" confirmed_input=none")?,
+        }
+        match self.reasoning_omitted {
+            Some(omitted) => write!(f, " reasoning_replay_saturated={omitted}"),
+            None => Ok(()),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -326,11 +358,11 @@ impl DiagnosisSlot {
                 EstimateBasis::ConfirmedPrefix | EstimateBasis::Calibrated
             )
         });
-        let local = estimate(request).ok()?;
+        let local = Units::of(request).ok()?;
         let tokens = match (measured, &state.calibration) {
             (Some(diagnosis), _) => diagnosis.estimate,
-            (None, Some(calibration)) => calibration.tokens(local).ok()?,
-            (None, None) => bytes.max(local),
+            (None, Some(calibration)) => calibration.request_tokens(local).ok()?,
+            (None, None) => bytes.max(local.total()),
         };
         let reserve = u64::from(super::output_reserve(request, budget));
         (tokens.saturating_add(reserve) < budget).then_some(bytes)
@@ -509,14 +541,11 @@ impl DiagnosisSlot {
             let count = match request.tokens {
                 Some(count) => count,
                 None => {
-                    let full = estimate(&request.request)?;
-                    match calibration {
-                        Some(calibration) => calibration.tokens(full)?,
-                        None => encoding.as_ref().map_or(Ok(full), |encoding| {
-                            encoding
-                                .estimate(&request.request)
-                                .map_err(|_| ContextFailure::CompactionFailed)
-                        })?,
+                    let units = Units::of(&request.request)?;
+                    match (calibration, &encoding) {
+                        (Some(calibration), _) => calibration.request_tokens(units)?,
+                        (None, Some(encoding)) => encoded_tokens(encoding, &request.request)?,
+                        (None, None) => units.uncalibrated(),
                     }
                 }
             };

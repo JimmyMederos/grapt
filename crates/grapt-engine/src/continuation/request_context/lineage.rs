@@ -7,6 +7,7 @@ use grapt_types::RequestContextIdentity;
 
 use super::user_input_item;
 use crate::continuation::retained_users;
+use crate::continuation::rows::ReasoningOmission;
 use crate::response_order::ResponseOrder;
 use grapt_session::inbox::{ExposedStore, Inbox};
 use grapt_types::{EventSeq, SessionId};
@@ -118,11 +119,6 @@ pub(super) fn push_subagent_boundary(
     )
 }
 
-/// The most Responses reasoning one request carries back. Items are kept
-/// oldest first, so a request's reasoning prefix never changes; past the
-/// bound a newer item is not replayed.
-pub const MAX_REASONING_REPLAY_BYTES: usize = 1024 * 1024;
-
 /// Durable verbatim prefix `[0..until)` carried ahead of a compaction's
 /// boundary delta and summary (`scc-warm-prefix-v5`).
 #[derive(Debug, Default)]
@@ -183,6 +179,8 @@ pub struct RequestContext {
     /// Compaction cut below which unknown effects are already consolidated
     /// into the single bounded uncertainty notice in `prefix`.
     pub consolidated_unknown_before: Option<u64>,
+    /// The newest reasoning left out of `rows` for the replay bound.
+    pub reasoning_omitted: Option<ReasoningOmission>,
 }
 
 /// Exact projected item indices tracked for overflow trimming and post-hook
@@ -223,6 +221,8 @@ pub struct PlannedHistoryIndices {
     /// from generic overlay so pre-commit rebuilds filter out pre-cut notices
     /// already consolidated into the compaction boundary.
     pub unknown_notices: Vec<(u64, CodexInputItem)>,
+    /// The newest reasoning the request leaves out for the replay bound.
+    pub reasoning_omitted: Option<ReasoningOmission>,
 }
 
 /// Request items, each with the durable position it was read at, if any.
@@ -302,6 +302,7 @@ impl RequestContext {
         let reference = self.reference;
         let verified_evidence = self.verified_evidence;
         let has_summary = self.summary.is_some();
+        let reasoning_omitted = self.reasoning_omitted;
         let preserved_len = self.preserved_item_count();
         let boundary_start = usize::from(
             crate::continuation::prefix_preservation::boundary_needs_response_start(
@@ -341,6 +342,7 @@ impl RequestContext {
             generated_prefix,
             summary,
             preserved_prefix_items: preserved_len,
+            reasoning_omitted,
             ..PlannedHistoryIndices::default()
         };
         let protected = positioned.iter().position(|(seq, _)| *seq == Some(current));
@@ -531,6 +533,7 @@ mod tests {
             unknown_effects: Default::default(),
             first_user: None,
             consolidated_unknown_before: None,
+            reasoning_omitted: None,
         })
     }
 

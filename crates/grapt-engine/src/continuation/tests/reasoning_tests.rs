@@ -1,6 +1,7 @@
 //! Responses reasoning replay in the continuation: kept in place before its
 //! call, bounded per request, and dropped once a summary covers it.
 use super::*;
+use crate::continuation::rows::MAX_REASONING_REPLAY_BYTES;
 use grapt_provider::BlockOrdinal;
 use grapt_store::event::session_message::AssistantSelection;
 
@@ -145,6 +146,15 @@ async fn rr_reasoning_past_the_request_bound_is_not_replayed_and_the_oldest_stay
         matches!(input.last(), Some(CodexInputItem::ToolOutput { .. })),
         "the turn's call and result remain"
     );
+    // The drop is reported, by count and size, for admission to act on.
+    let reported = fixture
+        .continuation(fixture.input.clone())?
+        .request_context("use the tool", true, None, true)
+        .map_err(|error| error.to_string())?
+        .reasoning_omitted
+        .ok_or("the drop was silent")?;
+    assert_eq!(reported.items, 1);
+    assert!((each..each + 1024).contains(&reported.bytes));
     Ok(())
 }
 

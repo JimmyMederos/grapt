@@ -360,6 +360,7 @@ fn a_forked_childs_turn_starts_before_its_prompts_effort_update() -> Result<(), 
         unknown_effects: Default::default(),
         first_user: None,
         consolidated_unknown_before: None,
+        reasoning_omitted: None,
     };
     let positioned = context.into_positioned_input();
     let shape: Vec<_> = positioned

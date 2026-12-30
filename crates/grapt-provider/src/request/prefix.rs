@@ -13,7 +13,12 @@ pub fn prefix_digest(request: &ProviderRequest, items: usize) -> Option<[u8; 32]
         hash.update(bytes);
     };
     field(format!("{:?}", request.family()).as_bytes());
-    field(format!("{:?}", request.model()).as_bytes());
+    // Not the catalog that issued the model: a later process loads another,
+    // and the same prefix must still match there.
+    let model = request.model();
+    field(model.provider().as_str().as_bytes());
+    field(model.model().as_str().as_bytes());
+    field(format!("{:?}", model.variant()).as_bytes());
     field(format!("{:?}{:?}", request.tools(), request.tool_choice()).as_bytes());
     if let Some(search) = request.web_search() {
         field(b"native-web-search");

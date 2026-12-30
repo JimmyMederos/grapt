@@ -153,7 +153,7 @@ impl SummaryOwner {
     pub fn rejection_reason(&self) -> &'static str {
         match self.rejection {
             Some(Rejection::ToolEffect) => "tool call",
-            Some(Rejection::TooManyItems) => "oversize",
+            Some(Rejection::TooManyItems) => "too many items",
             Some(Rejection::TextBound) | None => "rejected",
         }
     }

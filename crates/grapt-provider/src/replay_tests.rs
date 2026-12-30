@@ -497,15 +497,39 @@ fn pc_oversized_or_malformed_compaction_items_restore_as_named_reasons() {
         )
         .err()
     };
-    let big = "e".repeat(MAX_COMPACTION_ITEM_BYTES);
+    let framing = serde_json::json!({"type":"compaction","id":"c","encrypted_content":""})
+        .to_string()
+        .len();
+    let sized = |bytes: usize| {
+        let content = "e".repeat(bytes - framing);
+        restore(serde_json::json!({"type":"compaction","id":"c","encrypted_content":content}))
+    };
+    for bytes in [200 * 1024, MAX_COMPACTION_ITEM_BYTES] {
+        assert_eq!(sized(bytes), None, "{bytes}");
+    }
+    let over = MAX_COMPACTION_ITEM_BYTES + 1;
+    let refused = |bound, bytes, limit| {
+        let oversize = CompactionOversize {
+            bound,
+            bytes,
+            limit,
+        };
+        Some(ReplayError::CompactionOversize(oversize))
+    };
     assert_eq!(
-        restore(serde_json::json!({"type":"compaction","id":"c","encrypted_content":big})),
-        Some(ReplayError::CompactionOversize)
+        sized(over),
+        refused(CompactionBound::Item, over, MAX_COMPACTION_ITEM_BYTES)
     );
     let huge = "e".repeat(AdapterState::MAX_BYTES);
+    let huge = serde_json::json!({"type":"compaction","id":"c","encrypted_content":huge});
+    let state = serde_json::json!({"kind":"openai-compaction-v1","item":huge,"binding":binding.0});
     assert_eq!(
-        restore(serde_json::json!({"type":"compaction","id":"c","encrypted_content":huge})),
-        Some(ReplayError::CompactionOversize),
+        restore(huge),
+        refused(
+            CompactionBound::State,
+            state.to_string().len(),
+            AdapterState::MAX_BYTES
+        ),
         "an item past the state bound is a marker, not a silent drop"
     );
     assert_eq!(

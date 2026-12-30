@@ -42,7 +42,7 @@ pub(super) struct Projected {
     pub(super) mail: BTreeSet<u64>,
     pub(super) unknown_effects: BTreeSet<u64>,
     pub(super) unknown_notices: BTreeSet<u64>,
-    pub(super) reasoning_capped: bool,
+    pub(super) reasoning_omitted: Option<super::ReasoningOmission>,
 }
 
 impl<'a> Segment<'a> {
@@ -157,7 +157,7 @@ impl<'a> Segment<'a> {
             conversation,
             history,
             unknown_notices,
-            projection.reasoning_capped,
+            projection.reasoning_omitted,
         )
     }
 }
@@ -168,7 +168,7 @@ fn order_segment(
     conversation: Conversation,
     history: exchanges::DurableHistory,
     unknown_notices: BTreeSet<u64>,
-    reasoning_capped: bool,
+    reasoning_omitted: Option<super::ReasoningOmission>,
 ) -> Result<Projected, ContextError> {
     let Conversation {
         mut rows,
@@ -211,7 +211,7 @@ fn order_segment(
         mail,
         unknown_effects,
         unknown_notices,
-        reasoning_capped,
+        reasoning_omitted,
     })
 }
 

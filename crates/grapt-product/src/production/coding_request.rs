@@ -224,6 +224,7 @@ impl ProductPlan {
         epochs: bool,
         legacy: bool,
     ) -> Result<(Vec<grapt_provider::CodexInputItem>, RequestBoundary), PlanRefusal> {
+        self.admission.reasoning_omitted = indices.reasoning_omitted;
         let mut input = self.instruction_prefix(instructions, epochs);
         let notices = self.prompt_context.notices.get_or_insert_with(|| {
             instructions.map_or_else(Vec::new, |prepared| prepared.notices.clone())
@@ -673,6 +674,8 @@ fn structural_window(
         estimate_basis: crate::continuation::admission::EstimateBasis::StructuralWindow,
         estimate,
         budget,
+        confirmed: None,
+        reasoning_omitted: None,
     }
 }
 

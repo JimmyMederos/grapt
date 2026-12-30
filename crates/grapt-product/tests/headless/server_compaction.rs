@@ -41,6 +41,30 @@ fn compaction_stream_reporting(input: u64) -> Script {
     ))
 }
 
+/// One compaction item for each count of opaque content bytes.
+fn sized_compaction_stream(sizes: &[usize]) -> Script {
+    let mut stream = String::new();
+    for (index, bytes) in sizes.iter().enumerate() {
+        let item = serde_json::json!({"type":"compaction","id":format!("cmp_sc_{index}"),
+            "encrypted_content":"c".repeat(*bytes)});
+        let done = serde_json::json!({"type":"response.output_item.done","item":item});
+        stream.push_str(&format!("data: {done}\n\n"));
+    }
+    stream.push_str("data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":19000,\"output_tokens\":300,\"total_tokens\":19300}}}\n\n");
+    Script::Raw(stream)
+}
+
+/// `reason` without the size it measured: `oversize item: > 262144 bytes`.
+fn unmeasured(reason: &str) -> String {
+    let measured = |word: &&str| !word.bytes().all(|byte| byte.is_ascii_digit());
+    let (check, limit) = reason.split_once(" > ").unwrap_or((reason, ""));
+    if limit.is_empty() {
+        return reason.to_owned();
+    }
+    let check: Vec<_> = check.split(' ').filter(measured).collect();
+    format!("{} > {limit}", check.join(" "))
+}
+
 /// Four compaction items whose states total over the 320 KiB capture bound
 /// only through a 100 000-byte field each that the replay ignores
 /// (the review's counterexample).
@@ -66,6 +90,8 @@ struct Journey {
     froms: Vec<u64>,
     history: String,
     observed_calls: serde_json::Value,
+    /// The product's own log.
+    log: String,
 }
 
 fn journey(label: &str, compaction: serde_json::Value, scripts: Vec<Script>) -> Journey {
@@ -98,6 +124,7 @@ fn journey_with_guidance(
         .flat_map(|script| match script {
             Script::ToolReads { calls }
             | Script::ToolReadsUnmetered { calls }
+            | Script::ReasonedReads { calls, .. }
             | Script::TextThenReads { calls, .. } => calls.clone(),
             _ => Vec::new(),
         })
@@ -151,6 +178,7 @@ fn journey_with_guidance(
     let history = history.to_string();
     child.stop_after_witness(&root);
     drop(child);
+    let log = fs::read_to_string(root.join("product-stderr-0.log")).unwrap_or_default();
     let DurableCompactions {
         history,
         tool_events,
@@ -166,6 +194,7 @@ fn journey_with_guidance(
         froms,
         history,
         observed_calls,
+        log,
     }
 }
 
@@ -550,16 +579,14 @@ fn a_refused_or_itemless_provider_compaction_falls_back_with_its_reason() {
         ),
         // Four valid items, each carrying a field the replay ignores: the
         // normalized items fit, the envelope persisted as received does not.
-        ("sc-oversize-envelope", padded_compaction_stream(), "oversize"),
+        ("sc-oversize-envelope", padded_compaction_stream(), "oversize envelope: > 327680 bytes"),
+        ("sc-oversize-item", sized_compaction_stream(&[262_144]), "oversize item: > 262144 bytes"),
+        ("sc-oversize-total", sized_compaction_stream(&[140_000; 2]), "oversize total: > 262144 bytes"),
         // A valid item whose opaque state alone keeps the rebuilt coding
         // request over its ceiling is never committed.
         (
             "sc-rebuilt-over",
-            Script::Raw(format!(
-                "data: {{\"type\":\"response.output_item.done\",\"item\":{{\"type\":\"compaction\",\"id\":\"cmp_sc\",\"encrypted_content\":\"{}\"}}}}\n\n\
-                 data: {{\"type\":\"response.completed\",\"response\":{{\"usage\":{{\"input_tokens\":19000,\"output_tokens\":300,\"total_tokens\":19300}}}}}}\n\n",
-                "c".repeat(48_000)
-            )),
+            sized_compaction_stream(&[200 * 1024]),
             "rebuilt request does not fit",
         ),
         // A gateway whose 42 KB body limit sits below the advertised window
@@ -605,11 +632,10 @@ fn a_refused_or_itemless_provider_compaction_falls_back_with_its_reason() {
         );
         assert_eq!(journey.compactions.len(), 1, "{label}");
         assert_eq!(journey.compactions[0].0, "clientReadable", "{label}");
-        assert_eq!(
-            journey.compactions[0].1,
-            serde_json::json!({"outcome":"fallback","reason":reason}),
-            "{label}"
-        );
+        let recorded = &journey.compactions[0].1;
+        assert_eq!(recorded["outcome"], "fallback", "{label}");
+        let recorded = recorded["reason"].as_str().unwrap_or_default();
+        assert_eq!(unmeasured(recorded), reason, "{label}: {recorded}");
         assert_eq!(journey.bodies.len(), 4, "{label}: the turn was answered");
         if reason == "too large" {
             let (native, summary) = (journey.bodies[1].len(), journey.bodies[2].len());
@@ -817,13 +843,16 @@ fn sc_oversize_envelope_classification_survives_transport_chunking() {
             ],
         );
         assert_eq!(
-            journey.compactions,
-            vec![(
-                "clientReadable".to_owned(),
-                serde_json::json!({"outcome":"fallback","reason":"oversize"})
-            )],
+            journey.compactions.len(),
+            1,
             "chunk_size={chunk_size}: {}",
             journey.history
+        );
+        let reason = journey.compactions[0].1["reason"].as_str();
+        assert_eq!(
+            reason.map(unmeasured).as_deref(),
+            Some("oversize envelope: > 327680 bytes"),
+            "chunk_size={chunk_size}"
         );
         assert_eq!(journey.bodies.len(), 4, "chunk_size={chunk_size}");
         assert!(journey.tool_events.is_empty(), "chunk_size={chunk_size}");
@@ -903,4 +932,99 @@ fn refused_summaries_shrink_on_the_wire_before_retry() {
         calls.iter().map(String::len).collect::<Vec<_>>()
     );
     assert!(calls[1..].iter().all(|body| body.contains(SUMMARY_REQUEST)));
+}
+
+/// A 200 KiB opaque item commits from the one compaction call and is replayed
+/// whole in the next request, which is not compacted again for its bytes.
+#[test]
+fn a_200_kib_provider_compaction_commits_and_is_replayed() {
+    let journey = journey(
+        "sc-large-item",
+        serde_json::json!({"model_auto_compact_token_limit": 80_000, "server_side": true}),
+        vec![
+            seed_read(),
+            sized_compaction_stream(&[200 * 1024]),
+            Script::SuccessText("answered after compaction"),
+        ],
+    );
+    assert_eq!(journey.bodies.len(), 3, "{}", journey.history);
+    assert_eq!(journey.compactions.len(), 1, "{}", journey.history);
+    assert_eq!(journey.compactions[0].0, "providerBound");
+    assert!(journey.bodies[2].contains(&"c".repeat(200 * 1024)));
+}
+
+/// A request at 60% of the window, most of its bytes encrypted reasoning,
+/// loses its connection before a response head. The retry repeats it exactly
+/// and nothing compacts; the same journey confirmed above the ceiling does.
+#[cfg(not(windows))]
+#[test]
+fn a_dropped_connection_does_not_compact_a_reasoning_heavy_request() {
+    for (label, confirmed, compacts) in
+        [("sc-dropped", 120_000, false), ("sc-above", 185_000, true)]
+    {
+        let (after, answer) = if compacts {
+            (compaction_stream(), "answered after compaction")
+        } else {
+            (Script::DisconnectBeforeHead, "answered on the retry")
+        };
+        let journey = journey_with_window(
+            label,
+            serde_json::json!({"server_side": true}),
+            vec![
+                Script::ReasonedReads {
+                    calls: READS.to_vec(),
+                    reasoning: 5,
+                    input: 9_000,
+                },
+                Script::ReasonedReads {
+                    calls: vec![MORE_ROUNDS[0][0]],
+                    reasoning: 0,
+                    input: confirmed,
+                },
+                after,
+                Script::SuccessText(answer),
+            ],
+            Some(200_000),
+        );
+        let (bodies, history) = (&journey.bodies, &journey.history);
+        assert_eq!(bodies.len(), 4, "{label}: {history}");
+        assert_eq!(bodies[1].matches("encrypted_content\":").count(), 5);
+        assert!(history.contains(answer), "{label}: {history}");
+        assert_eq!(journey.compactions.len(), usize::from(compacts), "{label}");
+        assert_eq!(bodies[2].contains("compaction_trigger"), compacts);
+        assert_eq!(bodies[2] == bodies[3], !compacts, "{label}");
+        let admission = format!("confirmed_input={confirmed}");
+        assert_eq!(
+            journey.log.contains(&admission),
+            compacts,
+            "{}",
+            journey.log
+        );
+    }
+}
+
+/// Past the 1 MiB replay bound the newest reasoning would be left out. The
+/// session compacts for that, says so, and goes on with room for more.
+#[test]
+fn reasoning_past_its_replay_bound_compacts_and_is_reported() {
+    let journey = journey_with_window(
+        "sc-saturated",
+        serde_json::json!({"server_side": true}),
+        vec![
+            Script::ReasonedReads {
+                calls: READS.to_vec(),
+                reasoning: 20,
+                input: 9_000,
+            },
+            compaction_stream(),
+            Script::SuccessText("answered after compaction"),
+        ],
+        Some(1_000_000),
+    );
+    assert_eq!(journey.bodies.len(), 3, "{}", journey.history);
+    assert!(journey.bodies[1].contains("compaction_trigger"));
+    assert_eq!(journey.compactions.len(), 1);
+    for line in ["reasoning_replay_saturated=3 items/", "count=1; compacting"] {
+        assert!(journey.log.contains(line), "{line}: {}", journey.log);
+    }
 }

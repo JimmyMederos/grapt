@@ -18,6 +18,37 @@ pub const MAX_CONTEXT_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_CONTEXT_IMAGE_BYTES: usize = 16 * 1024 * 1024;
 /// The most images one continuation context carries, matching provider validation.
 pub const MAX_REQUEST_IMAGES: usize = grapt_provider::MAX_REQUEST_IMAGES;
+/// The most Responses reasoning one request carries back. Items are kept
+/// oldest first, so a request's reasoning prefix never changes; past the
+/// bound a newer item is not replayed, which [`ReasoningOmission`] reports so
+/// admission compacts instead of sending the model on without it.
+pub const MAX_REASONING_REPLAY_BYTES: usize = 1024 * 1024;
+
+/// The newest reasoning a request left out past
+/// [`MAX_REASONING_REPLAY_BYTES`]: how many items and their bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReasoningOmission {
+    pub items: usize,
+    pub bytes: usize,
+}
+
+impl ReasoningOmission {
+    pub(in crate::continuation) fn add(omitted: &mut Option<Self>, bytes: usize) {
+        let held = omitted.get_or_insert(Self { items: 0, bytes: 0 });
+        held.items = held.items.saturating_add(1);
+        held.bytes = held.bytes.saturating_add(bytes);
+    }
+}
+
+impl std::fmt::Display for ReasoningOmission {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (items, bytes) = (self.items, self.bytes);
+        write!(
+            f,
+            "{items} items/{bytes} bytes past {MAX_REASONING_REPLAY_BYTES}"
+        )
+    }
+}
 /// The oracle TOOL_OUTPUT_MAX_CHARS, counted in UTF-16 units.
 pub const TOOL_OUTPUT_MAX_UNITS: usize = 2_000;
 /// The worst UTF-8 length of a unit-truncated tool result: the 2_000 cut

@@ -105,24 +105,6 @@ pub fn estimate(request: &ProviderRequest) -> Result<u64, ContextFailure> {
     Ok(count)
 }
 
-/// The local units of the reasoning replays `request` carries: Responses
-/// reasoning and Anthropic or Bedrock thinking.
-pub(super) fn reasoning_units(request: &ProviderRequest) -> Result<u64, ContextFailure> {
-    input(request)
-        .iter()
-        .filter(|item| {
-            matches!(item, CodexInputItem::ProviderReplay(replay)
-                if replay.is_responses_reasoning()
-                    || replay.is_anthropic_thinking()
-                    || replay.is_bedrock_thinking())
-        })
-        .try_fold(0u64, |units, item| {
-            units
-                .checked_add(item_charge(item)?)
-                .ok_or(ContextFailure::CompactionFailed)
-        })
-}
-
 /// `request`'s input content bytes (split text vs image), as the history reader
 /// bounds them. Leading system instruction messages are assembled around the
 /// bounded history (and carried outside `messages` on Anthropic), so excluding

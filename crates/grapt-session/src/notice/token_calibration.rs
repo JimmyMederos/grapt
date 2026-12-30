@@ -36,6 +36,42 @@ pub struct TokenCalibration {
     pub target: CalibrationTarget,
     pub confirmed: u64,
     pub estimated: u64,
+    /// The request the counts were measured on. Absent in a notice an
+    /// earlier build wrote, which later builds still calibrate from.
+    pub anchor: Option<CalibrationAnchor>,
+}
+
+/// Names the measured request without holding any of it, so a later process
+/// can tell whether its own request repeats that one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CalibrationAnchor {
+    /// A SHA-256 of the request's shape and input, as lowercase hexadecimal.
+    prefix: String,
+    /// How many input items the digest covers.
+    pub items: u64,
+    /// The opaque provider replay units beside `estimated`.
+    pub opaque: u64,
+}
+
+impl CalibrationAnchor {
+    pub fn new(prefix: [u8; 32], items: u64, opaque: u64) -> Self {
+        let prefix = prefix.iter().map(|byte| format!("{byte:02x}")).collect();
+        Self {
+            prefix,
+            items,
+            opaque,
+        }
+    }
+
+    /// The digest, or `None` when it is not the form [`Self::new`] writes.
+    pub fn prefix(&self) -> Option<[u8; 32]> {
+        CalibrationTarget::new(self.prefix.clone())?;
+        let mut digest = [0u8; 32];
+        for (byte, pair) in digest.iter_mut().zip(self.prefix.as_bytes().chunks(2)) {
+            *byte = u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()?;
+        }
+        Some(digest)
+    }
 }
 
 impl TokenCalibration {
@@ -45,6 +81,11 @@ impl TokenCalibration {
             .any(|count| *count == 0 || *count > MAX_COUNT)
         {
             return Err(NoticeError::Invalid("token calibration counts are invalid"));
+        }
+        if self.anchor.as_ref().is_some_and(|anchor| {
+            anchor.prefix().is_none() || anchor.items > MAX_COUNT || anchor.opaque > MAX_COUNT
+        }) {
+            return Err(NoticeError::Invalid("token calibration anchor is invalid"));
         }
         Ok(())
     }
@@ -59,6 +100,8 @@ struct Data {
     target: String,
     confirmed: u64,
     estimated: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    anchor: Option<CalibrationAnchor>,
 }
 
 pub fn record_token_calibration(
@@ -74,6 +117,7 @@ pub fn record_token_calibration(
         target: calibration.target.as_str().into(),
         confirmed: calibration.confirmed,
         estimated: calibration.estimated,
+        anchor: calibration.anchor.clone(),
     };
     record_data_notice(store, authorities, session, &serde_json::to_value(data)?)
 }
@@ -100,6 +144,7 @@ pub fn latest_token_calibration(
             .ok_or(NoticeError::Invalid("token calibration target is invalid"))?,
         confirmed: data.confirmed,
         estimated: data.estimated,
+        anchor: data.anchor,
     };
     calibration.validate()?;
     Ok(Some(calibration))

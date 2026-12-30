@@ -6,11 +6,13 @@ use grapt_provider::{CodexInputItem, CodexToolText, InputMessage, MessageRole, P
 use grapt_session::{AssistantMessage, CapturedContentItem};
 use grapt_types::{EventSeq, ToolCallId};
 
-use super::{Conversation, RequestContextConfig, MAX_REASONING_REPLAY_BYTES};
+use super::{Conversation, RequestContextConfig};
 use crate::continuation::artifact_reads;
 use crate::continuation::compatible_reasoning;
 use crate::continuation::context_error::ContextError;
-use crate::continuation::rows::{StoredCall, StoredToolProjection};
+use crate::continuation::rows::{
+    ReasoningOmission, StoredCall, StoredToolProjection, MAX_REASONING_REPLAY_BYTES,
+};
 
 /// What bounds the assistant items one request replays.
 pub(super) struct AssistantScope {
@@ -32,14 +34,14 @@ struct ReplayAdmission<'a> {
     projections: &'a HashMap<ToolCallId, StoredToolProjection>,
     builtin_tools: &'a [&'static str],
     reasoning_bytes: &'a mut usize,
-    reasoning_capped: bool,
+    reasoning_omitted: Option<ReasoningOmission>,
     native_search_calls: HashSet<ToolCallId>,
 }
 
 /// Result of projecting assistant content across one segment.
 pub(super) struct AssistantProjection {
     pub(super) native_search_calls: HashSet<ToolCallId>,
-    pub(super) reasoning_capped: bool,
+    pub(super) reasoning_omitted: Option<ReasoningOmission>,
 }
 
 /// Push each message's replayable items below the ceiling, sharing a single
@@ -58,7 +60,7 @@ pub(super) fn push_assistant_content(
         projections: &history.projections,
         builtin_tools,
         reasoning_bytes,
-        reasoning_capped: false,
+        reasoning_omitted: None,
         native_search_calls: HashSet::new(),
     };
     for message in &history.messages {
@@ -81,7 +83,7 @@ pub(super) fn push_assistant_content(
     }
     Ok(AssistantProjection {
         native_search_calls: replays.native_search_calls,
-        reasoning_capped: replays.reasoning_capped,
+        reasoning_omitted: replays.reasoning_omitted,
     })
 }
 
@@ -292,7 +294,7 @@ impl ReplayAdmission<'_> {
                     *self.reasoning_bytes = next;
                 }
                 _ => {
-                    self.reasoning_capped = true;
+                    ReasoningOmission::add(&mut self.reasoning_omitted, replay.byte_len());
                     return Ok(None);
                 }
             }

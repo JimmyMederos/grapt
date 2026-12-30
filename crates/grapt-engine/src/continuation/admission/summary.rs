@@ -38,15 +38,15 @@ impl DiagnosisSlot {
             let state = super::lock(&self.0);
             (state.calibration.clone(), state.encoding.clone())
         };
-        let full = estimate(request)?;
+        let units = Units::of(request)?;
         let (count, basis) = match calibration {
-            Some(calibration) => (calibration.charge(full)?, "calibrated"),
+            Some(calibration) => (calibration.request_charge(units)?, "calibrated"),
             None => (
-                encoding.as_ref().map_or(Ok(full), |encoding| {
-                    encoding
-                        .estimate(request)
-                        .map_err(|_| ContextFailure::CompactionFailed)
-                })?,
+                encoding
+                    .as_ref()
+                    .map_or(Ok(units.uncalibrated()), |encoding| {
+                        encoded_tokens(encoding, request)
+                    })?,
                 "uncalibrated: no provider usage observed yet; encoded request bytes",
             ),
         };
@@ -82,15 +82,15 @@ impl DiagnosisSlot {
                 .as_ref()
                 .and_then(|coding| coding.tokens.map(|tokens| (coding, tokens)))
                 .map(|(coding, tokens)| {
-                    let suffix = estimate(request)?
-                        .checked_sub(estimate(&coding.request)?)
-                        .ok_or(ContextFailure::CompactionFailed)?;
+                    let suffix = Units::of(request)?.since(Units::of(&coding.request)?)?;
                     // The appended summary task is new local content, so it is
                     // judged at the same observed ratio as the prefix count.
                     let suffix = state
                         .calibration
                         .as_ref()
-                        .map_or(Ok(suffix), |calibration| calibration.tokens(suffix))?;
+                        .map_or(Ok(suffix.uncalibrated()), |calibration| {
+                            calibration.suffix_tokens(suffix)
+                        })?;
                     tokens
                         .checked_add(suffix)
                         .ok_or(ContextFailure::CompactionFailed)
@@ -221,18 +221,17 @@ impl DiagnosisSlot {
             include_mail,
             normaliser.as_ref(),
         )?;
-        let full = estimate(&request.request)?;
+        let units = Units::of(&request.request)?;
         let count = match (calibration, &encoding) {
-            (Some(calibration), _) => calibration.tokens(full)?,
-            (None, _) if densest_when_uncalibrated => super::densest(&request.request, full),
-            (None, Some(encoding)) => full
-                .max(
-                    encoding
-                        .estimate(&request.request)
-                        .map_err(|_| ContextFailure::CompactionFailed)?,
-                )
+            (Some(calibration), _) => calibration.request_tokens(units)?,
+            (None, _) if densest_when_uncalibrated => {
+                super::densest(&request.request, units.total())
+            }
+            (None, Some(encoding)) => units
+                .uncalibrated()
+                .max(encoded_tokens(encoding, &request.request)?)
                 .saturating_sub(envelope),
-            (None, None) => full.saturating_sub(envelope),
+            (None, None) => units.uncalibrated().saturating_sub(envelope),
         };
         Ok(Some((count, output_reserve(&request.request, budget))))
     }

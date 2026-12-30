@@ -1051,7 +1051,7 @@ fn a_rebuilt_request_fits_only_what_ordinary_admission_and_its_body_admit() -> R
             .map_err(|error| format!("{error:?}"))?
             .tokens;
         let body = encoding
-            .estimate(&rebuilt)
+            .estimate_tokens(&rebuilt)
             .map_err(|error| error.to_string())?;
         assert_eq!(
             local > body,
@@ -1295,4 +1295,258 @@ fn a_rebuild_opens_with_the_next_epochs_instructions() -> Result<(), String> {
         assert_eq!(opening, items(rebuilt));
     }
     Ok(())
+}
+
+/// A coding session at about 64% of its window: the text units, encrypted
+/// reasoning and confirmed input of its last answered request.
+const ANSWERED_TEXT: u64 = 543_584;
+const ANSWERED_REASONING: usize = 340_000;
+const ANSWERED: u64 = 164_802;
+const REASONING_WINDOW: u64 = 258_400;
+
+/// `text` with `ANSWERED_REASONING` bytes of encrypted reasoning beside it.
+fn reasoned(target: &grapt_types::ResolvedModelTarget) -> Result<ProviderRequest, String> {
+    let mut request = coding(&"x".repeat(usize::try_from(ANSWERED_TEXT - 320).unwrap_or(0)))?;
+    for index in 0..ANSWERED_REASONING.div_ceil(60_000) {
+        input_mut(&mut request).push(reasoning_replay(target, &format!("rs_anchor_{index}"))?);
+    }
+    let units = Units::of(&request).map_err(|error| format!("{error:?}"))?;
+    assert_eq!(units.text, ANSWERED_TEXT);
+    assert!(units.opaque >= ANSWERED_REASONING as u64);
+    Ok(request)
+}
+
+fn compacts(estimate: &Estimate) -> bool {
+    auto_compact_reached(Some(estimate.tokens), REASONING_WINDOW, None)
+}
+
+/// Every way of counting `request` agrees, and is within 5% of `expected`
+/// without compacting.
+fn counts_near(
+    accounting: &mut Accounting,
+    request: &ProviderRequest,
+    target: &grapt_types::ResolvedModelTarget,
+    (expected, basis): (u64, EstimateBasis),
+) -> Result<(), String> {
+    let error = |error: ContextFailure| format!("{error:?}");
+    let judged = accounting.judge(request, target, None).map_err(error)?;
+    let sized = accounting
+        .suffix_sizing(request, target, None)
+        .map_err(error)?
+        .ok_or("sizing")?;
+    assert_eq!(sized.with_messages(&[]).map_err(error)?.0, judged);
+    let estimate = accounting.estimate(request, target, None).map_err(error)?;
+    assert_eq!(estimate, judged);
+    assert_eq!(estimate.basis, basis);
+    assert!(
+        estimate.tokens.abs_diff(expected) * 20 <= expected,
+        "{} is not within 5% of {expected}",
+        estimate.tokens
+    );
+    assert!(!compacts(&estimate), "{estimate:?} compacts");
+    Ok(())
+}
+
+/// A request sent and never answered says nothing about its size. Its retry,
+/// the next execution after an interrupt, the first request after a restart
+/// and one whose tools changed are all sized from the last answer, never by
+/// charging encrypted reasoning at the ratio measured on text.
+#[test]
+fn an_unanswered_request_leaves_the_last_answer_as_the_sizing_anchor() -> Result<(), String> {
+    let failure = |error: ContextFailure| format!("{error:?}");
+    let target = test_projection_target()?;
+    let sessions = SessionCalibrations::default();
+    let owner = session("ses_anchor")?;
+    let answered = reasoned(&target)?;
+    let mut accounting = Accounting::for_session(sessions.clone(), owner.clone());
+    admit_coding(&mut accounting, &answered, &target, "anchor-answered")?;
+
+    let mut next = appended(&answered, "tool output ".repeat(300))?;
+    input_mut(&mut next).push(reasoning_replay(&target, "rs_anchor_new")?);
+    let added = Units::of(&next)
+        .and_then(|units| units.since(Units::of(&answered)?))
+        .map_err(failure)?;
+    let expected = ANSWERED
+        + (added.text * ANSWERED).div_ceil(ANSWERED_TEXT)
+        + grapt_provider::opaque_tokens(added.opaque);
+    let first = accounting
+        .estimate(&next, &target, Some(ANSWERED))
+        .map_err(failure)?;
+    assert_eq!(
+        (first.tokens, first.basis),
+        (expected, EstimateBasis::ConfirmedPrefix)
+    );
+    accounting.admitted(&attempt("anchor-dropped")?);
+    let exact = (expected, EstimateBasis::ConfirmedPrefix);
+    // The connection dropped, twice.
+    for retry in ["anchor-retry-1", "anchor-retry-2"] {
+        counts_near(&mut accounting, &next, &target, exact)?;
+        assert_eq!(accounting.confirmed_input(&target), Some(ANSWERED));
+        accounting.admitted(&attempt(retry)?);
+    }
+    // Interrupted: the next execution finds an unanswered last request.
+    sessions.fold_last(&owner, |_| None);
+    let mut resumed = Accounting::for_session(sessions.clone(), owner.clone());
+    counts_near(&mut resumed, &next, &target, exact)?;
+    // Restarted: only the durable notice is left.
+    let mut notice = None;
+    sessions.persist(&owner, |durable| {
+        notice = Some(durable.clone());
+        Ok::<_, String>(())
+    })?;
+    let restart = |notice| {
+        let restarted = SessionCalibrations::default();
+        restarted.restore(&owner, &target, || Ok::<_, String>(notice), |_| {});
+        Accounting::for_session(restarted, owner.clone())
+    };
+    counts_near(&mut restart(notice.clone()), &next, &target, exact)?;
+    // A changed tool list is another prefix: the whole request is scaled,
+    // and the reasoning the answer already covered is not charged again.
+    let mut retooled = next.clone();
+    retooled.tools_mut().push(grapt_provider::ToolDefinition {
+        input_format: grapt_provider::ToolInputFormat::Json,
+        name: "added".into(),
+        description: Some("d".repeat(2_000)),
+        input_schema: "{}".into(),
+    });
+    let scaled = (expected, EstimateBasis::Calibrated);
+    for mut accounting in [resumed, restart(notice.clone())] {
+        counts_near(&mut accounting, &retooled, &target, scaled)?;
+    }
+    // An earlier build's notice names no request and no reasoning. It still
+    // calibrates, and the replay is charged at least what it must cost.
+    let legacy = notice.map(|notice| grapt_session::notice::TokenCalibration {
+        anchor: None,
+        ..notice
+    });
+    let estimate = restart(legacy)
+        .estimate(&next, &target, None)
+        .map_err(failure)?;
+    assert_eq!(estimate.basis, EstimateBasis::Calibrated);
+    assert!(estimate.tokens > expected && !compacts(&estimate));
+    Ok(())
+}
+
+/// The kept answer never hides real growth: past the ceiling, whether by a
+/// confirmed count or by what an unanswered request adds, it still compacts.
+#[test]
+fn a_request_above_the_ceiling_compacts_from_the_kept_answer() -> Result<(), String> {
+    let failure = |error: ContextFailure| format!("{error:?}");
+    let target = test_projection_target()?;
+    let answered = reasoned(&target)?;
+    for (confirmed, added) in [(ANSWERED, 260_000), (232_600, 10)] {
+        let mut accounting = Accounting::default();
+        admit_coding(&mut accounting, &answered, &target, "ceiling-answered")?;
+        let next = appended(&answered, "t".repeat(added))?;
+        accounting
+            .estimate(&next, &target, Some(confirmed))
+            .map_err(failure)?;
+        accounting.admitted(&attempt("ceiling-dropped")?);
+        let retry = accounting.estimate(&next, &target, None).map_err(failure)?;
+        assert!(compacts(&retry), "{confirmed}+{added}: {retry:?}");
+    }
+    Ok(())
+}
+
+/// A count too small to be the whole input sizes the request right after it
+/// and nothing later: a request sent again after going unanswered is judged by
+/// its own size, so an under-reporting provider cannot hold off a compaction.
+#[test]
+fn an_implausible_count_does_not_outlive_the_request_after_it() -> Result<(), String> {
+    let failure = |error: ContextFailure| format!("{error:?}");
+    let target = test_projection_target()?;
+    let answered = reasoned(&target)?;
+    let mut accounting = Accounting::default();
+    admit_coding(&mut accounting, &answered, &target, "implausible-answered")?;
+    let next = appended(&answered, "t".repeat(10))?;
+    let after = accounting
+        .estimate(&next, &target, Some(1))
+        .map_err(failure)?;
+    assert_eq!(after.basis, EstimateBasis::ConfirmedPrefix);
+    accounting.admitted(&attempt("implausible-dropped")?);
+    let retry = accounting.estimate(&next, &target, None).map_err(failure)?;
+    assert_eq!(retry.basis, EstimateBasis::Estimated);
+    assert!(compacts(&retry), "{retry:?}");
+    Ok(())
+}
+
+/// Replay beside little text still counts what the provider confirmed for
+/// both, and replay the answer did not cover is charged beside the text.
+#[test]
+fn replay_heavier_than_its_text_is_not_lost_in_the_ratio() -> Result<(), String> {
+    let target = test_projection_target()?;
+    let measured = Units {
+        text: 20_000,
+        opaque: 400_000,
+    };
+    let calibration = Calibration::new(TargetKey::new(&target), 72_000, measured.text)
+        .ok_or("calibration")?
+        .beside(measured.opaque);
+    assert_eq!(calibration.request_tokens(measured), Ok(72_000));
+    let more = Units {
+        opaque: 500_000,
+        ..measured
+    };
+    assert_eq!(calibration.request_tokens(more), Ok(72_000 + 18_750));
+    let trimmed = Units {
+        text: 2_000,
+        ..measured
+    };
+    let tokens = calibration
+        .request_tokens(trimmed)
+        .map_err(|error| format!("{error:?}"))?;
+    assert!((60_000..=75_000).contains(&tokens), "{tokens}");
+    Ok(())
+}
+
+/// A 200 KiB provider compaction is priced as opaque state, not as 200 KiB of
+/// text, with or without a calibration, so it does not refuse its own commit.
+#[test]
+fn a_large_provider_compaction_is_not_priced_as_text() -> Result<(), String> {
+    let failure = |error: ContextFailure| format!("{error:?}");
+    let target = test_projection_target()?;
+    let history = [native_compaction("cmp_large", 200 * 1024)?];
+    let measured = Calibration::new(TargetKey::new(&target), 30_000, 100_000)
+        .ok_or("calibration")?
+        .beside(0);
+    for calibration in [None, Some(measured)] {
+        let slot = DiagnosisSlot::default();
+        slot.record_encoding(grapt_provider::RequestEncoding::default());
+        slot.record_request(&coding("instructions")?, 1)
+            .map_err(failure)?;
+        slot.record_calibration(calibration);
+        let (count, reserve) = slot
+            .rebuilt_estimate(&history, 128_000)
+            .map_err(failure)?
+            .ok_or("no recorded request")?;
+        assert!((38_400..42_000).contains(&count), "{count}");
+        assert!(fits(count, reserve, 128_000));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_diagnosis_states_its_estimate_basis_confirmed_count_and_budget() {
+    let mut diagnosis = AdmissionDiagnosis {
+        trigger: grapt_types::CompactionTrigger::PolicyThreshold,
+        estimate_basis: EstimateBasis::Calibrated,
+        estimate: 268_000,
+        budget: REASONING_WINDOW,
+        confirmed: None,
+        reasoning_omitted: None,
+    };
+    assert_eq!(
+        diagnosis.to_string(),
+        "estimate=268000 basis=calibrated budget=258400 confirmed_input=none"
+    );
+    diagnosis.confirmed = Some(ANSWERED);
+    diagnosis.reasoning_omitted = Some(crate::continuation::rows::ReasoningOmission {
+        items: 3,
+        bytes: 180_000,
+    });
+    assert_eq!(
+        diagnosis.to_string(),
+        "estimate=268000 basis=calibrated budget=258400 confirmed_input=164802 \
+         reasoning_replay_saturated=3 items/180000 bytes past 1048576"
+    );
 }

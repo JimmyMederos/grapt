@@ -47,6 +47,12 @@ pub(super) struct ContextAdmission {
     /// Where this request's history starts when a trimmed retry reads from
     /// the newest window the read bounds serve; what lies before is omitted.
     pub(super) window_floor: Option<grapt_types::EventSeq>,
+    /// The newest reasoning this plan's history left out for the replay
+    /// bound. Its session compacts for that alone, so the next epoch starts
+    /// with the whole allowance, instead of the model losing its latest
+    /// thinking on every request from here on.
+    pub(super) reasoning_omitted:
+        Option<grapt_engine::continuation::request_context::ReasoningOmission>,
     /// The Session's `compaction` config: threshold on/off and headroom.
     pub(super) compaction: grapt_extensions::compaction_config::CompactionSettings,
     /// The smallest encoded body the serving target refused for its size,
@@ -82,6 +88,7 @@ impl ContextAdmission {
 
     pub(super) fn begin_plan(&mut self, step: grapt_types::StepNumber) {
         self.defer_ceiling = self.diagnosis.policy_deferred(step);
+        self.reasoning_omitted = None;
         self.diagnosis.clear();
     }
 
@@ -251,8 +258,26 @@ impl ContextAdmission {
             // The number the threshold was judged on.
             estimate: judged,
             budget,
+            confirmed: self.accounting.confirmed_input(planned.authority.model()),
+            reasoning_omitted: self.reasoning_omitted,
         });
         let reserve = admission::output_reserve(&planned.request, budget);
+        let decided = self.decide(judged, context_usage, durable.compactable, reserve, budget);
+        self.report_reasoning_omission(matches!(decided, Ok(Some(_))));
+        decided
+    }
+
+    /// Whether a request `judged` at that size compacts, is sent, or is
+    /// refused because nothing in it could be compacted.
+    fn decide(
+        &self,
+        judged: u64,
+        context_usage: Option<u64>,
+        compactable: Result<bool, ContextFailure>,
+        reserve: u32,
+        budget: u64,
+    ) -> Result<Option<grapt_types::CompactionTrigger>, ContextAdmissionRefusal> {
+        let trigger = grapt_types::CompactionTrigger::PolicyThreshold;
         if self.compactable_items == 0 && !admission::fits(judged, reserve, budget) {
             return Err(ContextFailure::ContextUnfittable.into());
         }
@@ -273,8 +298,18 @@ impl ContextAdmission {
         // when to compact, as the oracle's is: the request goes out while it
         // fits the model's window, and only a request that does not still
         // asks to compact, which then fails as no progress.
-        if !durable.compactable? {
+        if !compactable? {
             return Ok((!admission::fits(judged, reserve, budget)).then_some(trigger));
+        }
+        // The replay bound keeps the oldest reasoning, so the prefix stays
+        // the one the provider cached; only a new epoch makes room for more.
+        if self.reasoning_omitted.is_some()
+            && self.compaction.auto
+            && !self.defer_ceiling
+            && self.trimmed.is_none()
+            && self.compactable_items > 0
+        {
+            return Ok(Some(trigger));
         }
         // `compaction.auto: false` turns off the proactive ceiling above; a
         // request that cannot fit the window still compacts, as the provider's
@@ -288,6 +323,32 @@ impl ContextAdmission {
         // provider's own overflow classification, which the Step recovers with
         // its single bounded rebuild.
         Ok((!admission::fits(judged, reserve, budget)).then_some(trigger))
+    }
+
+    /// Say that this request could not carry its newest reasoning, and
+    /// whether it compacts for it or goes out without it.
+    fn report_reasoning_omission(&self, compacts: bool) {
+        let Some(omitted) = self.reasoning_omitted else {
+            return;
+        };
+        let count = self.accounting.reasoning_omitted();
+        let session = self.accounting.session().map_or("none", |id| id.as_str());
+        tracing::warn!(
+            session,
+            items = omitted.items,
+            bytes = omitted.bytes,
+            count,
+            compacts,
+            "reasoning replay saturated"
+        );
+        let outcome = if compacts {
+            "compacting"
+        } else {
+            "sending without it"
+        };
+        crate::diagnostics::report(format!(
+            "session {session}: reasoning_replay_saturated={omitted} count={count}; {outcome}"
+        ));
     }
 
     /// Compaction cannot shrink a request with nothing compactable, so
