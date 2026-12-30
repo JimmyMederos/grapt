@@ -85,7 +85,7 @@ fn empty_workspace_explains_real_bwrap_placeholders_only_when_enabled() -> Outco
             .as_array()
             .ok_or("missing input")?
             .iter()
-            .filter(|item| item["role"] == "system")
+            .filter(|item| item["role"] == "developer")
             .map(Value::to_string)
             .collect::<String>();
         assert!(

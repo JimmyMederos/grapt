@@ -21,6 +21,12 @@ mod fork_sequence_restart_tests;
 mod instruction_service_tests;
 mod service;
 
+/// Records how an epoch arranges its request prefix. Only an epoch's start
+/// writes it, so an epoch that began without it keeps the older arrangement.
+pub const PREFIX_LAYOUT_KEY: &str = "core/prefix-layout";
+/// Static instructions, then the workspace's, then runtime facts.
+pub const LAYERED_PREFIX: &str = "2";
+
 pub use service::{
     CurrentInstructions, EntryOutcome, InstructionChange, InstructionError, InstructionHistory,
     InstructionProjector, InstructionService, InstructionUpdate, InstructionValue, RecordedRefresh,

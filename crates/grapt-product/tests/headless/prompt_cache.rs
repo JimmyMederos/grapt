@@ -409,95 +409,86 @@ fn turn_state(family: &str) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-/// Two fresh Sessions of one project send byte-identical tools and system
-/// text up to the one line that names the Session, so a provider can reuse
-/// that prefix across Sessions (an offline capture
-/// found the Session ID line inside the environment block as the only
-/// difference).
+/// Two fresh Sessions, each in its own directory, send byte-identical tools
+/// and instructions as one opening `developer` block. What names the Session
+/// or its directory follows in a single `user` item, so a provider can reuse
+/// everything before it across Sessions.
 #[test]
-fn two_fresh_sessions_share_everything_before_the_session_line() {
+fn fresh_sessions_in_different_directories_share_the_developer_block(
+) -> Result<(), Box<dyn std::error::Error>> {
+    for family in ["chatgpt-codex", "openai-responses"] {
+        fresh_sessions_share_the_developer_block(family)?;
+    }
+    Ok(())
+}
+
+fn fresh_sessions_share_the_developer_block(
+    family: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
     let _journey = process_journey_custody();
-    let root = root("prompt-cache-cross-session");
+    let root = root(&format!("prompt-cache-cross-session-{family}"));
     prepare(&root, 120_000);
-    // Shared project text the prefix must cover: instructions and skills.
-    fs::write(
-        root.join("AGENTS.md"),
-        "XSESSION-PROJECT-RULES: keep tests green.\n",
-    )
-    .unwrap_or_else(|error| panic!("project instructions write failed: {error}"));
+    configure_provider_route(&root, family)?;
     let home = skill_activation::install_skills(&root);
+    // The user's own instructions, which the block must cover, are the same
+    // file whatever the directory.
+    let config = root.join("user-config");
+    fs::create_dir_all(&config)?;
+    fs::write(
+        config.join("AGENTS.md"),
+        "XSESSION-USER-RULES: keep tests green.\n",
+    )?;
     let provider = ProviderFixture::start(vec![
         Script::SuccessText("first"),
         Script::SuccessText("second"),
     ]);
-    let mut child = spawn_with(&root, provider.address, &[("GRAPT_TEST_HOME", &home)]);
+    let mut child = spawn_with(
+        &root,
+        provider.address,
+        &[
+            ("GRAPT_TEST_HOME", &home),
+            ("GRAPT_CONFIG_DIR", config.to_str().ok_or("config path")?),
+        ],
+    );
     let address = await_ready(&root, &mut child);
-    for id in ["msg_cross_one", "msg_cross_two"] {
-        let session = create(address);
-        prompt(address, &session, id, "hello");
+    let mut opened = Vec::new();
+    for name in ["one", "two"] {
+        let directory = root.join(name);
+        fs::create_dir(&directory)?;
+        let session = create_in(address, &directory);
+        prompt(address, &session, &format!("msg_cross_{name}"), "hello");
         permission_residuals::wait_session_idle(address, &session);
+        opened.push((session, directory.display().to_string()));
     }
     child.stop_after_witness(&root);
     drop(child);
     let bodies = locked(&provider.bodies).clone();
     process_fixture::cleanup(&root);
     assert_eq!(bodies.len(), 2, "one request per Session");
-    let parse = |body: &str| -> serde_json::Value {
-        serde_json::from_str(body).unwrap_or_else(|error| panic!("body is not JSON: {error}"))
-    };
-    let (first, second) = (parse(&bodies[0]), parse(&bodies[1]));
-    assert_eq!(
-        first["tools"], second["tools"],
-        "tools differ between Sessions"
-    );
-    let input = |body: &serde_json::Value| body["input"].as_array().cloned().unwrap_or_default();
-    let (one, two) = (input(&first), input(&second));
-    let line = |items: &[serde_json::Value]| {
-        items
-            .iter()
-            .position(|item| {
-                item["role"] == "system"
-                    && item["content"]
-                        .as_str()
-                        .is_some_and(|text| text.starts_with("Session ID: "))
-            })
-            .unwrap_or_else(|| panic!("no Session line: {items:?}"))
-    };
-    let at = line(&one);
-    assert_eq!(at, line(&two));
-    assert_eq!(
-        one[..at],
-        two[..at],
-        "the system text before the Session line differs between Sessions"
-    );
-    assert_ne!(one[at], two[at], "the Session line names each Session");
-    // The Session line stands alone, after the environment it used to open.
-    assert!(
-        one[at]["content"]
-            .as_str()
-            .is_some_and(|text| !text.contains('\n')),
-        "the Session line carries nothing else: {}",
-        one[at]
-    );
-    for (shared, what) in [
-        ("Working directory: ", "the environment"),
-        ("XSESSION-PROJECT-RULES", "the project's instructions"),
-        (
-            "use the skill tool to discover it",
-            "skill discovery guidance",
-        ),
-    ] {
-        assert!(
-            one[..at].iter().any(|item| item["content"]
-                .as_str()
-                .is_some_and(|text| text.contains(shared))),
-            "{what} must be shared, before the Session line: {one:?}"
+    let mut shared = Vec::new();
+    for (body, (session, directory)) in bodies.iter().zip(&opened) {
+        let body: serde_json::Value = serde_json::from_str(body)?;
+        let input = body["input"].as_array().ok_or("no input")?;
+        let (block, rest) = input.split_at(
+            (input.iter())
+                .take_while(|item| item["role"] == "developer")
+                .count(),
         );
+        assert_eq!(rest[0]["role"], "user", "{body}");
+        assert_eq!(
+            rest[1],
+            serde_json::json!({"role":"user","content":"hello"})
+        );
+        let (block, facts) = (serde_json::to_string(block)?, rest[0].to_string());
+        for own in [session, directory, "Working directory: ", "UTC date: "] {
+            assert!(facts.contains(own) && !block.contains(own), "{own}: {body}");
+        }
+        for common in ["XSESSION-USER-RULES", "use the skill tool to discover it"] {
+            assert!(block.contains(common), "{common} must be shared: {block}");
+        }
+        assert!(!body.to_string().contains(r#""role":"system""#), "{body}");
+        shared.push((body["tools"].to_string(), block));
     }
-    let shared = serde_json::to_string(&first["tools"]).map_or(0, |tools| tools.len())
-        + one[..at]
-            .iter()
-            .map(|item| item["content"].as_str().map_or(0, str::len))
-            .sum::<usize>();
-    eprintln!("cross-session identical prefix: {shared} bytes before the Session line");
+    assert_eq!(shared[0], shared[1]);
+    Ok(())
 }

@@ -26,8 +26,8 @@ use grapt_extensions::instructions::{
 };
 pub(super) use grapt_extensions::instructions::{epoch_update, PreparedInstructions, RefreshError};
 pub(crate) use grapt_extensions::instructions::{
-    scoped_for_read, warn_skipped, BuiltinEpoch, LensChoice, LensEpoch, INSTRUCTION_FILES,
-    SCOPED_PRECEDENCE,
+    scoped_for_read, warn_skipped, BuiltinEpoch, LensChoice, LensEpoch, PrefixLayout, PrefixShape,
+    INSTRUCTION_FILES, SCOPED_PRECEDENCE,
 };
 use grapt_provider::{CodexInputItem, InputMessage, MessageRole};
 use grapt_session::inbox::{ExposedStore, Inbox, InboxGateway};
@@ -269,11 +269,9 @@ impl EffectiveInstructions {
             catalog = Some(tool_epoch::Catalog::new(tools, failed, &stateengine)?);
         }
         // Only the Session ID differs between two fresh Sessions of one
-        // project. It is its own source, session/id, which sorts after every
-        // core/* source (base, date, environment, project instructions,
-        // Session entries, skill guidance), so everything before it is a
-        // prefix the provider can reuse across Sessions; nothing reads it
-        // from here.
+        // project. It is its own source, session/id, which both layouts put
+        // last, so everything before it is a prefix the provider can reuse
+        // across Sessions; nothing reads it from here.
         let environment = format!(
             "Working directory: {}\nWorkspace root: {}\nPlatform: {}",
             self.roots.directory.display(),
@@ -309,13 +307,13 @@ impl EffectiveInstructions {
 pub(crate) fn snapshot<S: ExposedStore>(
     inbox: &Inbox<S>,
     session: &SessionId,
-    include_session: bool,
+    shape: PrefixShape,
 ) -> Result<Vec<CodexInputItem>, InstructionSnapshotError> {
     let history = InstructionService::request_history(inbox.store(), session)?
         .ok_or(InstructionSnapshotError::MissingHistory)?;
     warn_skipped(&history.skipped);
     let prepared = epoch::prepare(history, [None, None, None], &[])?;
-    Ok(prepared.prefix(false, include_session))
+    Ok(prepared.prefix(false, shape))
 }
 
 /// Whether `core/project-memory` has already been established for `session`

@@ -282,7 +282,7 @@ pub(in crate::production) fn exchange(item: &grapt_provider::CodexInputItem) -> 
     use grapt_provider::{CodexInputItem, InputMessage, MessageRole};
     match item {
         CodexInputItem::Message(InputMessage {
-            role: MessageRole::System | MessageRole::User,
+            role: MessageRole::System | MessageRole::RuntimeContext | MessageRole::User,
             ..
         })
         | CodexInputItem::ImageUser { .. }

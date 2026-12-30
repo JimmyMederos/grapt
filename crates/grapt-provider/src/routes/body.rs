@@ -42,10 +42,16 @@ fn insert_description(
     }
 }
 
-fn role_str(role: MessageRole) -> &'static str {
+/// The Responses role of a message. OpenAI caches an opening run of
+/// `developer` items apart from what follows it, so a `layered` input sends
+/// its instructions that way, later updates included: one request never mixes
+/// `developer` and `system`. Its runtime facts carry no instruction authority
+/// and follow as a `user` item.
+fn responses_role(role: MessageRole, layered: bool) -> &'static str {
     match role {
+        MessageRole::System if layered => "developer",
         MessageRole::System => "system",
-        MessageRole::User => "user",
+        MessageRole::RuntimeContext | MessageRole::User => "user",
         MessageRole::Assistant => "assistant",
     }
 }
@@ -55,6 +61,10 @@ fn codex_input_array(
     effort: Option<&crate::request_effort::Projection>,
 ) -> Result<Vec<serde_json::Value>, &'static str> {
     let mut established = effort.and_then(|effort| effort.baseline);
+    let layered = input.iter().any(|item| {
+        matches!(item, CodexInputItem::Message(message)
+            if message.role == MessageRole::RuntimeContext)
+    });
     let text_calls = input
         .iter()
         .filter_map(|item| match item {
@@ -97,7 +107,7 @@ fn codex_input_array(
                     "type":"configuration_update","reasoning":{"effort":effort.as_str()}
                 }),
                 CodexInputItem::Message(message) => serde_json::json!({
-                    "role": role_str(message.role),
+                    "role": responses_role(message.role, layered),
                     "content": message.content,
                 }),
                 CodexInputItem::ImageUser { text, images } => {

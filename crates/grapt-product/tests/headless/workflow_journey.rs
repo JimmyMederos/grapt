@@ -377,7 +377,7 @@ fn skd_a_fork_reads_current_scoped_instructions() -> Result<(), Box<dyn std::err
         .ok_or("fork request has no input array")?;
     let latest = input
         .iter()
-        .filter(|item| item["role"] == "system")
+        .filter(|item| item["role"] == "developer")
         .filter_map(|item| item["content"].as_str())
         .rfind(|text| text.contains("SKD-FORK-RULE-ONE") || text.contains("SKD-FORK-RULE-TWO"))
         .ok_or("fork lost project instructions")?;

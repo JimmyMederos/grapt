@@ -1,6 +1,7 @@
 //! Build an ordinary coding request before choosing whether to send it.
 use super::*;
 use crate::continuation::StructuralAdmission;
+use crate::instructions::PrefixShape;
 use grapt_engine::continuation::user_input::DurableRecovery;
 use grapt_session::inbox::operation_mail::OperationMailBatch;
 
@@ -480,7 +481,9 @@ impl ProductPlan {
         epochs: bool,
     ) -> Vec<grapt_provider::CodexInputItem> {
         instructions
-            .map(|instructions| instructions.prefix(epochs, !self.route.family.is_anthropic()))
+            .map(|instructions| {
+                instructions.prefix(epochs, PrefixShape::for_family(self.route.family))
+            })
             .unwrap_or_default()
     }
 

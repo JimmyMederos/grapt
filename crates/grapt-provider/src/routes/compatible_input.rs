@@ -57,7 +57,8 @@ pub(super) fn project_with_reasoning(
             CodexInputItem::Message(message) => {
                 assistant = None;
                 messages.push(json!({"role": match message.role {
-                    MessageRole::System => "system", MessageRole::User => "user",
+                    MessageRole::System | MessageRole::RuntimeContext => "system",
+                    MessageRole::User => "user",
                     MessageRole::Assistant => return Err("unexpected assistant role"),
                 }, "content":message.content}));
             }

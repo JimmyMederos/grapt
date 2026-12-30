@@ -919,7 +919,7 @@ fn workspace_is_sampled_for_the_next_epoch_without_changing_the_open_one() -> Te
         updated.contains("Sandbox: Linux (bwrap)"),
         cfg!(target_os = "linux")
     );
-    assert!(says(&compacted.prefix(false, true), &updated));
+    assert!(says(&compacted.prefix(false, PrefixShape::Whole), &updated));
     Ok(())
 }
 
@@ -966,6 +966,40 @@ fn a_hook_removing_shell_tools_preserves_the_workspace_prefix() -> TestResult {
     assert!(!offers(&warm, "shell") && !offers(&warm, "exec_command"));
     assert!(says(&first.input, "Sandbox: Linux (bwrap)"));
     assert_eq!(first.input, warm.input);
+    Ok(())
+}
+
+/// SC-REL-11: a Session an earlier Grapt began keeps its warm prefix, byte
+/// for byte, until compaction or a rewind begins its next epoch.
+#[test]
+fn an_open_session_keeps_its_prefix_layout_until_its_next_epoch() -> TestResult {
+    let responses = |plan: &PreparedInstructions| plan.prefix(true, PrefixShape::RuntimeContext);
+    let layered = |plan: &PreparedInstructions| {
+        matches!(responses(plan).last(), Some(CodexInputItem::Message(message))
+            if message.role == MessageRole::RuntimeContext
+                && message.content.contains("Session ID: ses_scc_instructions"))
+    };
+    let compaction = |fixture: &Fixture| compact(fixture, "evt_layout_compacted", 2_000);
+    for boundary in [&compaction as &dyn Fn(&Fixture) -> TestResult, &rewind] {
+        let mut fixture = Fixture::new()?;
+        assert!(layered(&fixture.effective.refresh()?));
+        // What the earlier Grapt left: every source, and no layout record.
+        let layout = key(grapt_session::instruction::PREFIX_LAYOUT_KEY)?;
+        let removed = SourceObservation::Removed { key: layout };
+        fixture.record("evt_earlier_layout", 1_000, vec![removed])?;
+        let earlier = epoch::prepare(fixture.history()?, [None, None, None], &[])?;
+        fixture.reopen("layout-upgrade")?;
+        for _ in 0..2 {
+            let open = fixture.effective.refresh()?;
+            assert!(!layered(&open) && open.updates.is_empty());
+            assert_eq!(responses(&open), earlier.initial);
+            assert_eq!(open.current, earlier.current);
+        }
+        boundary(&fixture)?;
+        let next = fixture.effective.refresh()?;
+        assert!(layered(&next));
+        assert_eq!(responses(&next), responses(&fixture.effective.refresh()?));
+    }
     Ok(())
 }
 
@@ -1196,7 +1230,7 @@ fn cache04_session_partition_uses_typed_identity_without_demoting_system_authori
             prepared.session_context(),
             Some("Session ID: ses_scc_instructions")
         );
-        let prefix = prepared.prefix(epochs, false);
+        let prefix = prepared.prefix(epochs, PrefixShape::WithoutSession);
         let mut text = String::new();
         for item in prefix {
             let CodexInputItem::Message(message) = item else {
@@ -1212,7 +1246,7 @@ fn cache04_session_partition_uses_typed_identity_without_demoting_system_authori
         } else {
             &prepared.current
         };
-        assert_eq!(&prepared.prefix(epochs, true), whole);
+        assert_eq!(&prepared.prefix(epochs, PrefixShape::Whole), whole);
     }
     Ok(())
 }
@@ -1492,7 +1526,8 @@ fn stateengine_guidance_and_header_follow_the_same_epoch() -> TestResult {
     assert!(!says(&first.input, "`se "));
     assert!(says(&first.input, "peer initialization"));
     let session = fixture.effective.session.clone();
-    let side = fixture.on_writer(move |inbox| Ok(snapshot(inbox, &session, true)?))?;
+    let side = fixture
+        .on_writer(move |inbox| Ok(snapshot(inbox, &session, PrefixShape::RuntimeContext)?))?;
     assert!(first.input.starts_with(&side) && says(&side, "peer initialization"));
     let mut changed = live.clone();
     changed

@@ -20,7 +20,7 @@ pub(super) struct WireByteBreakdown {
 }
 
 pub(super) fn wire_byte_breakdown(request: &ProviderRequest) -> WireByteBreakdown {
-    use grapt_provider::{CodexInputItem, MessageRole};
+    use grapt_provider::CodexInputItem;
     let (input, system_suffix): (&[CodexInputItem], Option<&str>) = match request {
         ProviderRequest::OpenAiResponses(request) => (&request.input, None),
         ProviderRequest::ChatGptCodex(request) => (&request.input, None),
@@ -41,7 +41,7 @@ pub(super) fn wire_byte_breakdown(request: &ProviderRequest) -> WireByteBreakdow
     let mut tool_results_bytes = 0usize;
     for item in input {
         match item {
-            CodexInputItem::Message(message) if message.role == MessageRole::System => {
+            CodexInputItem::Message(message) if message.role.is_instruction() => {
                 system_bytes += message.content.len();
             }
             CodexInputItem::ToolOutput { output, .. } => {

@@ -39,8 +39,12 @@ impl LiveExecutor {
         if self.active_executions().iter().any(|(id, _)| id == session) {
             return Err(SideContextError::Active);
         }
-        let include_session =
-            targets.protocol_family() != grapt_provider::ProtocolFamily::AnthropicMessages;
+        use crate::instructions::PrefixShape;
+        let shape = match targets.protocol_family() {
+            // Nothing else would tell this unsaved request its Session.
+            grapt_provider::ProtocolFamily::VertexAnthropic => PrefixShape::Whole,
+            family => PrefixShape::for_family(family),
+        };
         let owner = session.clone();
         let (head, input, mut instructions) = self.location.access.read_blocking(move |inbox| {
             let session = &owner;
@@ -49,7 +53,7 @@ impl LiveExecutor {
                 .into_iter()
                 .last()
                 .ok_or(SideContextReadError::Empty)?;
-            let instructions = crate::instructions::snapshot(inbox, session, include_session)
+            let instructions = crate::instructions::snapshot(inbox, session, shape)
                 .map_err(SideContextReadError::Instructions)?;
             if instructions.is_empty() {
                 return Err(SideContextReadError::Empty);

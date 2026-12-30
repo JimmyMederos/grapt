@@ -56,7 +56,7 @@ pub(super) fn project(items: &[Item]) -> Result<Vec<Value>, &'static str> {
             }
             Item::Message(message) => {
                 let role = match message.role {
-                    MessageRole::System => "system",
+                    MessageRole::System | MessageRole::RuntimeContext => "system",
                     MessageRole::User => "user",
                     MessageRole::Assistant => "assistant",
                 };

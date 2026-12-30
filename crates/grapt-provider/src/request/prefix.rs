@@ -60,6 +60,7 @@ fn digest_item(item: &CodexInputItem, field: &mut impl FnMut(&[u8])) {
         CodexInputItem::Message(message) => {
             field(match message.role {
                 MessageRole::System => b"system",
+                MessageRole::RuntimeContext => b"runtime-context",
                 MessageRole::User => b"user",
                 MessageRole::Assistant => b"assistant",
             });

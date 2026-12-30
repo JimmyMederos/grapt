@@ -525,13 +525,27 @@ fn record_instruction_baseline(
     fixture: &Fixture,
     event_id: &str,
     text: &str,
+    layered: bool,
 ) -> Result<(), String> {
+    use grapt_session::instruction::{
+        InstructionValue, SourceObservation, LAYERED_PREFIX, PREFIX_LAYOUT_KEY,
+    };
     let ses = fixture.session.clone();
     let evt: EventId = event_id.parse().map_err(|_| "event")?;
     let text = text.to_owned();
     fixture.on_writer(move |inbox| {
         let store = inbox.store_mut();
         let key = grapt_types::InstructionKey::new("project/AGENTS.md").ok_or("key")?;
+        let mut baseline = vec![SourceObservation::Available {
+            key: key.clone(),
+            value: InstructionValue::Text(text),
+        }];
+        if layered {
+            baseline.push(SourceObservation::AvailableAtEpochStart {
+                key: grapt_types::InstructionKey::new(PREFIX_LAYOUT_KEY).ok_or("layout key")?,
+                value: InstructionValue::Text(LAYERED_PREFIX.to_owned()),
+            });
+        }
         grapt_session::instruction::InstructionService::refresh(
             store,
             grapt_session::instruction::RefreshInput {
@@ -539,10 +553,7 @@ fn record_instruction_baseline(
                 session: ses,
                 created_ms: 1_788_220_800_020,
                 required: vec![key.clone()],
-                observations: vec![grapt_session::instruction::SourceObservation::Available {
-                    key,
-                    value: grapt_session::instruction::InstructionValue::Text(text),
-                }],
+                observations: baseline,
             },
         )
         .map_err(|e| e.to_string())?;
@@ -640,17 +651,37 @@ fn request_recovery(
     Ok((items, indices))
 }
 
+/// The epoch after a baseline without the layout rearranges it, so a prefix
+/// kept verbatim behind it would follow instructions it was never sent with.
+#[tokio::test]
+async fn a_baseline_recorded_before_the_layout_keeps_no_warm_prefix() -> Result<(), String> {
+    for layered in [true, false] {
+        let fixture = Fixture::new("wp-layout")?;
+        record_instruction_baseline(&fixture, "evt_inst_layout", "v1", layered)?;
+        fixture.record_exchange().await?;
+        let mut owner = fixture.elect(2, CountingIds(AtomicU64::new(300))).await?;
+        commit_text(&mut owner, "att_layout", &"Middle work. ".repeat(1_800)).await?;
+        drop(owner);
+        let user = promote_with_delivery(&fixture, "msg_layout", "CURRENT", DeliveryMode::Queue)?;
+        let compaction = CompactionId::new("cmp-layout").ok_or("cmp")?;
+        let summary =
+            (fixture.continuation(user)?).prepare_summary("CURRENT", &compaction, 128_000)?;
+        assert_eq!(summary.selection.preserved_prefix_until.is_some(), layered);
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn over_16_unknown_effects_and_rewind_keep_prefix_byte_identical() -> Result<(), String> {
     let fixture = Fixture::new("wp-over16-unk")?;
     // Pre-compaction rewind writes a fresh full instruction baseline; warm prefix
     // must STILL activate after a pre-compaction rewind with no later updates.
-    record_instruction_baseline(&fixture, "evt_inst_pre_rev", "v1")?;
+    record_instruction_baseline(&fixture, "evt_inst_pre_rev", "v1", true)?;
     fixture.record_exchange().await?;
     let rewound_u = promote_with_delivery(&fixture, "msg_rewound", "DROP_ME", DeliveryMode::Queue)?;
     record_unknown_effect(&fixture, "evt_unk_rewound", "call_unk_rewound")?;
     record_rewind(&fixture, "evt_rev_pre", &rewound_u, true)?;
-    record_instruction_baseline(&fixture, "evt_inst_post_rev", "v1")?;
+    record_instruction_baseline(&fixture, "evt_inst_post_rev", "v1", true)?;
 
     for idx in 0..18 {
         record_unknown_effect(
