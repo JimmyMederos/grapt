@@ -180,7 +180,21 @@ impl InstructionRoots {
     }
 
     fn skill_warning(&self) -> Option<String> {
-        (!self.skill_warnings.is_empty()).then(|| self.skill_warnings.join("\n"))
+        if self.skill_warnings.is_empty() {
+            return None;
+        }
+        let mut warning = String::new();
+        for line in &self.skill_warnings {
+            if warning.len().saturating_add(line.len()) > 8192 {
+                warning.push_str("[additional skill warnings truncated]");
+                break;
+            }
+            if !warning.is_empty() {
+                warning.push('\n');
+            }
+            warning.push_str(line);
+        }
+        Some(warning)
     }
 
     fn ambient(

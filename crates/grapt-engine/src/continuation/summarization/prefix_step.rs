@@ -161,14 +161,6 @@ fn plan_candidates<S: ExposedStore>(
     let prior_prefix_cap = args
         .loaded
         .map(|prior| prior.preserved_prefix_until.map_or(0, EventSeq::value));
-    // The next epoch re-establishes active context at the current prompt.
-    // Do not promise a verbatim region spanning a retired annotation.
-    let first = grapt_session::notice::turn_context::first_prompt(
-        inbox.store().connection(),
-        config.session,
-    )
-    .map_err(crate::continuation::context_error::ContextError::from)?;
-    let prior_prefix_cap = prior_prefix_cap.into_iter().chain(first).min();
     let chained_messages = match args.loaded.and_then(|prior| prior.preserved_prefix_until) {
         Some(until) => Some(summary_messages(inbox, config.session, None, Some(until))?),
         None => None,
@@ -188,11 +180,20 @@ fn plan_candidates<S: ExposedStore>(
     } else {
         Vec::new()
     };
-    let positioned = args
+    let mut positioned = args
         .context
         .emit_leading_positioned_with_notices(extra_notices);
+    let (cap, annotations) = crate::continuation::request_context::turn_context::warm_prefix(
+        inbox.store().connection(),
+        config.session,
+        &mut positioned,
+        args.context.preserved.until,
+        args.context.ceiling,
+    )?;
+    let prior_prefix_cap = prior_prefix_cap.into_iter().chain(cap).min();
     let mut plan = prefix_preservation::plan_preserved_prefix(&PrefixPlanInput {
         positioned: &positioned,
+        turn_annotations: &annotations,
         messages: &prefix_messages,
         compaction_cut: args.from,
         total_removable_bytes: args.base_removed_bytes,

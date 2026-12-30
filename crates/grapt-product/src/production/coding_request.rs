@@ -8,7 +8,7 @@ use grapt_session::inbox::operation_mail::OperationMailBatch;
 pub(super) mod mail;
 pub(super) mod provider_request;
 mod turn_context;
-use turn_context::{Live, Pending};
+use turn_context::Live;
 
 struct CodingInput {
     input: Vec<grapt_provider::CodexInputItem>,
@@ -48,6 +48,7 @@ impl ProductPlan {
         step: StepNumber,
         recovery: Result<Option<DurableRecovery>, PlanRefusal>,
     ) -> Result<PlannedAttempt, PlanRefusal> {
+        self.prompt_context.pending = None;
         let target = self.route.issue_target()?;
         self.admission.diagnosis.retarget(&target);
         match self.prepare_coding_request(step, &target, recovery) {
@@ -131,7 +132,8 @@ impl ProductPlan {
             self.request_tools(lens, instructions, catalog, &mut excluded)?;
         let muse_reasoning = self.sync_active_lens(&compiled_lens, target, &tools);
         let web_search = self.offered_web_search();
-        let epochs = matches!(&self.context, PlanContext::Durable(_))
+        let epochs = self.prompt_context.instructions.is_some()
+            && matches!(&self.context, PlanContext::Durable(_))
             && (!self.route.family.is_anthropic()
                 || grapt_provider::supports_anthropic_system_updates(target.model_ref()));
         let live = epochs
@@ -206,6 +208,9 @@ impl ProductPlan {
             epochs,
             force_reasoning_content,
         })?;
+        // A fresh session has no compaction identity. Losing an existing
+        // identity during finalization, however, means history is partial.
+        let had_identity = context.is_some();
         let prepared = self.finalize_coding_request(
             step,
             target,
@@ -214,8 +219,8 @@ impl ProductPlan {
             context,
             trailing_effort,
         )?;
-        if let Some(pending) = pending {
-            self.record_turn_context(pending)?;
+        if !had_identity || prepared.context.is_some() {
+            self.prompt_context.pending = pending;
         }
         Ok(prepared)
     }
@@ -245,9 +250,9 @@ impl ProductPlan {
         if !epochs {
             // Current-prefix routes and legacy signatures never read or
             // write epoch annotations. Keep their original placement.
-            let notices = self.prompt_context.notices.get_or_insert_with(|| {
-                instructions.map_or_else(Vec::new, |prepared| prepared.notices.clone())
-            });
+            let notices = self
+                .prompt_context
+                .standing_notices(instructions.map_or(&[], |prepared| prepared.notices.as_slice()));
             input.extend(notices.iter().cloned());
             if legacy {
                 input.extend(continuity);
@@ -283,6 +288,7 @@ impl ProductPlan {
             turn_end: offset + turn_end + turn_context.len(),
             shortened_retained_users: shift(indices.shortened_retained_users),
             provenance: crate::context_projection::Provenance {
+                turn_annotations: shift_past_turn(indices.turn_annotations),
                 failed: shift(indices.trimmable_failed_users),
                 retained: shift(indices.retained_users),
                 mail: shift_past_turn(indices.mail),

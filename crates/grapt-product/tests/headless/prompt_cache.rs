@@ -610,6 +610,13 @@ fn annotation_journey(family: &str) -> Result<(), Box<dyn std::error::Error>> {
         assert_extends(&bodies[5], &bodies[6], family);
     }
     child.stop_cleanly(&root)?;
+    if family == "openai-responses" {
+        let (_, anchors) = notice_rows(&root, &session)?;
+        assert_eq!(
+            anchors, 6,
+            "manual compaction preview must not anchor the prompt twice"
+        );
+    }
     Ok(())
 }
 
@@ -619,7 +626,6 @@ fn configure_annotations(
     model: &str,
     router: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use serde_json::{json as value, Value};
     if family == "anthropic" {
         anthropic_epochs::prepare_epoch_root(root, model)?;
     } else {
@@ -634,6 +640,14 @@ fn configure_annotations(
     let broken = root.join(".agents/skills/broken");
     fs::create_dir_all(&broken)?;
     fs::write(broken.join("SKILL.md"), "---\ndescription: [broken\n---\n")?;
+    annotation_hooks(root, true)
+}
+
+pub(super) fn annotation_hooks(
+    root: &Path,
+    submit: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use serde_json::{json as value, Value};
     let profile = root.join("grapt.jsonc");
     let mut config: Value = serde_json::from_slice(&fs::read(&profile)?)?;
     let script = r#"import json, sys, pathlib
@@ -644,7 +658,10 @@ if json.load(sys.stdin)['hook_event_name'] == 'UserPromptSubmit':
     note = 'submit-marker-' + str(len(p.read_text()))
 print(json.dumps({'hookSpecificOutput': {'additionalContext':note}}))"#;
     config["hook_commands"] = value!({"note":{"command":[lifecycle_hooks::python()?, "-I", "-c", script, root.join("count")]}});
-    config["hooks"] = value!({"SessionStart":["note"], "UserPromptSubmit":["note"]});
+    config["hooks"] = value!({"SessionStart":["note"]});
+    if submit {
+        config["hooks"]["UserPromptSubmit"] = value!(["note"]);
+    }
     fs::write(profile, config.to_string())?;
     Ok(())
 }
@@ -677,6 +694,21 @@ fn assert_anchored_bodies(
 
 // Live diagnostics reset on restart. Compare the provider's durable input
 // fingerprints across that boundary, including Anthropic's rolling markers.
+pub(super) fn notice_rows(root: &Path, session: &str) -> rusqlite::Result<(i64, i64)> {
+    let db = rusqlite::Connection::open_with_flags(
+        root.join("database.sqlite3"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )?;
+    db.query_row(
+        "SELECT COUNT(*) FILTER (WHERE json_extract(data, '$.kind') = 'mcp-unavailable'),
+                    COUNT(*) FILTER (WHERE json_extract(data, '$.kind') = 'turn-context')
+             FROM event WHERE aggregate_family = 'session' AND aggregate_id = ?1
+             AND type = 'session.notice.recorded.1'",
+        [session],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )
+}
+
 fn assert_anchored_fingerprints(
     root: &Path,
     session: &str,

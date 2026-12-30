@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 
 use crate::history::OWNED_KINDS;
+use crate::notice::turn_context;
 use grapt_store::artifact::FilesystemArtifactStore;
 use grapt_store::purge::NamedDigests;
 use grapt_store::{AggregateId, AppendInput, Appended, EventStore, Projector, WriteError};
@@ -259,19 +260,12 @@ pub fn fork_session_before_call_at_location(
     )
 }
 
-fn fork_at(
-    store: &mut EventStore,
+fn select_fork_rows(
+    store: &EventStore,
     authorities: &DeterministicAuthorities<'_>,
     parent: &SessionId,
     through: ForkThrough,
-    placement: Option<&LocationRef>,
-    projectors: &mut [&mut dyn Projector],
-) -> Result<SessionForked, SessionLifecycleError> {
-    fork_source::check_record(store, parent)?;
-    let seed = parent_seed(store, parent)?;
-    let parent_record = SessionStore::over(store)
-        .record(parent)
-        .map_err(|error| SessionLifecycleError::Corrupt(error.to_string()))?;
+) -> Result<(i64, Vec<CopiedRow>), SessionLifecycleError> {
     let selected = matches!(through, ForkThrough::Selected(_));
     let (start, parent_seq) = match through {
         ForkThrough::Selected(seq) => (None, fork_source::cutoff(store, parent, seq)?),
@@ -289,7 +283,26 @@ fn fork_at(
     if selected {
         fork_source::require_settled(parent, &rows)?;
     }
-    let mut rows = fork_mail::materialize(store, authorities, parent, rows)?;
+    Ok((
+        parent_seq,
+        fork_mail::materialize(store, authorities, parent, rows)?,
+    ))
+}
+
+fn fork_at(
+    store: &mut EventStore,
+    authorities: &DeterministicAuthorities<'_>,
+    parent: &SessionId,
+    through: ForkThrough,
+    placement: Option<&LocationRef>,
+    projectors: &mut [&mut dyn Projector],
+) -> Result<SessionForked, SessionLifecycleError> {
+    fork_source::check_record(store, parent)?;
+    let seed = parent_seed(store, parent)?;
+    let parent_record = SessionStore::over(store)
+        .record(parent)
+        .map_err(|error| SessionLifecycleError::Corrupt(error.to_string()))?;
+    let (parent_seq, mut rows) = select_fork_rows(store, authorities, parent, through)?;
     let session = minted_session(authorities)?;
     let created_ms = authorities.now().as_millis();
     let effective_placement = placement.unwrap_or(&parent_record.placement);
@@ -345,7 +358,15 @@ fn fork_at(
         },
         &mut [&mut projector],
     )?)?;
-    for row in &rows {
+    let mut prompts = HashMap::new();
+    let mut copied_rows = 0;
+    for row in &mut rows {
+        if row.kind == "session.notice.recorded"
+            && !turn_context::remap(&mut row.data, parent, &session, &prompts)
+                .map_err(|error| SessionLifecycleError::Corrupt(error.to_string()))?
+        {
+            continue;
+        }
         last = committed(EventStore::append_within(
             &tx,
             AppendInput {
@@ -359,13 +380,17 @@ fn fork_at(
             },
             projectors,
         )?)?;
+        if row.kind == "session.input.promoted" {
+            prompts.insert(row.seq, last);
+        }
+        copied_rows += 1;
     }
     tx.commit()?.discard();
     store.remember_creation(&session, EventSeq::new(last));
     Ok(SessionForked {
         session,
         parent: parent.clone(),
-        copied_rows: rows.len(),
+        copied_rows,
     })
 }
 
@@ -560,11 +585,12 @@ fn fork_rows(
     });
     // `rtrim` strips the numeric version, leaving `name.`; the kind matches by
     // name at any version.
+    let anchor = turn_context::predicate();
     let mut statement = store.connection().prepare(&format!(
         "SELECT seq, created, CASE WHEN length(CAST(type AS BLOB)) <= 256 THEN type END,
                 CASE WHEN length(CAST(data AS BLOB)) <= ?6 THEN data END FROM event
          WHERE aggregate_family = 'session' AND aggregate_id = ?1
-           AND rtrim(type, '0123456789') IN (SELECT value || '.' FROM json_each(?3))
+           AND (rtrim(type, '0123456789') IN (SELECT value || '.' FROM json_each(?3)) OR ({anchor}))
            AND (rtrim(type, '0123456789') IN (SELECT value || '.' FROM json_each(?4)) OR (seq <= ?5 AND {visible} {window}))
          ORDER BY seq LIMIT ?2",
     ))?;

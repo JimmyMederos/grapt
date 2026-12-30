@@ -25,6 +25,8 @@ pub(crate) enum ContextTrimError {
 /// steers and the current input are in none of them, whatever they contain.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Provenance {
+    /// Annotations belong to their prompt, regardless of wire role.
+    pub(crate) turn_annotations: BTreeSet<usize>,
     /// Proven failed historical user inputs (`compaction-failed`).
     pub(crate) failed: BTreeSet<usize>,
     /// Retained objectives: the users a compaction kept, or where none
@@ -59,6 +61,7 @@ impl Provenance {
     pub(crate) fn moved(&self, to: impl Fn(usize) -> Option<usize>) -> Self {
         let each = |set: &BTreeSet<usize>| set.iter().filter_map(|at| to(*at)).collect();
         Self {
+            turn_annotations: each(&self.turn_annotations),
             failed: each(&self.failed),
             retained: each(&self.retained),
             mail: each(&self.mail),
@@ -83,7 +86,8 @@ impl Provenance {
         end: usize,
     ) -> Option<usize> {
         let is_eligible = |at: usize| {
-            !self.mail.contains(&at)
+            !self.turn_annotations.contains(&at)
+                && !self.mail.contains(&at)
                 && !self.recorded.contains(&at)
                 && !self.generated_prefix.contains(&at)
         };
@@ -357,6 +361,7 @@ fn complete_candidates(
     let mut users: Vec<_> = (history_start..protected_from)
         .filter(|index| {
             is_user(&rows[*index])
+                && !provenance.turn_annotations.contains(index)
                 && !provenance.recorded.contains(index)
                 && !provenance.generated_prefix.contains(index)
         })
@@ -446,14 +451,13 @@ fn primary_exchange_range(
     provenance: &Provenance,
 ) -> Option<(usize, usize)> {
     let primary = provenance.primary_objective(rows, history_start, end)?;
-    let resp_start = primary + 1;
-    if resp_start >= end {
-        return None;
-    }
+    let resp_start = (primary + 1..end).find(|at| !provenance.turn_annotations.contains(at))?;
     let resp_end = (resp_start..end)
         .find(|index| {
             provenance.generated_prefix.contains(index)
-                || (is_user(&rows[*index]) && !provenance.recorded.contains(index))
+                || (is_user(&rows[*index])
+                    && !provenance.turn_annotations.contains(index)
+                    && !provenance.recorded.contains(index))
         })
         .unwrap_or(end);
     complete_exchange(rows, resp_start..resp_end, provenance, true)
@@ -622,10 +626,14 @@ fn complete_exchange(
         return false;
     }
     let recorded = provenance.recorded.range(range.clone()).next().is_some();
+    let start = range.start;
     let items = &rows[range];
     let mut calls = BTreeSet::new();
     let mut outputs = BTreeSet::new();
-    for item in items {
+    for (offset, item) in items.iter().enumerate() {
+        if provenance.turn_annotations.contains(&(start + offset)) {
+            continue;
+        }
         match item {
             CodexInputItem::Message(InputMessage {
                 role: MessageRole::System,
@@ -1619,6 +1627,57 @@ mod tests {
                 is_error,
             },
         ])
+    }
+
+    #[test]
+    fn trim_and_floor_keep_prompts_with_their_annotations() -> TestResult {
+        use MessageRole::{System, User};
+        let model = crate::production::tests::projection_target()?;
+        let mut rows = vec![
+            message(System, "instructions"),
+            message(User, "objective"),
+            message(User, "start hook"),
+            message(User, "continuity"),
+        ];
+        rows.extend(tool_exchange("call_first", &"x".repeat(30000), false)?);
+        rows.extend([
+            message(User, "later prompt"),
+            message(System, "standing warning"),
+            message(User, "later hook"),
+        ]);
+        rows.extend(tool_exchange("call_second", &"y".repeat(30000), false)?);
+        rows.extend([message(User, "current"), message(User, "current hook")]);
+        let provenance = Provenance {
+            turn_annotations: BTreeSet::from([2, 3, 8, 9, 14]),
+            ..Provenance::default()
+        };
+        assert_eq!(complete_candidates(&rows, 1, 13, &provenance), [(7, 13)]);
+        assert_eq!(
+            primary_exchange_range(&rows, 1, 13, &provenance),
+            Some((4, 7))
+        );
+        let mut base = request(model.model_ref(), rows);
+        let encoding = grapt_provider::RequestEncoding::default();
+        let minimum = floor(&base, 1, 13, &provenance, "trimmed", &encoding)?;
+        let limit = encoding.estimate(&base)?.saturating_sub(50000);
+        trim_beside(
+            &mut base,
+            (1, 13, 0),
+            &provenance,
+            "trimmed",
+            &encoding,
+            limit,
+        )?
+        .ok_or("trim refused")?;
+        for kept in [input(&minimum), input(&base)] {
+            for text in ["start hook", "continuity", "current", "current hook"] {
+                assert!(kept.contains(&message(User, text)));
+            }
+            assert!(!kept.contains(&message(User, "later prompt")));
+            assert!(!kept.contains(&message(System, "standing warning")));
+            assert!(!kept.contains(&message(User, "later hook")));
+        }
+        Ok(())
     }
 
     fn check_primary_exchange_trim(preserved: bool) -> TestResult {

@@ -1271,3 +1271,71 @@ fn a_fork_of_a_fork_never_opens_its_window_on_an_inherited_steer(
     }
     Ok(())
 }
+
+#[test]
+fn fork_remaps_visible_turn_notes_after_undo_without_continuity(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use crate::notice::turn_context::{self, Continuity, TurnDelta, Window};
+    use grapt_store::event::session_revert::{encode, RevertCommittedFact};
+    let mut store = EventStore::open_in_memory()?;
+    let ids = CountingIds::default();
+    let auth = DeterministicAuthorities::new(&FixedClock(42), &ids);
+    let parent = create_session(
+        &mut store,
+        &auth,
+        &seed()?,
+        &mut [&mut SessionListProjector],
+    )?
+    .session;
+    for (id, label) in [("msg_keep", "keep"), ("msg_undo", "drop")] {
+        prompt(&mut store, &auth, &parent, id, label, "queue")?;
+        let seq = u64::try_from(session_seq(store.connection(), &parent)?)?;
+        turn_context::record(
+            &mut store,
+            &auth,
+            &parent,
+            EventSeq::new(seq),
+            TurnDelta {
+                prompt_submit: Some(label.to_owned()),
+                continuity: Some(Continuity::of("private")),
+                ..TurnDelta::default()
+            },
+        )?;
+    }
+    let cut = RevertCommittedFact::new(parent.clone(), "msg_undo".parse()?);
+    append_row(
+        &mut store,
+        &auth,
+        &parent,
+        "session.revert.committed",
+        1,
+        encode(&cut),
+    )?;
+    let child = fork_session(&mut store, &auth, &parent, &mut [])?.session;
+    for session in [&parent, &child] {
+        let first = rows_of(&store, session, "session.input.promoted.1")?[0].0;
+        let mut anchors = Vec::new();
+        turn_context::visit(
+            store.connection(),
+            session,
+            Window::Active(u64::MAX),
+            |prompt, delta| {
+                anchors.push((
+                    prompt.value(),
+                    delta.prompt_submit,
+                    delta.continuity.is_some(),
+                ));
+                Ok::<_, crate::notice::NoticeError>(())
+            },
+        )?;
+        assert_eq!(
+            anchors,
+            [(
+                u64::try_from(first)?,
+                Some("keep".to_owned()),
+                session == &parent
+            )]
+        );
+    }
+    Ok(())
+}

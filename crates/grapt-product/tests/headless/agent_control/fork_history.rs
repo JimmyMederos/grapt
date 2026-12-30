@@ -46,6 +46,9 @@ pub(super) fn case(seeds: usize, model: Option<&str>, change_instructions: bool)
     ));
     let _cleanup = terminal_coordination::RootCleanup(root.clone());
     prepare_fork_root(&root, model, change_instructions);
+    if model == Some("claude-haiku-5-5") && !change_instructions {
+        assert!(prompt_cache::annotation_hooks(&root, false).is_ok());
+    }
     let vertex = model.filter(|model| provider_for_model(model) == "google-vertex-anthropic");
     let (provider, mut product, mut address) = start_provider(&root, vertex);
     let _approver = approval::Attachment::open(address, "*");
@@ -71,6 +74,11 @@ pub(super) fn case(seeds: usize, model: Option<&str>, change_instructions: bool)
     let bodies = locked(&provider.bodies).clone();
     if !change_instructions {
         assert_fork_prefix(&bodies, &children[1], &parent);
+        if model == Some("claude-haiku-5-5") {
+            assert!(bodies
+                .iter()
+                .all(|body| body.matches("session-marker").count() == 1));
+        }
     }
     if vertex.is_some() {
         assert!(bodies.iter().any(|body| body.contains("vertex-2023-10-16")));

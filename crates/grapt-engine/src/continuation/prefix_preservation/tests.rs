@@ -127,6 +127,38 @@ fn fold_assistant(
     Ok(msg)
 }
 
+#[test]
+fn annotations_use_prefix_budget_without_reducing_compacted_history(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let rows = [
+        (Some(1), msg(MessageRole::User, "task")),
+        (Some(1), msg(MessageRole::System, &"a".repeat(3000))),
+        (Some(1), msg(MessageRole::User, "hook")),
+        (Some(3), CodexInputItem::AssistantResponseStart),
+        (Some(3), msg(MessageRole::Assistant, "done")),
+    ];
+    let mut input = PrefixPlanInput {
+        positioned: &rows,
+        turn_annotations: &std::collections::BTreeSet::from([1, 2]),
+        messages: &[fold_assistant("msg_end", 2, 3, Some(4))?],
+        compaction_cut: 20,
+        total_removable_bytes: 3500,
+        governing_objective_seq: 1,
+        current_seq: 20,
+        prior_prefix_cap: None,
+        target: None,
+        budget: PrefixBudget::for_window(128_000, None),
+    };
+    let plan = plan_preserved_prefix(&input)?;
+    let candidate = plan.candidates.last().ok_or("lost warm exchange")?;
+    assert_eq!(candidate.item_count, rows.len());
+    assert!(candidate.bytes >= 3000);
+    assert!(candidate.kept_removable_bytes < 3000);
+    input.budget.max_bytes = candidate.bytes - 1;
+    assert!(plan_preserved_prefix(&input)?.candidates.is_empty());
+    Ok(())
+}
+
 fn plan_with(
     positioned: &[(Option<u64>, CodexInputItem)],
     messages: &[AssistantMessage],
@@ -135,6 +167,7 @@ fn plan_with(
 ) -> Result<PreservedPrefixPlan, String> {
     plan_preserved_prefix(&PrefixPlanInput {
         positioned,
+        turn_annotations: &Default::default(),
         messages,
         compaction_cut: 20,
         total_removable_bytes: 3_500,
