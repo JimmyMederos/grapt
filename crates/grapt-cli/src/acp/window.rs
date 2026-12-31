@@ -85,6 +85,9 @@ pub(super) type Seen<'a> = Pin<Box<dyn Future<Output = ()> + Send + 'a>>;
 /// whichever stream holds its window.
 pub(super) trait Follow: Send + Sync {
     fn see<'a>(&'a mut self, event: &'a AdvisoryEvent) -> Seen<'a>;
+    /// Background work `event` shows to have ended, which any stream that
+    /// holds the window tells of. [`Self::see`] does as much itself.
+    fn work<'a>(&'a mut self, event: &'a AdvisoryEvent) -> Seen<'a>;
     /// Whether a woken turn is running or may be about to, as far as the
     /// events seen tell: none that follow may be missed.
     fn following(&self) -> bool;
@@ -510,6 +513,13 @@ impl Lending {
     pub(super) async fn see(&mut self, event: &AdvisoryEvent) {
         if let Some(follower) = self.follower() {
             follower.see(event).await;
+        }
+    }
+
+    /// [`Follow::work`] while the prompt's stream holds the window.
+    pub(super) async fn work(&mut self, event: &AdvisoryEvent) {
+        if let Some(follower) = self.follower() {
+            follower.work(event).await;
         }
     }
 

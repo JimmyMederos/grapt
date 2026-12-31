@@ -116,7 +116,10 @@ pub(super) async fn hand_over(
     loop {
         match timeout_at(deadline, events.next()).await {
             Ok(Ok(event)) if admission(&event) => return true,
-            Ok(Ok(_)) => {}
+            // Of work that ended, all that a broken `woken` did not tell.
+            Ok(Ok(event)) => {
+                let _told = timeout_at(deadline, lending.work(&event)).await;
+            }
             Ok(Err(_)) | Err(_) => {
                 lending.missed();
                 return false;

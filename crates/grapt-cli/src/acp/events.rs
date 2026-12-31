@@ -459,7 +459,12 @@ impl AcpService {
                 }
                 Err(error) => return Err(remote(error)),
             };
-            if event.session_id() != Some(&state.id) {
+            // A turn this one waits behind is shown its own events below.
+            let own = event.session_id() == Some(&state.id);
+            if prompt.started || !own {
+                lending.work(&event).await;
+            }
+            if !own {
                 continue;
             }
             prompt.quiet_rebinds = 0;
@@ -681,11 +686,16 @@ impl AcpService {
         state: &AttachedSession,
         update: Value,
     ) -> Result<Ready<'_>, RpcFault> {
-        let peer = self.peer()?;
-        let update = super::tool_output::bounded(state.id.as_str(), update, peer.frame_limit())?;
+        let limit = self.peer()?.frame_limit();
+        let update = super::tool_output::bounded(state.id.as_str(), update, limit)?;
         let params = json!({"sessionId": state.id.as_str(), "update": update});
-        let slot = peer.reserve().await.map_err(undelivered)?;
+        let slot = self.room().await?;
         Ok(Ready { slot, params })
+    }
+
+    /// Room for one notification, once the writer has it.
+    async fn room(&self) -> Result<super::peer::Slot<'_>, RpcFault> {
+        self.peer()?.reserve().await.map_err(undelivered)
     }
 }
 

@@ -48,13 +48,15 @@ fn acp_declines_user_input_and_accepts_the_next_prompt() -> TestResult {
 }
 
 /// Each command left running ends once the prompt that started it was answered.
-/// The first turn it wakes edits with approval; the second is cancelled.
+/// The first turn it wakes edits with approval; the second is cancelled. Then
+/// a helper ends, during the prompt that started it or after. The client asked
+/// to be told as each of them, and each woken turn, is over.
 #[cfg(unix)]
 #[test]
 fn acp_shows_approves_and_cancels_the_turns_its_session_was_woken_for() -> TestResult {
-    let first = ["first", "turn1", "edit1", "after_write"];
-    let script = [first, ["second", "turn1", "edit2", "turn2"]].concat();
-    assert_eq!(exercise("acp home", &[], &script)?.len(), script.len());
+    let first = ["first", "turn1", "edit1", "after_write", "second"];
+    let script = [first, ["turn1", "edit2", "turn2", "spawn", "turn2"]].concat();
+    assert!(exercise("acp home", &[], &script)?.len() >= script.len());
     Ok(())
 }
 

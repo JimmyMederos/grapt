@@ -14,7 +14,9 @@ use super::client_slot::{ClientSlot, ReconnectPolicy};
 use super::peer::{AcpConnectionError, Peer};
 use super::session_state::{AttachedSession, RegisteredMcp};
 use super::timing;
-use super::wire::{RpcFault, ACP_PROTOCOL_VERSION};
+use super::wire::{
+    RpcFault, ACP_PROTOCOL_VERSION, BACKGROUND_EVENTS, BACKGROUND_TURN_ENDED, BACKGROUND_WORK_ENDED,
+};
 use crate::ApiClient;
 
 #[derive(Debug)]
@@ -38,6 +40,8 @@ pub(crate) struct AcpService {
 #[derive(Debug, Clone, Copy)]
 struct ClientCapabilities {
     write_text_file: bool,
+    /// Whether it takes the notifications [`BACKGROUND_EVENTS`] adds.
+    background_events: bool,
 }
 
 impl AcpService {
@@ -170,6 +174,11 @@ impl AcpService {
             .and_then(|value| value.get("writeTextFile"))
             .and_then(Value::as_bool)
             == Some(true);
+        let background_events = request
+            .client_capabilities
+            .get("_meta")
+            .and_then(|value| value.get(BACKGROUND_EVENTS))
+            == Some(&Value::Bool(true));
         if self
             .initialized
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
@@ -180,7 +189,10 @@ impl AcpService {
             ));
         }
         self.client_capabilities
-            .set(ClientCapabilities { write_text_file })
+            .set(ClientCapabilities {
+                write_text_file,
+                background_events,
+            })
             .map_err(|_| RpcFault::internal("client capabilities were already bound"))?;
 
         Ok(json!({
@@ -201,7 +213,13 @@ impl AcpService {
                     "fork": {},
                     "list": {},
                     "resume": {}
-                }
+                },
+                // Sent only to a client that asks, by the same name set to
+                // `true` in its own capabilities' `_meta`.
+                "_meta": {(BACKGROUND_EVENTS): {
+                    "version": 1,
+                    "notifications": [BACKGROUND_TURN_ENDED, BACKGROUND_WORK_ENDED]
+                }}
             },
             "authMethods": [],
             "agentInfo": {"name": "Grapt", "version": grapt_types::RELEASE_VERSION}
@@ -247,5 +265,12 @@ impl AcpService {
         self.client_capabilities
             .get()
             .is_some_and(|capabilities| capabilities.write_text_file)
+    }
+
+    /// Whether the client asked to be told of background turns and work.
+    pub(super) fn tells_background(&self) -> bool {
+        self.client_capabilities
+            .get()
+            .is_some_and(|capabilities| capabilities.background_events)
     }
 }

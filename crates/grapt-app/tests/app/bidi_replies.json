@@ -36,6 +36,10 @@
       "status": 200,
       "body": "data: {\"type\":\"response.output_text.delta\",\"item_id\":\"c\",\"delta\":\"write-done\"}\n\ndata: {\"type\":\"response.output_text.done\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{}}\n\n"
     },
+    "spawn": {
+      "status": 200,
+      "body": "data: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"function_call\",\"id\":\"h1\",\"call_id\":\"call_spawn\",\"name\":\"spawn_agent\"}}\n\ndata: {\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"h1\",\"delta\":\"{\\\"task_name\\\": \\\"reader\\\", \\\"message\\\": \\\"look around\\\", \\\"fork_turns\\\": \\\"none\\\", \\\"agent_type\\\": \\\"default\\\"}\"}\n\ndata: {\"type\":\"response.function_call_arguments.done\",\"item_id\":\"h1\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{}}\n\n"
+    },
     "write2": {
       "status": 200,
       "body": "data: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"function_call\",\"id\":\"i2\",\"call_id\":\"call_w2\",\"name\":\"write\"}}\n\ndata: {\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"i2\",\"delta\":\"{\\\"path\\\":\\\"aborted.txt\\\",\\\"content\\\":\\\"no\\\"}\"}\n\ndata: {\"type\":\"response.function_call_arguments.done\",\"item_id\":\"i2\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{}}\n\n"
@@ -63,7 +67,7 @@
   ],
   "acp home": [
     {
-      "send": {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{}}},
+      "send": {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{"_meta":{"grapt/backgroundEvents":true}}}},
       "until": {"/id":1}, "expect": {"/error":null}
     },
     {
@@ -75,7 +79,11 @@
       "insert": "/params/sessionId", "until": {"/id":3}, "expect": {"/result/stopReason":"end_turn","/error":null}
     },
     {
-      "send": null, "touch": "go1", "until": {"/method":"session/request_permission"}, "expect": {"/params/toolCall/toolCallId":"call_w1"}, "capture": "/id",
+      "send": null, "touch": "go1", "until": {"/method":"_grapt/background_work_ended"},
+      "expect": {"/params/kind":"command","/params/status":"exited","/params/exitCode":0}
+    },
+    {
+      "send": null, "until": {"/method":"session/request_permission"}, "expect": {"/params/toolCall/toolCallId":"call_w1"}, "capture": "/id",
       "seen": {"/params/update/sessionUpdate":"tool_call","/params/update/toolCallId":"call_w1"}
     },
     {
@@ -84,20 +92,44 @@
       "seen": {"/params/update/toolCallId":"call_w1","/params/update/status":"completed"}, "file": ["approved.grapt.json","ok"], "capture": "/params/sessionId"
     },
     {
+      "send": null, "until": {"/method":"_grapt/background_turn_ended"}, "expect": {"/params/stopReason":"end_turn","/params/error":null}
+    },
+    {
       "send": {"jsonrpc":"2.0","id":4,"method":"session/prompt","params":{"sessionId":null,"prompt":[{"type":"text","text":"Once more"}]}},
       "insert": "/params/sessionId", "until": {"/id":4}, "expect": {"/result/stopReason":"end_turn","/error":null}
     },
     {
-      "send": null, "touch": "go2", "until": {"/method":"session/request_permission"}, "expect": {"/params/toolCall/toolCallId":"call_w2"}, "capture": "/params/sessionId"
+      "send": null, "touch": "go2", "until": {"/method":"_grapt/background_work_ended"},
+      "expect": {"/params/kind":"command","/params/status":"exited","/params/exitCode":0}
+    },
+    {
+      "send": null, "until": {"/method":"session/request_permission"}, "expect": {"/params/toolCall/toolCallId":"call_w2"}, "capture": "/params/sessionId"
     },
     {
       "send": {"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":null}},
       "insert": "/params/sessionId", "until": {"/params/update/toolCallId":"call_w2","/params/update/status":"failed"}, "expect": {}, "capture": "/params/sessionId"
     },
     {
+      "send": null, "until": {"/method":"_grapt/background_turn_ended"}, "expect": {"/params/stopReason":"cancelled","/params/error":null}
+    },
+    {
       "send": {"jsonrpc":"2.0","id":5,"method":"session/prompt","params":{"sessionId":null,"prompt":[{"type":"text","text":"Continue"}]}},
       "insert": "/params/sessionId", "until": {"/id":5}, "expect": {"/result/stopReason":"end_turn","/error":null},
       "seen": {"/params/update/content/text":"turn-two-reply"}, "file": ["aborted.grapt.json","old"]
+    },
+    {
+      "send": {"jsonrpc":"2.0","id":6,"method":"session/prompt","params":{"sessionId":null,"prompt":[{"type":"text","text":"Ask a helper"}]}},
+      "insert": "/params/sessionId", "until": {"/method":"session/request_permission"},
+      "expect": {"/params/toolCall/toolCallId":"call_spawn"}, "capture": "/id"
+    },
+    {
+      "send": {"jsonrpc":"2.0","id":null,"result":{"outcome":{"outcome":"selected","optionId":"once"}}},
+      "insert": "/id", "until": {"/method":"_grapt/background_work_ended"},
+      "expect": {"/params/kind":"helper","/params/status":"completed","/params/exitCode":null}, "capture": "/params/sessionId"
+    },
+    {
+      "send": {"jsonrpc":"2.0","id":7,"method":"session/close","params":{"sessionId":null}},
+      "insert": "/params/sessionId", "until": {"/id":7}, "expect": {"/error":null}
     }
   ],
   "run": [

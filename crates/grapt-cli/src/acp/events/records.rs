@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 use grapt_client::api::route;
 use grapt_client::transport::WireRequest;
+use grapt_types::SessionId;
 use serde_json::{json, Map, Value};
 
 use crate::acp::session_state::AttachedSession;
@@ -158,7 +159,12 @@ pub(in crate::acp) fn opens_turn(row: &Value) -> bool {
 
 /// The newest page of `state`'s durable history, newest first.
 pub(in crate::acp) fn newest_history(state: &AttachedSession) -> Result<WireRequest, RpcFault> {
-    Ok(route::history(&state.id)
+    newest_of(&state.id)
+}
+
+/// The same of any Session's.
+pub(super) fn newest_of(session: &SessionId) -> Result<WireRequest, RpcFault> {
+    Ok(route::history(session)
         .map_err(remote)?
         .with_query("order", "desc")
         .with_query("limit", "50"))
