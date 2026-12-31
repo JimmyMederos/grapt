@@ -1,5 +1,5 @@
 //! A failed oversized input never blocks later short inputs, through the
-//! shipped process: under a 58K window a 16,006-byte input fails, and short
+//! shipped process: under a 60K window a 16,006-byte input fails, and short
 //! follow-ups reach the provider without it, after a manual compact and after
 //! a restart, with the omitted input named and kept in durable history.
 use super::*;
@@ -8,7 +8,7 @@ impl Journey {
     fn constrained(label: &str, scripts: Vec<Script>) -> Self {
         let root = root(label);
         prepare(&root, 120_000);
-        prepare_model_inventory(&root, 58_000);
+        prepare_model_inventory(&root, 60_000);
         set_compaction(&root, serde_json::json!({"server_side":false}));
         let provider = ProviderFixture::start(scripts);
         let mut child = spawn(&root, provider.address);

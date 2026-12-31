@@ -1,20 +1,25 @@
 //! The record a finished background command leaves its Session, and the one
 //! turn that record may start.
 
+use super::record_standing::Standing;
 use super::*;
 
 /// The `kind` in the metadata of a finished command's record.
 pub const SHELL_RECORD: &str = "shell_record";
 
-fn is_shell_record(input: &PendingInput) -> bool {
+/// Mail that opens no turn of its own: a finished command's record, or an
+/// answered question's.
+fn is_record(input: &PendingInput) -> bool {
     let metadata = input.metadata.as_ref();
-    metadata.is_some_and(|metadata| metadata["kind"] == SHELL_RECORD)
+    metadata.is_some_and(|metadata| {
+        metadata["kind"] == SHELL_RECORD || metadata["kind"] == QUESTION_RECORD
+    })
 }
 
-/// Steers first, then the queue. At an idle boundary a command's record comes
-/// last: it joins the turn a queued input opens.
+/// Steers first, then the queue. At an idle boundary such a record comes last:
+/// it joins the turn a queued input opens.
 pub(super) fn promotion_order(input: &PendingInput, scope: PromoteScope) -> (bool, bool, u64) {
-    let joins = scope == PromoteScope::InputAtIdle && is_shell_record(input);
+    let joins = scope == PromoteScope::InputAtIdle && is_record(input);
     (joins, input.delivery != DeliveryMode::Steer, input.seq)
 }
 
@@ -30,21 +35,6 @@ pub enum ShellWake {
     Due,
 }
 
-/// `?2` is the record and `?3` the event of its one wake. A prompt not taken
-/// yet, or taken but not running yet, is somebody's turn: it must not be
-/// joined by a wake that carries an earlier turn's limits.
-const STANDING: &str = "WITH last_run AS (SELECT seq, type FROM event
-         WHERE aggregate_family = 'session' AND aggregate_id = ?1
-           AND type IN ('session.execution.started.1', 'session.execution.succeeded.1',
-               'session.execution.failed.1', 'session.execution.interrupted.1')
-         ORDER BY seq DESC LIMIT 1)
-     SELECT EXISTS(SELECT 1 FROM session_pending WHERE session_id = ?1 AND id = ?2)
-         AND NOT EXISTS(SELECT 1 FROM event WHERE id = ?3),
-       EXISTS(SELECT 1 FROM session_pending WHERE session_id = ?1 AND input_type = 'user')
-         OR EXISTS(SELECT 1 FROM session_message WHERE session_id = ?1 AND type = 'user'
-             AND seq > COALESCE((SELECT seq FROM last_run), 0)),
-       (SELECT type FROM last_run)";
-
 fn wake_event(record: &MessageId) -> Result<EventId, InboxError> {
     format!("evt_shell_wake_{}", record.as_str())
         .parse()
@@ -56,16 +46,17 @@ fn standing(
     session: &SessionId,
     record: &MessageId,
 ) -> Result<ShellWake, InboxError> {
-    let event = wake_event(record)?;
-    let (unread, prompted, last): (bool, bool, Option<String>) = connection.query_row(
-        STANDING,
-        rusqlite::params![session.as_str(), record.as_str(), event.as_str()],
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-    )?;
-    Ok(match last.as_deref() {
-        _ if !unread => ShellWake::Settled,
+    let Standing {
+        unread,
+        woken,
+        queued,
+        taken,
+        last_run,
+    } = Standing::read(connection, session, record, &wake_event(record)?)?;
+    Ok(match last_run.as_deref() {
+        _ if !unread || woken => ShellWake::Settled,
         Some("session.execution.started.1") => ShellWake::Waits,
-        _ if prompted => ShellWake::Waits,
+        _ if queued || taken => ShellWake::Waits,
         Some("session.execution.succeeded.1") => ShellWake::Due,
         Some(_) | None => ShellWake::Settled,
     })
@@ -79,7 +70,7 @@ impl<S: InboxStore> Inbox<S> {
         let (steers, queued): (Vec<_>, Vec<_>) = pending
             .iter()
             .partition(|input| input.delivery == DeliveryMode::Steer);
-        Ok(!queued.is_empty() && steers.into_iter().all(is_shell_record))
+        Ok(!queued.is_empty() && steers.into_iter().all(is_record))
     }
 
     /// Whether `record`, admitted for a finished background command, starts a

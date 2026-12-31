@@ -555,7 +555,7 @@ impl Ui {
         running
             && self.session.failed_execution.is_none()
             && self.permissions.permission.is_none()
-            && !self.forms.input_band()
+            && !self.forms.holds_turn()
             && self.launch.readiness != crate::launch::Readiness::Paused
     }
 

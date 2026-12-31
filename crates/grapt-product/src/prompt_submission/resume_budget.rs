@@ -85,9 +85,11 @@ pub(super) const AGENT_RESULT: &str = "agent_result";
 
 /// The `kind` of the input that wakes a Session for a background command.
 pub(super) const SHELL_RESULT: &str = "shell_result";
-/// The `kind` of the record that command leaves. It is mail: it opens no turn
-/// and sets no limits, whichever turn reads it.
-pub(super) use grapt_session::inbox::SHELL_RECORD;
+/// The `kind` of the input that wakes a Session for its user's answer.
+pub(super) const QUESTION_RESULT: &str = "question_result";
+/// The `kind`s of the records a command and an answer leave. They are mail:
+/// they open no turn and set no limits, whichever turn reads them.
+pub(super) use grapt_session::inbox::{QUESTION_RECORD, SHELL_RECORD};
 
 /// The most turns helper and command results may start in a row. A turn that
 /// starts either and ends is woken by it, so without a prompt in between
@@ -140,7 +142,7 @@ impl Input {
     /// Whether the service started this turn to go on with the one before it.
     /// Its limits only restate that turn's.
     fn continues(&self) -> bool {
-        self.wakes() || self.kind() == Some("auto_resume")
+        self.wakes() || matches!(self.kind(), Some("auto_resume" | QUESTION_RESULT))
     }
 
     /// Whether a background result started this turn.
@@ -202,7 +204,7 @@ fn continued(connection: &Connection, session: &SessionId) -> rusqlite::Result<V
             metadata,
             queued: row.get(3)?,
         };
-        if input.kind() == Some(SHELL_RECORD) {
+        if matches!(input.kind(), Some(SHELL_RECORD | QUESTION_RECORD)) {
             continue;
         }
         if seq < run_after {
@@ -222,9 +224,11 @@ fn continued(connection: &Connection, session: &SessionId) -> rusqlite::Result<V
     Ok(found)
 }
 
-/// Refuse a wake once this many followed the last prompt.
+/// Refuse a wake once this many followed the last prompt or answer.
 fn refuse_runaway(inputs: &[Input]) -> Result<(), ContinuationRefusal> {
-    let since_prompt = inputs.iter().take_while(|input| input.continues());
+    let since_prompt = inputs
+        .iter()
+        .take_while(|input| input.continues() && input.kind() != Some(QUESTION_RESULT));
     let wakes = since_prompt.filter(|input| input.wakes());
     if wakes.count() >= MAX_WAKES {
         return Err(ContinuationRefusal::Wakes);

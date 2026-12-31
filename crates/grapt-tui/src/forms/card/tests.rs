@@ -8,6 +8,8 @@ use ratatui::{backend::TestBackend, layout::Position, Terminal};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
+mod waiting;
+
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 const OTHER: &str = "Other (type custom answer)...";
 
@@ -21,13 +23,15 @@ struct Card {
 
 impl Card {
     fn new(fields: Value) -> Result<Self> {
-        let form = json!({"data":{"id":"frm_card","sessionID":"ses_card","title":"Questions",
-            "metadata":{"kind":"request_user_input"},"fields":fields}});
-        let row = wire::decode_form(form.to_string().as_bytes())?;
+        let metadata = json!({"kind":"request_user_input"});
+        Self::of(vec![form("frm_card", &metadata, &fields)?])
+    }
+
+    fn of(rows: Vec<wire::FormRow>) -> Result<Self> {
         let mut ui = Ui::new(false);
         ui.input.composer.insert_str("KEPT DRAFT");
         let session = wire::session_id("ses_card")?;
-        ui.forms.update(Some(session), None, vec![row]);
+        ui.forms.update(Some(session), None, rows);
         let (backend, received, _ready) = crate::test_support::backend();
         let mut card = Self {
             ui,
@@ -94,6 +98,12 @@ impl Card {
             _ => None,
         })
     }
+}
+
+fn form(id: &str, metadata: &Value, fields: &Value) -> Result<wire::FormRow> {
+    let form = json!({"data":{"id":id,"sessionID":"ses_card","title":"Questions",
+        "metadata":metadata,"fields":fields}});
+    Ok(wire::decode_form(form.to_string().as_bytes())?)
 }
 
 fn field(key: &str, kind: &str, options: &[&str]) -> Value {

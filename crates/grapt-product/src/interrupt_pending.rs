@@ -363,9 +363,13 @@ impl ServerApplication {
         session: SessionId,
         mut fence: wake_custody::StopReservation,
     ) {
-        // The fence still holds admission, so no wake slips in first.
-        let held = self.hold_on_this_task(&session);
+        // The fence still holds admission, so no wake slips in first. The hold
+        // comes after the withdrawal: an answer that won lifts an earlier hold.
         let mut failures = Vec::new();
+        if let Err(reason) = self.withdraw_questions(&session) {
+            failures.push(wake_custody::StopFailure::Questions(reason));
+        }
+        let held = self.hold_on_this_task(&session);
         let permit = match fence.drained().await {
             Ok(permit) => Some(permit),
             Err(error) => {
@@ -383,6 +387,10 @@ impl ServerApplication {
             .any(|(active, _)| active == &session)
         {
             failures.push(wake_custody::StopFailure::ExecutionStillRunning);
+        }
+        // A call the stop cut short may have asked meanwhile.
+        if let Err(reason) = self.withdraw_questions(&session) {
+            failures.push(wake_custody::StopFailure::Questions(reason));
         }
         // Commands left running answer to the Session, whose turn may be long
         // over: any stop ends them too.

@@ -289,7 +289,10 @@ impl PromptDriver {
             self.auto_resume_principal.take(),
         ) {
             (Some(application), Some(principal)) => Some(tokio::task::spawn(async move {
-                super::prompt_submission::auto_resume::drive(application, principal).await;
+                let resuming = Arc::clone(&application);
+                super::prompt_submission::auto_resume::drive(resuming, principal.clone()).await;
+                // A resumed turn reads its answers itself.
+                application.wake_for_unread_answers(&principal).await;
             })),
             _ => None,
         }

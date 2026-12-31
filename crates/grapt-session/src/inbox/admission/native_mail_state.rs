@@ -196,6 +196,27 @@ pub(super) fn pause(
     append(tx, held, session, &event, &state, created_ms)
 }
 
+/// Lift a stop's hold for the user who has just settled a question, as a prompt
+/// of theirs would. `record` names what they settled.
+pub(super) fn release_for_answer(
+    tx: &GovernedTransaction<'_>,
+    held: &HeldWriters,
+    session: &SessionId,
+    record: &MessageId,
+    created_ms: i64,
+) -> Result<(), InboxError> {
+    let (_, mut state) = latest(tx, session)?;
+    if !state.held {
+        return Ok(());
+    }
+    state.held = false;
+    state.human_resumed = true;
+    let event: EventId = format!("evt_native_resume_{}", record.as_str())
+        .parse()
+        .map_err(|_| InboxError::PendingBound("native mail resume identity"))?;
+    append(tx, held, session, &event, &state, created_ms)
+}
+
 pub(super) fn admission_target(
     connection: &rusqlite::Connection,
     session: &SessionId,

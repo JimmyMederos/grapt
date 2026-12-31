@@ -21,6 +21,7 @@
 mod store;
 #[cfg(test)]
 mod tests;
+mod waiting;
 
 use std::collections::HashSet;
 
@@ -30,13 +31,14 @@ use grapt_types::{ClockAuthority, DeterministicAuthorities, SessionId};
 
 use self::store::{
     has_active_or_lost_subagent_child, has_ambiguous_process_loss_step,
-    has_pending_approval_or_form, has_unresolved_or_quarantined_attempt, interrupted_turn,
-    is_child_session, latest_human_input_seq,
+    has_unresolved_or_quarantined_attempt, interrupted_turn, is_child_session,
+    latest_human_input_seq,
 };
 pub use self::store::{
     list_runnable_after, load_row, synthetic_input_progress, synthetic_message_id, upsert_row,
     upsert_row_with_input, PendingRow, ResumeRowUpsert, ResumeState, StoredRow, SyntheticProgress,
 };
+use self::waiting::has_pending_approval_or_form;
 
 /// What [`enqueue_if_eligible`] decided for one interrupted session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -185,7 +187,7 @@ pub fn fence_pre_recovery_form_sessions(
     store: &mut EventStore,
     clock: &SystemClock,
 ) -> Result<HashSet<SessionId>, ResumeError> {
-    let sessions = store::collect_pre_recovery_form_sessions(store.connection())?;
+    let sessions = waiting::collect_pre_recovery_form_sessions(store.connection())?;
     if sessions.is_empty() {
         return Ok(sessions);
     }

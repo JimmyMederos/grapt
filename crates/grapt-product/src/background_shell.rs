@@ -260,6 +260,11 @@ impl ParkedShells {
         self.changed.send_replace(());
     }
 
+    /// Changes whenever [`Self::nudge`] is called.
+    pub(crate) fn changes(&self) -> watch::Receiver<()> {
+        self.changed.subscribe()
+    }
+
     /// Resolves once no command is parked.
     pub(crate) async fn empty(&self) {
         let mut changed = self.changed.subscribe();

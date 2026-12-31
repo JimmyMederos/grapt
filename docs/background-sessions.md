@@ -86,6 +86,17 @@ A helper agent, a command typed by the user and an ephemeral session have no
 background: their commands are stopped at the timeout, and the end of both
 output streams is reported.
 
+## Questions the assistant asks
+
+`request_user_input` does not hold the session: the turn goes on and may end
+with the question open. The answer or decline joins the next step of a running
+turn, or wakes an idle session once. A question stays open across a client
+disconnect and a service restart, and an answer given just before the service
+ended is delivered when it starts again. Interrupting the session withdraws its
+open questions. Of two clients that answer one question, the second is told of
+the conflict. A session keeps at most eight questions open.
+See [Assistant questions](guides/COMPOSER.md#assistant-questions).
+
 ## Managing checkouts in the native TUI
 
 Select the source session or project, then use:

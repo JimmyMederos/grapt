@@ -14,16 +14,27 @@ that narrowing the query can reveal more matches: each search scans at most
 
 ## Assistant questions
 
-When the assistant calls `request_user_input`, its questions open in the input
-band, one at a time. Click an option, or use Up/Down and press Enter to choose it.
+The assistant asks with `request_user_input` and keeps working. A row above the
+composer says how many questions are waiting; it takes neither the keys nor the
+running turn. Click it or press F6 to open them in the input band, one at a time.
+**Later** or Escape puts them back behind the row with your answers so far.
+
+Click an option, or use Up/Down and press Enter to choose it.
 A question that takes one answer then shows the next. For a question that allows
 several, a click or Space toggles each option, and Enter goes on. **Other** opens
 a line for your own answer; press Enter to keep it.
 
 **Back** and **Next**, or Shift+Tab and Tab, move between questions and keep every
-answer. **Submit**, or Enter on the last question, sends all answers and lets the
-assistant continue. **Decline** or Escape declines them. While you type your own
-answer, Escape returns to the options. A disconnected user leaves
-no live question to replay on reconnection. Headless and `run` sessions without
+answer. **Submit**, or Enter on the last question, sends all answers and
+**Decline** declines them. While you type your own answer, Escape returns to the
+options. What you send reaches the assistant at the next step of its turn, or
+starts one new turn if it is idle. A question stays open after its turn ends,
+when you disconnect and across a service restart. The assistant can withdraw it,
+and stopping the Session or rewinding past the question does too; an answer sent
+after that is refused.
+
+A helper agent, a session that is not saved and a script that calls the tool wait
+for the answer instead. Such a question opens at once, Escape declines it, and
+it ends with its call. Headless and `run` sessions without
 a person return `no_user_available` immediately so the assistant can continue
 with an assumption or explain what is blocked.

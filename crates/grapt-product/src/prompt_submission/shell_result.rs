@@ -279,7 +279,8 @@ impl ServerApplication {
     pub(super) async fn settle_background_shells(&self, session: &SessionId, succeeded: bool) {
         let parked = &self.coordination.parked_shells;
         if !parked.holds(session) {
-            return;
+            // An answer may wait for this turn to end.
+            return parked.nudge();
         }
         if succeeded {
             let (reader, target) = (self.clone(), session.clone());

@@ -7,12 +7,13 @@ use grapt_api::wire::{
 };
 use grapt_session::rewind::{self, RewindError};
 use grapt_store::gateway::GatewayError;
-use grapt_types::{DeterministicAuthorities, MessageId, SessionId};
+use grapt_types::{ClockAuthority, DeterministicAuthorities, MessageId, SessionId};
 use serde_json::{json, Value};
 use std::sync::Arc;
 
 use crate::application::{context, read_projection, ServerApplication};
 use crate::continuation;
+use crate::questions;
 use crate::wire_dto::{conflict, decode, invalid, unknown};
 
 fn lookup(application: &ServerApplication, session: &SessionId) -> Result<(), Error> {
@@ -115,6 +116,7 @@ impl ServerApplication {
             .ok_or_else(|| Error::InvalidRequest(invalid("rewind needs its preview tip")))?;
         let (clock, ids) = (Arc::clone(&self.clock), Arc::clone(&self.ids));
         let (owner, selected) = (session.clone(), before.clone());
+        let hub = Arc::clone(&self.hub);
         let (committed, prompt) = read_projection::blocking(|| {
             self.inbox_gateway().exclusive_blocking(move |inbox| {
                 continuation::require_resolved_effects(inbox.store(), &owner)
@@ -132,6 +134,7 @@ impl ServerApplication {
                     "tip":tip, "prompt":selection.prompt(),
                 }}))
                 .map_err(|error| Error::InvalidRequest(invalid(error)))?;
+                let cut = inbox.promoted_cursor(&owner, &selected);
                 let authorities = DeterministicAuthorities::new(&*clock, &*ids);
                 let committed = rewind::commit(
                     inbox.store_mut(),
@@ -140,6 +143,17 @@ impl ServerApplication {
                     &mut [&mut grapt_session::instruction::InstructionProjector],
                 )
                 .map_err(refusal)?;
+                // The conversation no longer asks these: an answer would be to
+                // nothing. The rewind stands even if one cannot be withdrawn.
+                let created_ms = clock.now().as_millis();
+                let withdrawn = cut.map_err(Into::into).and_then(|cut| {
+                    questions::withdraw_open_on(inbox, &hub, &owner, cut, created_ms)
+                });
+                if let Err(error) = withdrawn {
+                    grapt_extensions::server_log::warn(format_args!(
+                        "session {owner}: a question asked in rewound history stays open: {error}"
+                    ));
+                }
                 Ok::<_, Error>((committed, selection.prompt().to_owned()))
             })
         })

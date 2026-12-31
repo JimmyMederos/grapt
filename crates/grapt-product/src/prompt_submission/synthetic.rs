@@ -208,6 +208,12 @@ impl ServerApplication {
                             None => return Ok(None),
                         }
                     }
+                    SyntheticAdmission::Answer(question) => {
+                        match inbox.admit_question_wake(request, &question)? {
+                            Some(admission) => admission,
+                            None => return Ok(None),
+                        }
+                    }
                 };
                 let seq = match &admission {
                     AdmitOutcome::Admitted { seq, .. } => {

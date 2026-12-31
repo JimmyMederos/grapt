@@ -231,6 +231,11 @@ fn question(event: MouseEvent, ui: &mut crate::ui::Ui) -> bool {
 /// row, or the start of a transcript selection, in that order.
 fn press(event: MouseEvent, ui: &mut crate::ui::Ui, point: Position) {
     ui.selection.clear();
+    if ui.forms.row_at(point) {
+        ui.launch.cancel();
+        ui.forms.open();
+        return;
+    }
     let popup = ui.input.mentions.visible() || ui.input.slash.visible();
     if ui.mentions_enabled() && ui.input.images.click(event.column, event.row) {
         return;

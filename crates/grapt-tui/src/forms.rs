@@ -66,9 +66,11 @@ pub mod editor;
 mod fields;
 #[cfg(test)]
 mod observe;
+mod queue;
 mod target;
 use draft::Draft;
 use grapt_client::wire::{FormRow, FormState, FormValue, SessionWireId};
+pub(crate) use queue::unattended;
 use std::collections::BTreeMap;
 pub use target::Target;
 
@@ -156,6 +158,8 @@ pub struct Board {
     /// What the last frame of the question card painted that takes a click.
     /// Any change empties it, so a click never lands on a row that has moved.
     hits: Vec<(ratatui::layout::Rect, card::Press)>,
+    /// Where the last frame painted the row of waiting questions, if it did.
+    row: ratatui::layout::Rect,
     /// A decision a click made, until the loop sends it.
     clicked: Option<Request>,
 }
@@ -217,7 +221,8 @@ impl Board {
         {
             return false;
         }
-        self.hits.clear();
+        self.unpainted();
+        let unattended_shown = self.input_band() && !self.holds_turn();
         self.reconcile_drafts(&rows, selected.as_ref());
         // Existing answer drafts own their bounded slots. Newly discovered
         // questions never evict an edited or unconfirmed question off-screen.
@@ -227,7 +232,10 @@ impl Board {
                 break;
             }
             if !self.drafts.iter().any(|draft| draft.row.id == row.id) {
-                discovered.get_or_insert_with(|| row.id.clone());
+                // One the assistant does not wait for never takes the keys.
+                if !unattended(row) {
+                    discovered.get_or_insert_with(|| row.id.clone());
+                }
                 self.drafts.push(Draft::new(
                     Target::for_row(row, self.session.as_ref(), self.location.as_ref()),
                     row.clone(),
@@ -238,13 +246,19 @@ impl Board {
             .iter()
             .filter(|row| !self.drafts.iter().any(|draft| draft.row.id == row.id))
             .count();
-        self.selected = selected
-            .and_then(|(id, target)| {
-                self.drafts
-                    .iter()
-                    .position(|draft| draft.row.id == id && draft.target == target)
-            })
-            .unwrap_or(0);
+        let kept = selected.and_then(|(id, target)| {
+            self.drafts
+                .iter()
+                .position(|draft| draft.row.id == id && draft.target == target)
+        });
+        self.selected = kept.unwrap_or(0);
+        let shown = self.drafts.get(self.selected);
+        if self.focused
+            && kept.is_none()
+            && (unattended_shown || shown.is_some_and(|draft| unattended(&draft.row)))
+        {
+            self.release();
+        }
         if self
             .drafts
             .get(self.selected)
@@ -326,6 +340,10 @@ impl Board {
                     draft.edit_custom(false);
                     return None;
                 }
+                if !self.holds_turn() {
+                    self.later();
+                    return None;
+                }
                 return self
                     .drafts
                     .get_mut(self.selected)?
@@ -356,6 +374,7 @@ impl Board {
     /// click can mean any part of it.
     pub fn unpainted(&mut self) {
         self.hits.clear();
+        self.row = ratatui::layout::Rect::default();
     }
 
     /// Press what the question card painted at `point`.
@@ -365,6 +384,9 @@ impl Board {
             return;
         };
         self.hits.clear();
+        if press == card::Press::Later {
+            return self.later();
+        }
         if let Some(draft) = self.drafts.get_mut(self.selected) {
             self.clicked = draft.press(press);
         }
@@ -403,7 +425,7 @@ impl Board {
         {
             return false;
         }
-        self.hits.clear();
+        self.unpainted();
         let selected = self
             .drafts
             .get(self.selected)
@@ -422,7 +444,7 @@ impl Board {
             draft.decision = None;
             if selected && is_ask(&draft.row) && draft.state.as_ref().is_some_and(|s| !s.is_open())
             {
-                self.focused = false;
+                self.release();
             }
         }
         true

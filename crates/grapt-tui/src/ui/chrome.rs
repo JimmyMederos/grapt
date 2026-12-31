@@ -174,7 +174,8 @@ fn state(ui: &Ui, width: usize) -> String {
     if queued > 0 {
         append(&mut state, &format!("{queued} queued"), width);
     }
-    let questions = ui.forms.count();
+    // Those behind the row above the composer are counted there.
+    let questions = ui.forms.count().saturating_sub(ui.forms.waiting());
     if questions > 0 && !ui.forms.focused {
         let suffix = if questions == 1 { "" } else { "s" };
         append(&mut state, &format!("{questions} question{suffix}"), width);

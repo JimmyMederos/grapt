@@ -1,6 +1,6 @@
 //! The assistant's question card, in the composer's place: one question, its
 //! options, and the buttons that answer it, as tall as they need.
-use crate::forms::{card::Press, draft::Draft, editor, fields, Board};
+use crate::forms::{card::Press, draft::Draft, editor, fields, unattended, Board};
 use crate::transcript::{
     markdown::{literal, wrap},
     palette::Palette,
@@ -320,13 +320,19 @@ fn buttons(draft: &Draft, width: u16, p: Palette) -> Vec<ButtonRow> {
         ("[ ← Back ]", Press::Back, open && at > 0),
         ("[ Next → ]", Press::Next, open && at + 1 < count),
     ];
+    let later = unattended(&draft.row).then_some(("[ Later ]", Press::Later, true));
     let ends = [
         ("[ Submit ]", Press::Submit, open || settled),
         ("[ Decline ]", Press::Decline, open || settled),
     ];
     let mut rows: Vec<ButtonRow> = vec![Default::default()];
     let mut used = 0u16;
-    for (label, press, live) in steps.into_iter().filter(|_| count > 1).chain(ends) {
+    for (label, press, live) in steps
+        .into_iter()
+        .filter(|_| count > 1)
+        .chain(ends)
+        .chain(later)
+    {
         let size = cells(label) as u16;
         if used > 0 && used + 1 + size > width {
             rows.push(Default::default());
@@ -373,17 +379,22 @@ fn hint(draft: &Draft, field: &FormField, width: u16, p: Palette) -> Line<'stati
     let (at, count) = draft.progress();
     let onward = if at + 1 < count { "next" } else { "submit" };
     let answered = draft.answered(field);
+    let leave = if unattended(&draft.row) {
+        "later"
+    } else {
+        "decline"
+    };
     let hint = match (draft.custom_edit, fields::input(field)) {
         (true, _) => "Enter keep answer · Esc options".to_owned(),
         (false, Ok(fields::Input::Multi)) if answered => {
-            format!("↑/↓ move · Space toggle · Enter {onward} · Esc decline")
+            format!("↑/↓ move · Space toggle · Enter {onward} · Esc {leave}")
         }
-        (false, Ok(fields::Input::Multi)) => "↑/↓ move · Space toggle · Esc decline".to_owned(),
+        (false, Ok(fields::Input::Multi)) => format!("↑/↓ move · Space toggle · Esc {leave}"),
         (false, Ok(fields::Input::Choice)) if answered => {
-            format!("↑/↓ move · Enter {onward} · Esc decline")
+            format!("↑/↓ move · Enter {onward} · Esc {leave}")
         }
-        (false, Ok(fields::Input::Choice)) => "↑/↓ move · Enter choose · Esc decline".to_owned(),
-        (false, _) => format!("Enter {onward} · Esc decline"),
+        (false, Ok(fields::Input::Choice)) => format!("↑/↓ move · Enter choose · Esc {leave}"),
+        (false, _) => format!("Enter {onward} · Esc {leave}"),
     };
     Line::styled(
         cut(&hint, usize::from(width)).to_string(),

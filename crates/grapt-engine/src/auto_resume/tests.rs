@@ -1,7 +1,8 @@
 use super::store::{
-    has_pending_approval_or_form, has_unresolved_or_quarantined_attempt, interrupted_turn,
-    load_row, synthetic_message_id, upsert_row, ResumeRowUpsert, ResumeState,
+    has_unresolved_or_quarantined_attempt, interrupted_turn, load_row, synthetic_message_id,
+    upsert_row, ResumeRowUpsert, ResumeState,
 };
+use super::waiting::has_pending_approval_or_form;
 use super::{
     enqueue_if_eligible, ensure_schema_within, fence_pre_recovery_form_sessions,
     has_ambiguous_process_loss_step, list_runnable_after, settle_for_execution_within,
@@ -672,6 +673,43 @@ fn global_null_form_does_not_abort_and_durable_fence_survives_second_crash(
     let row = load_row(store.connection(), &session)?.ok_or("missing fenced row")?;
     assert_eq!(row.state, ResumeState::Stopped);
     assert_eq!(row.reason.as_deref(), Some("pending_approval_or_form"));
+    Ok(())
+}
+
+/// A turn waits for the answer to a blocking question only.
+#[test]
+fn a_question_no_call_waits_for_does_not_fence_the_restart(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (mut store, _ids, clock) = test_store()?;
+    grapt_store::form::FormService::initialize(&mut store)?;
+    let asked: SessionId = "ses_auto_asked".parse()?;
+    let waited: SessionId = "ses_auto_waited".parse()?;
+    for (session, metadata) in [
+        (
+            &asked,
+            json!({"kind":"request_user_input","delivery":"async"}),
+        ),
+        (&waited, json!({"kind":"request_user_input"})),
+    ] {
+        let aggregate = grapt_store::AggregateId::Session(session.clone());
+        store.elect_writer(&aggregate)?;
+        grapt_store::form::FormService::create_presented_on(
+            &mut store,
+            &format!("evt_{}", session.as_str()).parse()?,
+            &format!("frm_{}", session.as_str()).parse()?,
+            session,
+            grapt_store::form::service::FormPresentation {
+                title: "Question",
+                fields: &json!([{"key":"color","type":"string"}]),
+                metadata: Some(&metadata),
+            },
+            0,
+        )?;
+    }
+    assert!(!has_pending_approval_or_form(store.connection(), &asked)?);
+    assert!(has_pending_approval_or_form(store.connection(), &waited)?);
+    let fenced = fence_pre_recovery_form_sessions(&mut store, &clock)?;
+    assert_eq!(fenced, HashSet::from([waited]));
     Ok(())
 }
 

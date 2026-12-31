@@ -254,18 +254,21 @@ impl Notifier {
         self.approval = approval;
         // Match the visible question board's bound. These are advisory edge
         // keys only; the existing Client and Board still own question state.
-        let questions: Vec<_> = forms
+        let shown = forms
             .iter()
             .filter(|row| match &row.owner {
                 FormOwner::Session(session) => Some(session) == selected,
                 FormOwner::Global => true,
                 FormOwner::Unattributed(_) => false,
             })
-            .take(crate::forms::MAX_FORMS)
+            .take(crate::forms::MAX_FORMS);
+        // A turn goes on past a question nobody waits for, and may complete.
+        let held = shown.clone().any(|row| !crate::forms::unattended(row));
+        let questions: Vec<_> = shown
             .map(|row| (row.owner.clone(), row.id.clone()))
             .collect();
         let question_arrived = questions.iter().any(|key| !self.questions.contains(key));
-        let waiting = self.approval.is_some() || !questions.is_empty();
+        let waiting = self.approval.is_some() || held;
         self.questions = questions;
         let completed = self.turn.observe(selected.cloned(), running)
             && !waiting

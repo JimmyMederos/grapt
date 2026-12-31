@@ -1601,7 +1601,7 @@
   },
   {
    "file": "crates/grapt-product/src/application_port/forms.rs",
-   "line": 17,
+   "line": 18,
    "function": "session_form_list",
    "guard": null,
    "kind": "unresolved",
@@ -1619,7 +1619,7 @@
   },
   {
    "file": "crates/grapt-product/src/application_port/forms.rs",
-   "line": 27,
+   "line": 28,
    "function": "global_form_get",
    "guard": null,
    "kind": "unresolved",
@@ -1637,7 +1637,7 @@
   },
   {
    "file": "crates/grapt-product/src/application_port/forms.rs",
-   "line": 39,
+   "line": 40,
    "function": "global_form_state",
    "guard": null,
    "kind": "unresolved",
@@ -1655,7 +1655,7 @@
   },
   {
    "file": "crates/grapt-product/src/application_port/forms.rs",
-   "line": 52,
+   "line": 53,
    "function": "global_form_reply",
    "guard": null,
    "kind": "unresolved",
@@ -1673,7 +1673,7 @@
   },
   {
    "file": "crates/grapt-product/src/application_port/forms.rs",
-   "line": 65,
+   "line": 66,
    "function": "global_form_cancel",
    "guard": null,
    "kind": "unresolved",
@@ -1691,7 +1691,7 @@
   },
   {
    "file": "crates/grapt-product/src/application_port/forms.rs",
-   "line": 75,
+   "line": 76,
    "function": "session_form_create",
    "guard": null,
    "kind": "unresolved",
@@ -1709,7 +1709,7 @@
   },
   {
    "file": "crates/grapt-product/src/application_port/forms.rs",
-   "line": 83,
+   "line": 84,
    "function": "session_form_get",
    "guard": null,
    "kind": "unresolved",
@@ -1727,7 +1727,7 @@
   },
   {
    "file": "crates/grapt-product/src/application_port/forms.rs",
-   "line": 91,
+   "line": 92,
    "function": "session_form_state",
    "guard": null,
    "kind": "unresolved",
@@ -1745,7 +1745,7 @@
   },
   {
    "file": "crates/grapt-product/src/application_port/forms.rs",
-   "line": 105,
+   "line": 103,
    "function": "session_form_reply",
    "guard": null,
    "kind": "unresolved",
@@ -1753,7 +1753,7 @@
    "needs_review": true,
    "poison_recovery": "unknown",
    "suggested_exempt": null,
-   "snippet": "session_id.into_inner(),",
+   "snippet": "let (session, id) = (session_id.into_inner(), form_id.into_inner());",
    "test": false,
    "guard_type": null,
    "scope": "single-scope",
@@ -1763,25 +1763,7 @@
   },
   {
    "file": "crates/grapt-product/src/application_port/forms.rs",
-   "line": 106,
-   "function": "session_form_reply",
-   "guard": null,
-   "kind": "unresolved",
-   "state_bearing": true,
-   "needs_review": true,
-   "poison_recovery": "unknown",
-   "suggested_exempt": null,
-   "snippet": "form_id.into_inner(),",
-   "test": false,
-   "guard_type": null,
-   "scope": "single-scope",
-   "action": "needs-review",
-   "reason": "No positive proof either way: the detector lists this candidate but cannot classify the recovery; a human must confirm whether a poisoned lock guard is involved before allowlisting or conversion.",
-   "note": ""
-  },
-  {
-   "file": "crates/grapt-product/src/application_port/forms.rs",
-   "line": 121,
+   "line": 122,
    "function": "session_form_cancel",
    "guard": null,
    "kind": "unresolved",
@@ -1789,7 +1771,7 @@
    "needs_review": true,
    "poison_recovery": "unknown",
    "suggested_exempt": null,
-   "snippet": "move || form::cancel(&application, session_id.into_inner(), form_id.into_inner()),",
+   "snippet": "let (session, id) = (session_id.into_inner(), form_id.into_inner());",
    "test": false,
    "guard_type": null,
    "scope": "single-scope",
@@ -3112,7 +3094,7 @@
   },
   {
    "file": "crates/grapt-product/src/prompt_driver.rs",
-   "line": 354,
+   "line": 357,
    "function": "close_admission",
    "guard": "self.admission",
    "kind": "std-lock",
@@ -3164,7 +3146,7 @@
   },
   {
    "file": "crates/grapt-product/src/prompt_submission.rs",
-   "line": 375,
+   "line": 376,
    "function": "submit_prompt_run",
    "guard": null,
    "kind": "unresolved",
@@ -3216,7 +3198,7 @@
   },
   {
    "file": "crates/grapt-product/src/rewind_route.rs",
-   "line": 56,
+   "line": 57,
    "function": "preview_rewind",
    "guard": null,
    "kind": "unresolved",
@@ -3234,7 +3216,7 @@
   },
   {
    "file": "crates/grapt-product/src/rewind_route.rs",
-   "line": 93,
+   "line": 94,
    "function": "commit_rewind",
    "guard": null,
    "kind": "unresolved",
