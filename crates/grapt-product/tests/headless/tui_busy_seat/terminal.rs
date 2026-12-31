@@ -73,6 +73,18 @@ impl Terminal {
             .unwrap_or_else(|error| panic!("terminal input failed: {error}"));
     }
 
+    /// Wait until the saved Session on `model` takes commands. It shows its
+    /// model while the rest of its choices still load, and until those are in
+    /// it refuses Enter and keeps the draft.
+    #[cfg(unix)]
+    pub(super) fn takes_commands(&self, model: &str) {
+        let ready =
+            |screen: &str| screen.contains(model) && !screen.contains("Restoring saved choices");
+        if self.wait_until(Duration::from_secs(30), ready).is_none() {
+            panic!("the TUI never took commands on {model}:\n{}", self.screen());
+        }
+    }
+
     /// When the screen first satisfies `shown`, waiting at most `within`.
     pub(super) fn wait_until(
         &self,

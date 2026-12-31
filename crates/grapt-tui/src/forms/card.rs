@@ -16,6 +16,8 @@ pub(super) enum Press {
     Next,
     Submit,
     Decline,
+    /// Back behind the row of waiting questions, unanswered.
+    Later,
 }
 
 impl Draft {
@@ -86,7 +88,7 @@ impl Draft {
             return match press {
                 Press::Submit => self.decision_key(KeyCode::Char('s')),
                 Press::Decline => self.decision_key(KeyCode::Char('r')),
-                Press::Option(_) | Press::Other | Press::Back | Press::Next => None,
+                Press::Option(_) | Press::Other | Press::Back | Press::Next | Press::Later => None,
             };
         }
         self.note.clear();
@@ -103,6 +105,8 @@ impl Draft {
             Press::Next => self.turn(1),
             Press::Submit => return self.submit(),
             Press::Decline => return self.decision_key(KeyCode::Char('r')),
+            // The board's own: it hides the card.
+            Press::Later => {}
         }
         None
     }

@@ -29,11 +29,7 @@ impl Dispatch {
                     .await
                     .map_err(mcp_call::EffectFailure::caused_by)
             }
-            EffectTarget::Ask(args) => {
-                ask::run(self.forms.clone(), owner, args, self.hooks.as_deref(), id)
-                    .await
-                    .map_err(mcp_call::EffectFailure::caused_by)
-            }
+            EffectTarget::Ask(request) => self.ask(request, owner, id).await,
             EffectTarget::Plan => Ok(plan::ACKNOWLEDGEMENT.as_bytes().to_vec()),
             EffectTarget::PlanGit(inspection) => {
                 plan_mode::run_git(root, inspection, cancellation).await
@@ -100,6 +96,19 @@ impl Dispatch {
                 limit,
             } => self.history(call, artifact, cursor, offset, limit).await,
         }
+    }
+
+    async fn ask(
+        &self,
+        request: ask::Request,
+        mut owner: ask::Owner,
+        id: &ToolCallId,
+    ) -> Result<Vec<u8>, mcp_call::EffectFailure> {
+        owner.told_later = self.parks_with().await.is_some();
+        let hooks = self.hooks.as_deref();
+        ask::run(self.forms.clone(), owner, request, hooks, id)
+            .await
+            .map_err(mcp_call::EffectFailure::caused_by)
     }
 
     async fn codemode(
@@ -250,6 +259,15 @@ impl Dispatch {
             })
     }
 
+    /// The port that tells this call's Session, after the call has returned,
+    /// what became of what it left; `None` when nothing would.
+    async fn parks_with(&self) -> Option<Arc<dyn crate::application::tool_seam::ProductToolPort>> {
+        match self.machine_output || self.typed_input || self.workspace.ephemeral {
+            true => None,
+            false => background::port(&self.child, &self.scope.session).await,
+        }
+    }
+
     async fn shell(
         &self,
         command: String,
@@ -268,10 +286,7 @@ impl Dispatch {
         let args: ShellArguments =
             decode_tool_input(&call.input).map_err(mcp_call::EffectFailure::caused_by)?;
         let at_once = args.run_in_background == Some(true);
-        let parks = match self.machine_output || self.typed_input || self.workspace.ephemeral {
-            true => None,
-            false => background::port(&self.child, &self.scope.session).await,
-        };
+        let parks = self.parks_with().await;
         // Asked again: a hook or plugin may have rewritten the call.
         if at_once && parks.is_none() {
             return Err(background::UNAVAILABLE.to_owned().into());

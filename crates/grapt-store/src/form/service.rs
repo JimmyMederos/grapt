@@ -16,6 +16,9 @@
 mod admission;
 mod capacity;
 mod global;
+mod settle;
+
+pub use settle::{waited_for_sql, Settlement};
 
 use crate::{
     AggregateId, AppendInput, EventStore, GovernedTransaction, HeldWriters, ProjectionId,

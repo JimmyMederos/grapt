@@ -1,7 +1,5 @@
 //! SQLite persistence and fail-closed eligibility queries for `pending_resume`.
 
-use std::collections::HashSet;
-
 use grapt_store::{EventStore, GovernedTransaction};
 use grapt_types::{ExecutionId, MessageId, SessionId};
 use rusqlite::OptionalExtension;
@@ -104,52 +102,6 @@ pub(super) fn table_exists(conn: &rusqlite::Connection, table: &str) -> Result<b
         })?;
     Ok(found.is_some())
 }
-
-/// Sessions with a pending form or an open permission request: startup
-/// recovery settles both, so each must be fenced before it does, or the
-/// settlement would read as a session nothing was waiting on.
-pub(super) fn collect_pre_recovery_form_sessions(
-    conn: &rusqlite::Connection,
-) -> Result<HashSet<SessionId>, ResumeError> {
-    let forms = table_exists(conn, "form_request")?;
-    let permissions = table_exists(conn, "permission_request")?;
-    let query = match (forms, permissions) {
-        (false, false) => return Ok(HashSet::new()),
-        (true, false) => PENDING_FORM_SESSIONS.to_owned(),
-        (false, true) => OPEN_PERMISSION_SESSIONS.to_owned(),
-        (true, true) => format!("{PENDING_FORM_SESSIONS} UNION {OPEN_PERMISSION_SESSIONS}"),
-    };
-    let mut stmt = conn
-        .prepare(&query)
-        .map_err(ResumeError::PreRecoveryFormScanPrepare)?;
-    let mut rows = stmt.query([]).map_err(ResumeError::PreRecoveryFormScan)?;
-    let mut sessions = HashSet::new();
-    while let Some(row) = rows.next().map_err(ResumeError::PreRecoveryFormRow)? {
-        let permission: bool = row.get(1).map_err(ResumeError::PreRecoveryFormRow)?;
-        // Cancellation reports malformed rows by rowid. Fence any valid
-        // session even when its request id cannot be decoded. Forms keep
-        // their existing strict decoding.
-        let raw = row.get::<_, String>(0);
-        if permission {
-            if let Some(session) = raw.ok().and_then(|id| id.parse().ok()) {
-                sessions.insert(session);
-            }
-            continue;
-        }
-        let session = raw
-            .map_err(ResumeError::PreRecoveryFormRow)?
-            .parse()
-            .map_err(ResumeError::PreRecoveryFormSessionId)?;
-        sessions.insert(session);
-    }
-    Ok(sessions)
-}
-
-const PENDING_FORM_SESSIONS: &str = "SELECT session_id, 0 FROM form_request
-     WHERE status = 'pending' AND session_id IS NOT NULL";
-
-const OPEN_PERMISSION_SESSIONS: &str = "SELECT session_id, 1 FROM permission_request
-     WHERE status IN ('open', 'pending', 'suspended') AND session_id IS NOT NULL";
 
 pub fn load_row(
     conn: &rusqlite::Connection,
@@ -637,40 +589,6 @@ pub(super) fn has_ambiguous_process_loss_step(
         )
         .map_err(ResumeError::StepTerminalUsageLookup)?;
     Ok(terminal_provider_events == 0)
-}
-
-/// Fail-closed check for open/suspended permissions or pending forms.
-pub(super) fn has_pending_approval_or_form(
-    conn: &rusqlite::Connection,
-    session: &SessionId,
-) -> Result<bool, ResumeError> {
-    if table_exists(conn, "permission_request")? {
-        let open_permissions: i64 = conn
-            .query_row(
-                "SELECT COUNT(*) FROM permission_request
-                 WHERE session_id = ?1 AND status IN ('open', 'pending', 'suspended')",
-                [session.as_str()],
-                |row| row.get(0),
-            )
-            .map_err(ResumeError::PermissionRequestLookup)?;
-        if open_permissions > 0 {
-            return Ok(true);
-        }
-    }
-    if table_exists(conn, "form_request")? {
-        let open_forms: i64 = conn
-            .query_row(
-                "SELECT COUNT(*) FROM form_request
-                 WHERE session_id = ?1 AND status = 'pending'",
-                [session.as_str()],
-                |row| row.get(0),
-            )
-            .map_err(ResumeError::FormRequestLookup)?;
-        if open_forms > 0 {
-            return Ok(true);
-        }
-    }
-    Ok(false)
 }
 
 /// Fail-closed check for active/lost subagent child operations owned by `session`.

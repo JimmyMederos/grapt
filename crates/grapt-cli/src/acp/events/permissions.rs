@@ -214,11 +214,14 @@ impl AcpService {
         state: &AttachedSession,
         data: &BTreeMap<String, Value>,
     ) {
-        let form = data
-            .get("form")
-            .and_then(|value| value.get("id"))
-            .and_then(Value::as_str);
-        if let Some(form) = form {
+        let Some(form) = data.get("form") else {
+            return;
+        };
+        // One its turn does not wait for is another window's to answer.
+        if form.pointer("/metadata/delivery").and_then(Value::as_str) == Some("async") {
+            return;
+        }
+        if let Some(form) = form.get("id").and_then(Value::as_str) {
             let result = match route::form(form)
                 .and_then(|form| route::form_cancel(&state.id, &form))
                 .and_then(|request| route::json(request, &json!({})))

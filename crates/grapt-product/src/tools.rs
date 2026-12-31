@@ -317,7 +317,7 @@ mod sandbox_access;
 pub(in crate::tools) enum EffectTarget {
     Plan,
     PlanGit(grapt_permission::session_mode::GitInspection),
-    Ask(ask::Arguments),
+    Ask(ask::Request),
     AgentFollowup {
         target: SessionId,
         text: String,

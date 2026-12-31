@@ -56,6 +56,7 @@ fn approver(principal: &SealedPrincipal, session: Option<&SessionId>) -> Approve
         session: session.cloned(),
         input: None,
         automated: false,
+        questions_wait: false,
     }
 }
 
@@ -65,6 +66,7 @@ fn input_approver(principal: &SealedPrincipal, session: &SessionId, input: &Mess
         session: Some(session.clone()),
         input: Some(input.clone()),
         automated: false,
+        questions_wait: false,
     }
 }
 
@@ -502,6 +504,16 @@ fn approver_input_header_requires_one_valid_message_id_on_a_session_approver() -
             (APPROVER_INPUT_HEADER, "msg_turn_a"),
             (APPROVER_INPUT_HEADER, "msg_turn_a"),
         ],
+        vec![(APPROVER_QUESTIONS_HEADER, "wait")],
+        vec![
+            (APPROVER_HEADER, "ses_approval_owned"),
+            (APPROVER_QUESTIONS_HEADER, "later"),
+        ],
+        vec![
+            (APPROVER_HEADER, "ses_approval_owned"),
+            (APPROVER_QUESTIONS_HEADER, "wait"),
+            (APPROVER_QUESTIONS_HEADER, "wait"),
+        ],
     ] {
         let mut bad = Request::new(Body::empty());
         bad.extensions_mut().insert(owner.clone());
@@ -511,9 +523,49 @@ fn approver_input_header_requires_one_valid_message_id_on_a_session_approver() -
         }
         assert!(
             Approver::from_request(&bad).is_err(),
-            "invalid x-grapt-approver-input attachment was accepted"
+            "an invalid approver attachment was accepted"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn only_the_approver_of_a_turn_keeps_its_questions_within_it() -> TestResult {
+    let hub = hub(8, 8)?;
+    let owner = principal("approval-owner", "approval-client")?;
+    let session: SessionId = "ses_approval_owned".parse()?;
+    let (turn, later): (MessageId, MessageId) = ("msg_turn_a".parse()?, "msg_turn_b".parse()?);
+    let mut request = Request::new(Body::empty());
+    request.extensions_mut().insert(owner.clone());
+    for (name, value) in [
+        (APPROVER_HEADER, "ses_approval_owned"),
+        (APPROVER_INPUT_HEADER, "msg_turn_a"),
+        (APPROVER_QUESTIONS_HEADER, "wait"),
+    ] {
+        request
+            .headers_mut()
+            .insert(name, HeaderValue::from_static(value));
+    }
+    let waiting = Approver::from_request(&request).map_err(|()| "valid approver refused")?;
+    let open = |approver| hub.subscribe_approver_at(query::EventLocationQuery::Absent, approver);
+    let _window = open(Some(approver(&owner, Some(&session))))?;
+    let watch = |input: &MessageId| {
+        hub.watch_approvals(
+            &owner,
+            &session,
+            &"per_question"
+                .parse()
+                .map_err(|_| SseError::RegistryUnavailable)?,
+            Some(input.clone()),
+            LocationRef::new("/work/owned", None).map_err(|_| SseError::RegistryUnavailable)?,
+        )
+    };
+    assert!(!watch(&turn)?.questions_wait()?, "a window follows them");
+    let prompt = open(waiting)?;
+    assert!(watch(&turn)?.questions_wait()?);
+    assert!(!watch(&later)?.questions_wait()?, "another turn's client");
+    drop(prompt);
+    assert!(!watch(&turn)?.questions_wait()?);
     Ok(())
 }
 

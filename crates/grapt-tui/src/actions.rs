@@ -83,7 +83,9 @@ pub fn run(action: Action, ui: &mut Ui, backend: &Backend) -> Result<bool, SendE
         Action::Questions => {
             let focused = !ui.forms.focused;
             dismiss_views(ui);
-            ui.forms.focused = focused;
+            if focused {
+                ui.forms.open();
+            }
         }
         Action::CopyReply => {
             if let Some(reply) = ui.last_reply() {

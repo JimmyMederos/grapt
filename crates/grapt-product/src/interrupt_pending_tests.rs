@@ -445,3 +445,70 @@ fn only_a_target_that_ended_counts_as_a_stale_stop() {
         );
     }
 }
+
+/// The stop has held the Session and waits for its run to end. A question the
+/// run still asked, answered in that time, does not undo the stop: the Session
+/// is held when the stop is done, and the answer waits for the next prompt.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_answer_while_a_stop_settles_leaves_the_session_held() -> TestResult {
+    use grapt_store::form::{service::FormPresentation, FormService};
+    let f = Fixture::open("late-answer")?;
+    // The stop waits for the run's owner to settle, as for a cut short call.
+    let owner = f.app.coordination.wake_slots.reserve(&f.a)?;
+    let run = ExecutionId::new("exe_stopping").ok_or("execution id")?;
+    let active = f.app.executor.active_registry();
+    let guard = active.register(f.a.clone(), run.clone(), 4)?;
+    active.bind_history_floor(&f.a, &run, head(&f.app, &f.a)?);
+    let (prep, cancelled) = active.prepare(f.a.clone());
+    let held = |session: &SessionId| {
+        let session = session.clone();
+        f.app
+            .on_writer(move |inbox| inbox.native_mail_hold(&session))
+    };
+    let wire = WireId::parse(f.a.as_str().to_owned()).ok_or("session wire id")?;
+    let stopping = f
+        .app
+        .interrupt_with_pending(f.principal.clone(), wire, decode(json!({}))?);
+    let meanwhile = async {
+        let mut cancelled = cancelled.clone();
+        cancelled.wait_for(|stop| *stop).await?;
+        while held(&f.a)??.is_none() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let question: grapt_types::FormId = "frm_late".parse()?;
+        let (session, form) = (f.a.clone(), question.clone());
+        f.app.on_writer(move |inbox| {
+            FormService::create_presented_on(
+                inbox.store_mut(),
+                &"evt_late_question"
+                    .parse()
+                    .unwrap_or_else(|_| panic!("event id")),
+                &form,
+                &session,
+                FormPresentation {
+                    title: "Question",
+                    fields: &json!([{"key":"color","type":"string","required":true}]),
+                    metadata: Some(&json!({"kind":"request_user_input","delivery":"async"})),
+                },
+                1,
+            )
+        })??;
+        let answer = decode(json!({"answer":{"color":"Red"}}))?;
+        crate::form::reply(&f.app, f.a.clone(), question, answer)
+            .map_err(|error| format!("{error:?}"))?;
+        assert!(held(&f.a)??.is_none(), "an answer lifts an earlier stop");
+        drop((prep, guard));
+        drop(owner);
+        Ok::<_, Box<dyn std::error::Error>>(())
+    };
+    let (stopped, answered) = tokio::time::timeout(Duration::from_secs(20), async {
+        tokio::join!(stopping, meanwhile)
+    })
+    .await?;
+    answered?;
+    stopped.map_err(|error| format!("{error:?}"))?;
+    assert!(held(&f.a)??.is_some(), "the answer undid the stop");
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(f.pending(&f.a)?, 1, "the held answer was read or lost");
+    f.close().await
+}

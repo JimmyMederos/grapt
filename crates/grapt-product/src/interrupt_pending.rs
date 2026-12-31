@@ -100,6 +100,23 @@ impl ServerApplication {
         read_projection::blocking(|| self.hold_after_stop(session))
     }
 
+    /// Hold `session` again if an answer that came while it was being stopped
+    /// lifted the stop's hold. Its questions are withdrawn and the stop still
+    /// fences admission, so none can lift this one.
+    fn hold_again_after_answer(
+        &self,
+        session: &SessionId,
+    ) -> Result<(), wake_custody::WakeHoldError> {
+        let (owner, created_ms) = (session.clone(), self.clock.now().as_millis());
+        read_projection::blocking(|| {
+            self.inbox_gateway()
+                .exclusive_blocking(move |inbox| inbox.hold_again_after_answer(&owner, created_ms))
+        })
+        .map_err(wake_custody::WakeHoldError::Gateway)?
+        .map(|_| ())
+        .map_err(wake_custody::WakeHoldError::Persist)
+    }
+
     /// The complete stop the last window's close owes its Session.
     ///
     /// `ExecutionBackend::close` stops what is running and drops the waiters
@@ -363,9 +380,13 @@ impl ServerApplication {
         session: SessionId,
         mut fence: wake_custody::StopReservation,
     ) {
-        // The fence still holds admission, so no wake slips in first.
-        let held = self.hold_on_this_task(&session);
+        // The fence still holds admission, so no wake slips in first. The hold
+        // comes after the withdrawal: an answer that won lifts an earlier hold.
         let mut failures = Vec::new();
+        if let Err(reason) = self.withdraw_questions(&session) {
+            failures.push(wake_custody::StopFailure::Questions(reason));
+        }
+        let held = self.hold_on_this_task(&session);
         let permit = match fence.drained().await {
             Ok(permit) => Some(permit),
             Err(error) => {
@@ -383,6 +404,14 @@ impl ServerApplication {
             .any(|(active, _)| active == &session)
         {
             failures.push(wake_custody::StopFailure::ExecutionStillRunning);
+        }
+        // A call the stop cut short may have asked meanwhile, and its user
+        // answered it before this: the stop they made still stands.
+        if let Err(reason) = self.withdraw_questions(&session) {
+            failures.push(wake_custody::StopFailure::Questions(reason));
+        }
+        if let Err(reason) = self.hold_again_after_answer(&session) {
+            failures.push(wake_custody::StopFailure::Hold(reason));
         }
         // Commands left running answer to the Session, whose turn may be long
         // over: any stop ends them too.

@@ -8,6 +8,7 @@ use std::num::NonZeroU32;
 
 use grapt_session::history::accounting::{AccountingAttempt, AccountingOperation};
 use grapt_session::inbox::admission::options;
+use grapt_session::inbox::is_question_input;
 use grapt_store::EventStore;
 use grapt_types::service_tier::ServiceTier;
 use grapt_types::{MoneyUsd, ProviderId, SessionId, UsdLimit};
@@ -85,9 +86,11 @@ pub(super) const AGENT_RESULT: &str = "agent_result";
 
 /// The `kind` of the input that wakes a Session for a background command.
 pub(super) const SHELL_RESULT: &str = "shell_result";
-/// The `kind` of the record that command leaves. It is mail: it opens no turn
-/// and sets no limits, whichever turn reads it.
-pub(super) use grapt_session::inbox::SHELL_RECORD;
+/// The `kind` of the input that wakes a Session for its user's answer.
+pub(super) use grapt_session::inbox::QUESTION_RESULT;
+/// The `kind`s of the records a command and an answer leave. They are mail:
+/// they open no turn and set no limits, whichever turn reads them.
+pub(super) use grapt_session::inbox::{QUESTION_RECORD, SHELL_RECORD};
 
 /// The most turns helper and command results may start in a row. A turn that
 /// starts either and ends is woken by it, so without a prompt in between
@@ -136,11 +139,15 @@ struct InputLimits {
     background_timeout: Option<grapt_types::BackgroundTimeout>,
 }
 
+fn kind_of(metadata: &serde_json::Value) -> Option<&str> {
+    metadata.get("kind")?.as_str()
+}
+
 impl Input {
     /// Whether the service started this turn to go on with the one before it.
     /// Its limits only restate that turn's.
     fn continues(&self) -> bool {
-        self.wakes() || self.kind() == Some("auto_resume")
+        self.wakes() || matches!(self.kind(), Some("auto_resume" | QUESTION_RESULT))
     }
 
     /// Whether a background result started this turn.
@@ -148,8 +155,12 @@ impl Input {
         matches!(self.kind(), Some(AGENT_RESULT | SHELL_RESULT))
     }
 
+    /// What started this input. The kinds of a question's inputs count only
+    /// under the identities reserved for them: anyone may write metadata.
     fn kind(&self) -> Option<&str> {
-        self.metadata.get("kind")?.as_str()
+        kind_of(&self.metadata).filter(|kind| {
+            !matches!(*kind, QUESTION_RECORD | QUESTION_RESULT) || is_question_input(&self.id)
+        })
     }
 
     /// The limits this input was sent with; a JSON `null` sets none.
@@ -202,7 +213,7 @@ fn continued(connection: &Connection, session: &SessionId) -> rusqlite::Result<V
             metadata,
             queued: row.get(3)?,
         };
-        if input.kind() == Some(SHELL_RECORD) {
+        if matches!(input.kind(), Some(SHELL_RECORD | QUESTION_RECORD)) {
             continue;
         }
         if seq < run_after {
@@ -222,9 +233,15 @@ fn continued(connection: &Connection, session: &SessionId) -> rusqlite::Result<V
     Ok(found)
 }
 
-/// Refuse a wake once this many followed the last prompt.
-fn refuse_runaway(inputs: &[Input]) -> Result<(), ContinuationRefusal> {
-    let since_prompt = inputs.iter().take_while(|input| input.continues());
+/// Refuse a wake of `kind` once this many followed the last prompt or answer.
+/// An answer is its user's own act, so it is never one of a runaway cycle.
+fn refuse_runaway(kind: Option<&str>, inputs: &[Input]) -> Result<(), ContinuationRefusal> {
+    if kind == Some(QUESTION_RESULT) {
+        return Ok(());
+    }
+    let since_prompt = inputs
+        .iter()
+        .take_while(|input| input.continues() && input.kind() != Some(QUESTION_RESULT));
     let wakes = since_prompt.filter(|input| input.wakes());
     if wakes.count() >= MAX_WAKES {
         return Err(ContinuationRefusal::Wakes);
@@ -259,7 +276,7 @@ pub(super) fn continue_last_run(
     let unreadable = |_| BudgetRefusal::Unverifiable("last run's inputs");
     let connection = inbox.store().connection();
     let inputs = continued(connection, session).map_err(unreadable)?;
-    refuse_runaway(&inputs)?;
+    refuse_runaway(kind_of(metadata), &inputs)?;
     let (mut steps, mut budgeted) = (Vec::new(), Vec::new());
     for input in inputs.iter().filter(|input| !input.continues()) {
         let InputLimits {
@@ -632,13 +649,25 @@ mod tests {
         let wake = |kind| input(serde_json::json!({"kind": kind}));
         let kinds = [AGENT_RESULT, SHELL_RESULT].into_iter().cycle();
         let mut inputs: Vec<_> = kinds.take(MAX_WAKES).map(wake).collect();
-        assert!(matches!(
-            refuse_runaway(&inputs),
-            Err(ContinuationRefusal::Wakes)
-        ));
-        // A prompt in between starts the count again.
-        inputs.insert(1, input(serde_json::Value::Null));
-        assert!(refuse_runaway(&inputs).is_ok());
+        for kind in [None, Some(AGENT_RESULT), Some(SHELL_RESULT)] {
+            assert!(matches!(
+                refuse_runaway(kind, &inputs),
+                Err(ContinuationRefusal::Wakes)
+            ));
+        }
+        // A user's answer is no part of the cycle, and one that was read starts
+        // the count again, as a prompt does. A plugin's claim to be one does not.
+        assert!(refuse_runaway(Some(QUESTION_RESULT), &inputs).is_ok());
+        let answer = |id: &str| Input {
+            id: id.to_owned(),
+            ..wake(QUESTION_RESULT)
+        };
+        inputs.insert(1, answer("msg_plugin"));
+        assert!(!inputs[1].continues());
+        inputs[1] = answer("msg_question_wake_frm_1");
+        assert!(refuse_runaway(None, &inputs).is_ok());
+        inputs[1] = input(serde_json::Value::Null);
+        assert!(refuse_runaway(None, &inputs).is_ok());
         Ok(())
     }
 

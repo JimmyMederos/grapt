@@ -11,7 +11,9 @@ use grapt_api::wire::{
 };
 use grapt_api::ApplicationFuture;
 use grapt_store::form::answer::{validate_answer, validate_fields};
-use grapt_store::form::catalog::{form_by_id, form_id_exists, FormRecord, FormState};
+use grapt_store::form::catalog::{
+    form_by_id, form_id_exists, outlives_its_call, FormRecord, FormState,
+};
 use grapt_store::form::FormService;
 use grapt_types::{CasOutcome, ClockAuthority, FormId, IdAuthority, SessionId};
 use serde_json::{json, Value};
@@ -19,6 +21,7 @@ use serde_json::{json, Value};
 use crate::application::context;
 use crate::application::support::{decode, invalid, static_dto};
 use crate::application::ServerApplication;
+use crate::questions::{self, Ending};
 use crate::wire_dto::unknown;
 use crate::writer_refusal::WriterRefusal;
 
@@ -409,14 +412,23 @@ pub(crate) fn reply(
     application
         .inbox_gateway()
         .exclusive_blocking(move |held| {
-            let outcome =
-                FormService::answer_on(held.store_mut(), &event, &id, &answer, created_ms)
-                    .map_err(|error| FormReplyApplicationError::InvalidRequest(invalid(error)))?;
-            match outcome {
-                CasOutcome::Applied => {
+            let outcome = if outlives_its_call(&record.info) {
+                let question = (&session, &id, &record.info);
+                questions::end_on(held, &hub, question, Ending::Answered(&answer), created_ms)
+                    .map_err(|error| FormReplyApplicationError::InvalidRequest(invalid(error)))?
+            } else {
+                let outcome =
+                    FormService::answer_on(held.store_mut(), &event, &id, &answer, created_ms)
+                        .map_err(|error| {
+                            FormReplyApplicationError::InvalidRequest(invalid(error))
+                        })?;
+                if outcome == CasOutcome::Applied {
                     crate::application::input_events::publish_id(held, &hub, &session, &event);
-                    Ok(NoContent)
                 }
+                outcome
+            };
+            match outcome {
+                CasOutcome::Applied => Ok(NoContent),
                 CasOutcome::AlreadyTerminal => Err(FormReplyApplicationError::FormAlreadySettled(
                     form_settled(&id),
                 )),
@@ -459,13 +471,20 @@ pub(crate) fn cancel(
     application
         .inbox_gateway()
         .exclusive_blocking(move |held| {
-            let outcome = FormService::cancel_on(held.store_mut(), &event, &id, created_ms)
-                .map_err(|error| FormCancelApplicationError::InvalidRequest(invalid(error)))?;
-            match outcome {
-                CasOutcome::Applied => {
+            let outcome = if outlives_its_call(&record.info) {
+                let question = (&session, &id, &record.info);
+                questions::end_on(held, &hub, question, Ending::Declined, created_ms)
+                    .map_err(|error| FormCancelApplicationError::InvalidRequest(invalid(error)))?
+            } else {
+                let outcome = FormService::cancel_on(held.store_mut(), &event, &id, created_ms)
+                    .map_err(|error| FormCancelApplicationError::InvalidRequest(invalid(error)))?;
+                if outcome == CasOutcome::Applied {
                     crate::application::input_events::publish_id(held, &hub, &session, &event);
-                    Ok(NoContent)
                 }
+                outcome
+            };
+            match outcome {
+                CasOutcome::Applied => Ok(NoContent),
                 CasOutcome::AlreadyTerminal => Err(FormCancelApplicationError::FormAlreadySettled(
                     form_settled(&id),
                 )),

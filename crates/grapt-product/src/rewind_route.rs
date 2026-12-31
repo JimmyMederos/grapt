@@ -7,12 +7,13 @@ use grapt_api::wire::{
 };
 use grapt_session::rewind::{self, RewindError};
 use grapt_store::gateway::GatewayError;
-use grapt_types::{DeterministicAuthorities, MessageId, SessionId};
+use grapt_types::{ClockAuthority, DeterministicAuthorities, MessageId, SessionId};
 use serde_json::{json, Value};
 use std::sync::Arc;
 
-use crate::application::{context, read_projection, ServerApplication};
+use crate::application::{context, input_events, read_projection, ServerApplication};
 use crate::continuation;
+use crate::questions;
 use crate::wire_dto::{conflict, decode, invalid, unknown};
 
 fn lookup(application: &ServerApplication, session: &SessionId) -> Result<(), Error> {
@@ -28,7 +29,9 @@ fn lookup(application: &ServerApplication, session: &SessionId) -> Result<(), Er
 fn refusal(error: RewindError) -> Error {
     let text = error.to_string();
     match error {
-        RewindError::Stale | RewindError::Pending => Error::Conflict(conflict(text)),
+        RewindError::Stale | RewindError::Pending | RewindError::Discard(_) => {
+            Error::Conflict(conflict(text))
+        }
         RewindError::NotUserPrompt
         | RewindError::AddressTooLong
         | RewindError::PromptTooLong
@@ -115,6 +118,7 @@ impl ServerApplication {
             .ok_or_else(|| Error::InvalidRequest(invalid("rewind needs its preview tip")))?;
         let (clock, ids) = (Arc::clone(&self.clock), Arc::clone(&self.ids));
         let (owner, selected) = (session.clone(), before.clone());
+        let hub = Arc::clone(&self.hub);
         let (committed, prompt) = read_projection::blocking(|| {
             self.inbox_gateway().exclusive_blocking(move |inbox| {
                 continuation::require_resolved_effects(inbox.store(), &owner)
@@ -133,13 +137,26 @@ impl ServerApplication {
                 }}))
                 .map_err(|error| Error::InvalidRequest(invalid(error)))?;
                 let authorities = DeterministicAuthorities::new(&*clock, &*ids);
-                let committed = rewind::commit(
+                let created_ms = clock.now().as_millis();
+                // The conversation no longer asks what it asked in between: an
+                // answer would be to nothing. One asked since is its own.
+                let discarded = (selection.boundary().value(), selection.tip().value());
+                let mut withdrawn = Vec::new();
+                let committed = rewind::commit_and(
                     inbox.store_mut(),
                     &authorities,
                     &selection,
                     &mut [&mut grapt_session::instruction::InstructionProjector],
+                    |tx, held| {
+                        withdrawn =
+                            questions::withdraw_within(tx, held, &owner, discarded, created_ms)?;
+                        Ok(())
+                    },
                 )
                 .map_err(refusal)?;
+                for event in &withdrawn {
+                    input_events::publish_id(inbox, &hub, &owner, event);
+                }
                 Ok::<_, Error>((committed, selection.prompt().to_owned()))
             })
         })

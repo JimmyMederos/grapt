@@ -590,7 +590,8 @@ impl<M: LocationServiceMap> RuntimeApplication<M> {
             + 'static,
     ) -> Result<Option<Promotion>, CoordinatorError> {
         let scope = match boundary {
-            Boundary::Steer => PromoteScope::Steer,
+            Boundary::Steer if drain.chain.is_some() => PromoteScope::Steer,
+            Boundary::Steer => PromoteScope::SteerAtIdle,
             Boundary::Idle => PromoteScope::InputAtIdle,
         };
         let created_ms = self.clock.now_ms();

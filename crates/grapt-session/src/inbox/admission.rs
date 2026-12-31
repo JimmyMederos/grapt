@@ -50,6 +50,8 @@ pub use options::UserInputOptions;
 mod pending;
 mod projector;
 mod promotion;
+mod question_delivery;
+mod question_identity;
 mod schema;
 mod seat_mail;
 mod shell_delivery;
@@ -64,6 +66,10 @@ pub use existing::PromotedInputKind;
 pub use external_notice::ExternalNoticeAdmission;
 pub use native_mail_state::{NativeMailResume, SEAT_MAIL_WAKE};
 pub use pending::{PendingInput, Withdrawal};
+pub use question_delivery::{
+    QuestionWake, UnreadAnswers, MAX_LOST_WAKES, QUESTION_RECORD, QUESTION_RESULT,
+};
+pub use question_identity::{is_question_input, question_record};
 pub use seat_mail::SeatMailWake;
 pub use shell_delivery::{ShellWake, SHELL_RECORD};
 pub use synthetic::SyntheticAdmitRequest;
@@ -96,6 +102,8 @@ pub enum InboxError {
         input: MessageId,
         differs: &'static str,
     },
+    #[error("input id {input} is reserved for the service's own records; use another id")]
+    ReservedInput { input: MessageId },
     #[error("input {input}: durable record corrupt: {reason}")]
     Corruption { input: MessageId, reason: String },
     #[error("input {input} was stopped before it was admitted; send it again with a new id")]
@@ -168,10 +176,16 @@ pub struct AdmitRequest<'a> {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PromoteScope {
-    /// Promote pending steers and native work explicitly resumed by a human.
+    /// Promote pending steers and native work explicitly resumed by a human
+    /// into the turn that is running.
     Steer,
-    /// Steers first; then, because the caller asserts the Session is
-    /// otherwise idle, exactly ONE ordinary queued input.
+    /// The same where no turn runs, so what is promoted opens one under its own
+    /// limits. The record of an answered question sets none and stays pending:
+    /// it joins the turn another input opens, and is never lost before that
+    /// turn starts.
+    SteerAtIdle,
+    /// The steers of [`Self::SteerAtIdle`] first; then, because the caller
+    /// asserts the Session is otherwise idle, exactly ONE ordinary queued input.
     InputAtIdle,
 }
 
@@ -424,6 +438,7 @@ impl<S: InboxStore> Inbox<S> {
         request: AdmitRequest<'_>,
         options: UserInputOptions<'_>,
     ) -> Result<AdmitOutcome, InboxError> {
+        question_identity::refuse_reserved(request.input)?;
         let metadata = options.metadata()?;
         let wake = if request.resume {
             WakeDisposition::WakeAdvised

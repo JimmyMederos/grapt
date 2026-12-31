@@ -33,7 +33,8 @@ impl ApiClient {
 
     /// Subscribe as `session`'s approver for `input` on a stream that also
     /// holds a window on `session`, so a queued prompt never keeps an earlier
-    /// turn's orphaned approval alive while ignoring its events.
+    /// turn's orphaned approval alive while ignoring its events. The stream is
+    /// read only until the turn ends, so its questions must be settled by then.
     pub(crate) async fn prompt_events(
         &self,
         session: &SessionId,
@@ -44,7 +45,10 @@ impl ApiClient {
         self.subscribe(
             &request,
             Some(session),
-            &[("x-grapt-approver-input", input.to_owned())],
+            &[
+                ("x-grapt-approver-input", input.to_owned()),
+                ("x-grapt-approver-questions", "wait".to_owned()),
+            ],
         )
         .await
     }

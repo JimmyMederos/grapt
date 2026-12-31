@@ -265,6 +265,24 @@ impl Ui {
         conversation
     }
 
+    /// The questions nobody waits for take the line above the composer.
+    fn carve_questions_row(&mut self, frame: &mut Frame<'_>, conversation: &mut Rect) {
+        if self.forms.waiting() == 0 || conversation.height <= 1 {
+            self.forms.hide_row();
+            return;
+        }
+        conversation.height -= 1;
+        let row = Rect {
+            x: conversation.x.saturating_add(2),
+            y: conversation.bottom(),
+            width: conversation.width.saturating_sub(4),
+            height: 1,
+        };
+        let shortcut = self.bindings.shortcut(crate::actions::Action::Questions);
+        let shortcut = shortcut.as_deref().unwrap_or("/palette");
+        self.forms.draw_row(frame, row, shortcut, self.palette);
+    }
+
     fn draw_conversation(
         &mut self,
         frame: &mut Frame<'_>,
@@ -300,6 +318,7 @@ impl Ui {
                 height,
             )
         });
+        self.carve_questions_row(frame, &mut conversation);
         let queued = self.queued_band_lines(usize::from(conversation.width.saturating_sub(4)));
         let queued_height = (queued.len() as u16).min(conversation.height.saturating_sub(1));
         let transcript = Rect {

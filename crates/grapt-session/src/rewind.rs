@@ -73,6 +73,8 @@ pub enum RewindError {
     Corrupt(&'static str),
     #[error("the session changed after the rewind selection; select the prompt again")]
     Stale,
+    #[error("what the rewind discards could not be settled: {0}")]
+    Discard(#[source] Box<dyn std::error::Error + Send + Sync>),
 }
 
 /// Select an initial user prompt counted backwards from the newest visible
@@ -335,9 +337,26 @@ pub fn commit(
     selection: &RewindSelection,
     projectors: &mut [&mut dyn Projector],
 ) -> Result<u64, RewindError> {
+    commit_and(store, authorities, selection, projectors, |_, _| Ok(()))
+}
+
+/// [`commit`], with `discard` settling what else the discarded history left, in
+/// the same transaction: an error it returns leaves the conversation as it was.
+/// Reconciling a cut that is already committed runs it no second time.
+pub fn commit_and(
+    store: &mut EventStore,
+    authorities: &DeterministicAuthorities<'_>,
+    selection: &RewindSelection,
+    projectors: &mut [&mut dyn Projector],
+    discard: impl FnOnce(
+        &grapt_store::GovernedTransaction<'_>,
+        &grapt_store::HeldWriters,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>>,
+) -> Result<u64, RewindError> {
     let aggregate = AggregateId::Session(selection.session.clone());
     store.elect_writer(&aggregate)?;
     let writer = store.fencing_token(&aggregate)?;
+    let held = store.held_writers();
     let tx = store.governed_transaction().map_err(WriteError::from)?;
     let event = operation_id(selection)?;
     let existing: Option<CommittedCut> = tx
@@ -412,6 +431,7 @@ pub fn commit(
         Appended::Committed { seq } => seq,
         Appended::Idempotent { .. } => return Err(RewindError::Identity),
     };
+    discard(&tx, &held).map_err(RewindError::Discard)?;
     tx.commit().map_err(WriteError::from)?.discard();
     Ok(seq)
 }

@@ -97,6 +97,8 @@ pub enum StopFailure {
     ExecutionStillRunning,
     #[error("{0}")]
     Processes(#[source] Box<dyn std::error::Error + Send + Sync>),
+    #[error("open questions could not be withdrawn: {0}")]
+    Questions(#[source] Box<dyn std::error::Error + Send + Sync>),
 }
 
 #[derive(Debug, thiserror::Error)]

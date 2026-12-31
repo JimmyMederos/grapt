@@ -13,6 +13,16 @@ pub const MAX_FORM_CATALOG_ROWS: usize = 128;
 pub(crate) const MAX_FORM_EVENT_BYTES: usize = 256 * 1024;
 pub(crate) const MAX_FORM_CATALOG_BYTES: usize = 4 * 1024 * 1024;
 
+/// The `metadata.delivery` of a form its asker does not wait for: its answer
+/// reaches the Session as an input of its own, so the form outlives the call,
+/// the turn and the process that created it.
+pub const ASYNC_DELIVERY: &str = "async";
+
+/// Whether a form of this creation record outlives the call that asked it.
+pub fn outlives_its_call(info: &Value) -> bool {
+    info.pointer("/metadata/delivery").and_then(Value::as_str) == Some(ASYNC_DELIVERY)
+}
+
 /// Unsettled session forms, newest first; text over its bound reads as NULL.
 const PENDING_SQL: &str = "SELECT CASE WHEN length(CAST(id AS BLOB)) <= 512 THEN id END,
                 CASE WHEN length(CAST(session_id AS BLOB)) <= 512 THEN session_id END,

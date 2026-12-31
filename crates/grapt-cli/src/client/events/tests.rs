@@ -75,7 +75,15 @@ async fn seat01_event_observation_is_not_approval_and_opt_in_is_session_scoped(
                         wire.contains("x-grapt-approver-input: msg_prompt_wire\r\n"),
                         "prompt approver stream did not scope its input identity"
                     );
+                    assert!(
+                        wire.contains("x-grapt-approver-questions: wait\r\n"),
+                        "a prompt that ends with its turn left questions open after it"
+                    );
                 } else {
+                    assert!(
+                        !wire.contains("x-grapt-approver-questions:"),
+                        "a session-wide approver unexpectedly kept questions within the turn"
+                    );
                     assert!(
                         !wire.contains("x-grapt-approver-input:"),
                         "session-wide approver unexpectedly carried an input scope"

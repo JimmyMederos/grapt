@@ -446,6 +446,7 @@ impl<S: InboxStore> Inbox<S> {
             // transaction. A held or superseded native notice must not block a
             // later human input, and its authority must still be current here.
             let mut pending = Inbox::pending_inputs_within(&tx, session)?;
+            pending.retain(|input| super::question_delivery::may_promote(input, scope));
             pending.sort_by_key(|input| promotion_order(input, scope));
             let mut next = None;
             let mut retired = 0usize;

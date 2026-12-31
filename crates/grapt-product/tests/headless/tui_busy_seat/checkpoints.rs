@@ -124,7 +124,7 @@ fn the_checkpoint_chooser_lists_cancels_cleanly_and_rewinds_on_confirmation() {
         &service_root.0.join("terminal.log"),
     );
     let screen = Screen(&tui);
-    screen.shows("gpt-live", 30);
+    tui.takes_commands("gpt-live");
     // Every key below is sent from Vim's insert mode.
     tui.send(b"/vim\r");
     screen.shows("INSERT", 10);

@@ -219,21 +219,21 @@ impl ApplicationPort for ServerApplication {
 
     fn session_form_reply(
         &self,
-        _principal: SealedPrincipal,
+        principal: SealedPrincipal,
         session_id: WireId<SessionId>,
         form_id: WireId<FormId>,
         request: FormReplyRequestDto,
     ) -> ApplicationFuture<NoContent, FormReplyApplicationError> {
-        forms::session_form_reply(self, session_id, form_id, request)
+        forms::session_form_reply(self, principal, session_id, form_id, request)
     }
 
     fn session_form_cancel(
         &self,
-        _principal: SealedPrincipal,
+        principal: SealedPrincipal,
         session_id: WireId<SessionId>,
         form_id: WireId<FormId>,
     ) -> ApplicationFuture<NoContent, FormCancelApplicationError> {
-        forms::session_form_cancel(self, session_id, form_id)
+        forms::session_form_cancel(self, principal, session_id, form_id)
     }
 
     fn session_pending_list(

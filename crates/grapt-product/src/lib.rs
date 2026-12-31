@@ -248,6 +248,7 @@ mod prompt_submission;
 mod provider_error_text;
 mod providers;
 mod public_terminal;
+mod questions;
 mod read_refusal;
 mod ready;
 mod receipt;

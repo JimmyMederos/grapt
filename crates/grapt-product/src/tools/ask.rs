@@ -1,24 +1,45 @@
 //! Question and answer shapes for user-input requests.
 //! Copyright 2025 OpenAI. Apache-2.0; see licenses/openai-codex/
 //! Modified by Grapt: bounded multi-select questions, session forms and live approvers.
+//!
+//! A Session's own turn does not wait for its user: the call returns the
+//! question's id at once, and [`crate::questions`] owns the question from then
+//! on. A call nothing could deliver a later answer to (a helper agent's or
+//! code's) waits instead, and its question ends with it. So does one of a client
+//! that settles every question before its turn ends.
 use super::*;
+use crate::questions::{self, Ending};
 use grapt_store::form::{
-    catalog::{form_by_id, FormState},
+    catalog::{form_by_id, outlives_its_call, FormState, ASYNC_DELIVERY},
     service::FormPresentation,
     FormService,
 };
-use grapt_types::FormId;
+use grapt_types::{CasOutcome, FormId};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 
 pub(super) use grapt_extensions::tool_names::ASK_TOOL as TOOL;
-pub(super) const DESCRIPTION: &str = "Ask a person 1–4 questions and wait for explicit answers. Each needs 2–4 labelled options; free-text Other is always available. multi_select permits several answers. Returns answered, declined, or no_user_available. In headless/run sessions no user is available: proceed with a reasonable assumption or explain what is blocked; do not repeat the question tool.";
+pub(super) const DESCRIPTION: &str = "Ask the user 1–4 questions without waiting. Each needs 2–4 labelled options; free-text Other is always available; multi_select permits several answers. Returns pending and a question_id at once: go on with independent work, then end your turn. Never poll: the answer reaches you at your next step or wakes you. Call with only withdraw=question_id to drop an open question. A helper agent waits for the answer instead. no_user_available: assume sensibly or explain what is blocked; do not ask again.";
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Arguments {
+    #[serde(default)]
     questions: Vec<Question>,
+    #[serde(default)]
+    withdraw: Option<String>,
 }
+
+/// What one call asks for, checked before it is authorized.
+#[derive(Debug, Clone)]
+pub(super) enum Request {
+    Ask(Questions),
+    Withdraw(FormId),
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct Questions(Vec<Question>);
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Question {
@@ -39,7 +60,8 @@ struct Choice {
 impl ToolArguments for Arguments {
     const TOOL_NAME: &'static str = TOOL;
     fn provider_schema() -> String {
-        json!({"type":"object","additionalProperties":false,"required":["questions"],"properties":{
+        json!({"type":"object","additionalProperties":false,"properties":{
+            "withdraw":{"type":"string","description":"The question_id of an open question to withdraw. Omit questions."},
             "questions":{"type":"array","minItems":1,"maxItems":4,"items":{
                 "type":"object","additionalProperties":false,"required":["id","header","question","options"],"properties":{
                     "id":{"type":"string","minLength":1,"maxLength":64},
@@ -63,6 +85,19 @@ pub(super) fn prepare(
     input: &BoundedToolInput,
 ) -> Result<PreparedEffect, QuestionError> {
     let args: Arguments = decode_tool_input(input)?;
+    let effect = |request| PreparedEffect {
+        target: EffectTarget::Ask(request),
+        capability: invoke_capability(root),
+        action: TOOL.into(),
+        resource: "user questions".into(),
+    };
+    if let Some(id) = args.withdraw {
+        if !args.questions.is_empty() {
+            return Err(QuestionError::AskedAndWithdrawn);
+        }
+        let id = id.parse().map_err(|_| QuestionError::Unknown(id))?;
+        return Ok(effect(Request::Withdraw(id)));
+    }
     let bounded = |text: &str, limit| !text.trim().is_empty() && text.len() <= limit;
     let mut ids = BTreeSet::new();
     if !(1..=4).contains(&args.questions.len())
@@ -82,17 +117,12 @@ pub(super) fn prepare(
     {
         return Err(QuestionError::Bounds);
     }
-    Ok(PreparedEffect {
-        target: EffectTarget::Ask(args),
-        capability: invoke_capability(root),
-        action: TOOL.into(),
-        resource: "user questions".into(),
-    })
+    Ok(effect(Request::Ask(Questions(args.questions))))
 }
 
-impl Arguments {
+impl Questions {
     fn fields(&self) -> Value {
-        Value::Array(self.questions.iter().map(|q| {
+        Value::Array(self.0.iter().map(|q| {
             let mut field = json!({
                 "key":q.id,"title":q.header,"description":q.question,
                 "type":if q.multi_select { "multiselect" } else { "string" },
@@ -112,11 +142,11 @@ impl Arguments {
 
     fn answered(&self, content: Value) -> Result<Value, QuestionError> {
         let content = content.as_object().ok_or(QuestionError::NotObject)?;
-        if content.len() != self.questions.len() {
+        if content.len() != self.0.len() {
             return Err(QuestionError::WrongAnswerCount);
         }
         let mut answers = serde_json::Map::new();
-        for q in &self.questions {
+        for q in &self.0 {
             let value = content.get(&q.id).ok_or(QuestionError::AnswerAbsent)?;
             let values = if q.multi_select {
                 value
@@ -151,6 +181,8 @@ pub(super) struct Owner {
     feedback: Option<crate::session_status::RetryFeedback>,
     approvals: grapt_api::ApprovalWatch,
     waiting: Arc<crate::human_input::Waits>,
+    /// Whether the Session is told the answer after the call has returned.
+    pub(super) told_later: bool,
 }
 
 impl ProjectToolExecutor {
@@ -160,14 +192,17 @@ impl ProjectToolExecutor {
             feedback: self.state_feedback.clone(),
             approvals: self.approvals.clone(),
             waiting: Arc::clone(&self.decision_waits),
+            told_later: false,
         }
     }
 }
 
+type Producer = grapt_extensions::mcp::elicitation::FormProducer<crate::mcp_events::HubEvents>;
+
 pub(super) async fn run(
-    producer: grapt_extensions::mcp::elicitation::FormProducer<crate::mcp_events::HubEvents>,
+    producer: Producer,
     owner: Owner,
-    args: Arguments,
+    request: Request,
     hooks: Option<&crate::hooks::HookRuntime>,
     call: &ToolCallId,
 ) -> Result<Vec<u8>, QuestionError> {
@@ -176,17 +211,29 @@ pub(super) async fn run(
         feedback,
         mut approvals,
         waiting,
+        told_later,
     } = owner;
     let session = &session;
     let encode = |v: Value| serde_json::to_vec(&v).map_err(QuestionError::Json);
+    let args = match request {
+        Request::Ask(args) => args,
+        Request::Withdraw(id) => return encode(withdraw(&producer, session, id).await?),
+    };
     if !approvals.available()? {
         return encode(outcome("no_user_available", "No user available. Continue with a reasonable assumption or explain the blocker; do not ask again through this tool."));
     }
+    // A client that follows the turn only to its end must settle it within.
+    let told_later = told_later && !approvals.questions_wait()?;
     let mut live = crate::application::read_projection::blocking(|| {
-        LiveQuestion::create(producer, session, &args, call)
+        LiveQuestion::create(producer, session, &args, call, told_later)
     })?;
-    let _wait = decision_wait::DecisionWait::begin(&waiting, crate::human_input::Kind::Question)?
-        .with_feedback(feedback);
+    let _wait = match told_later {
+        true => None,
+        false => Some(
+            decision_wait::DecisionWait::begin(&waiting, crate::human_input::Kind::Question)?
+                .with_feedback(feedback),
+        ),
+    };
     // Share the Session observer used after ordinary durable form creation.
     if let Some(hooks) = hooks {
         if let Err(error) = hooks.waiting_for_input(session, Some((TOOL, call))).await {
@@ -194,6 +241,10 @@ pub(super) async fn run(
                 "question notification failed in {session}: {error}"
             ));
         }
+    }
+    if told_later {
+        return encode(json!({"status":"pending", "question_id":live.id.as_str(),
+            "message":"The user was asked. Continue independent work; when none is left, say what is pending and end your turn. The answer is delivered to you, so do not poll, sleep or ask again. If the question stops mattering, withdraw it. If the user stops the session, it is withdrawn unanswered."}));
     }
     loop {
         // A committed answer wins against a disconnect, as permission replies do.
@@ -233,8 +284,42 @@ pub(super) async fn run(
     }
 }
 
+/// Withdraw a question of this Session's that no longer matters. An answer that
+/// came first stands, and is delivered as if nobody had tried.
+async fn withdraw(
+    producer: &Producer,
+    session: &SessionId,
+    id: FormId,
+) -> Result<Value, QuestionError> {
+    let hub = Arc::clone(producer.events.hub());
+    let created = producer.clock.now().as_millis();
+    let (owner, question) = (session.clone(), id.clone());
+    let outcome = producer
+        .gateway
+        .exclusive(move |inbox| {
+            let form = form_by_id(inbox.store(), &owner, &question)?
+                .filter(|form| outlives_its_call(&form.info));
+            let Some(form) = form else {
+                return Ok(CasOutcome::NotLive);
+            };
+            let asked = (&owner, &question, &form.info);
+            questions::end_on(inbox, &hub, asked, Ending::Withdrawn, created)
+                .map_err(QuestionError::from)
+        })
+        .await??;
+    let (status, message) = match outcome {
+        CasOutcome::Applied => ("withdrawn", "The question was withdrawn unanswered."),
+        CasOutcome::AlreadyTerminal => (
+            "already_settled",
+            "The question was settled before it could be withdrawn; nothing changed. If the user answered or declined it, that is delivered to you once, on its own.",
+        ),
+        CasOutcome::NotLive => return Err(QuestionError::Unknown(id.to_string())),
+    };
+    Ok(json!({"status":status, "question_id":id.as_str(), "message":message}))
+}
+
 struct LiveQuestion {
-    producer: grapt_extensions::mcp::elicitation::FormProducer<crate::mcp_events::HubEvents>,
+    producer: Producer,
     session: SessionId,
     id: FormId,
     pending: bool,
@@ -246,10 +331,11 @@ impl LiveQuestion {
             .map_err(QuestionError::EventId)
     }
     fn create(
-        producer: grapt_extensions::mcp::elicitation::FormProducer<crate::mcp_events::HubEvents>,
+        producer: Producer,
         session: &SessionId,
-        args: &Arguments,
+        args: &Questions,
         call: &ToolCallId,
+        told_later: bool,
     ) -> Result<Self, QuestionError> {
         let id = format!("frm_{}", producer.ids.mint().as_str())
             .parse()
@@ -266,7 +352,10 @@ impl LiveQuestion {
         if let Some(error) = grapt_store::form::answer::validate_fields(&fields) {
             return Err(QuestionError::Fields(error));
         }
-        let metadata = json!({"kind":TOOL,"callID":call.as_str()});
+        let mut metadata = json!({"kind":TOOL,"callID":call.as_str()});
+        if told_later {
+            metadata["delivery"] = json!(ASYNC_DELIVERY);
+        }
         let event = live.event()?;
         let form = live.id.clone();
         let session = session.clone();
@@ -276,6 +365,12 @@ impl LiveQuestion {
             let pending = grapt_store::form::catalog::pending_forms(inbox.store())?;
             if pending.len() >= grapt_store::form::catalog::MAX_FORM_CATALOG_ROWS {
                 return Err(QuestionError::PendingFormCapacity);
+            }
+            let open = pending
+                .iter()
+                .filter(|form| form.session == session && outlives_its_call(&form.info));
+            if told_later && open.count() >= questions::MAX_OPEN {
+                return Err(QuestionError::TooManyOpen);
             }
             FormService::create_presented_on(
                 inbox.store_mut(),
@@ -292,7 +387,8 @@ impl LiveQuestion {
             crate::application::input_events::publish_id(inbox, &hub, &session, &event);
             Ok::<_, QuestionError>(())
         })??;
-        live.pending = true;
+        // One told later is not this call's to retire.
+        live.pending = !told_later;
         Ok(live)
     }
     async fn state(&self) -> Result<FormState, QuestionError> {
@@ -342,6 +438,7 @@ impl Drop for LiveQuestion {
 }
 
 /// Retire lost waiters through the form owner; their audit stays settled and bounded.
+/// A question nobody waits for lost nothing: it stays open.
 ///
 /// A form that cannot be read or retired is skipped and returned as a warning,
 /// so one bad form cannot stop the server from starting. A database failure
@@ -360,7 +457,9 @@ pub(crate) fn recover(
     for row in recoverable.forms {
         let question = row.info["metadata"]["kind"].as_str() == Some(TOOL);
         // An MCP server's request is lost with the process that carried it.
-        if !question && !grapt_extensions::mcp::elicitation::is_elicitation(&row.info) {
+        if outlives_its_call(&row.info)
+            || !question && !grapt_extensions::mcp::elicitation::is_elicitation(&row.info)
+        {
             continue;
         }
         match retire_lost(store, ids, clock, &row) {
@@ -397,6 +496,14 @@ fn retire_lost(
 pub(crate) enum QuestionError {
     #[error("provide 1–4 questions with unique ids, headers and text, each with 2–4 distinct labelled options within the published bounds")]
     Bounds,
+    #[error("give either questions to ask or withdraw, not both")]
+    AskedAndWithdrawn,
+    #[error("this session has no question {0:?} to withdraw; use the question_id a pending question returned")]
+    Unknown(String),
+    #[error("this session already has {} open questions; withdraw one that no longer matters, or end your turn until the user answers", questions::MAX_OPEN)]
+    TooManyOpen,
+    #[error("{0}")]
+    Settlement(#[from] questions::QuestionStoreError),
     #[error("question answer is not an object")]
     NotObject,
     #[error("question answer fields differ")]
@@ -479,13 +586,14 @@ mod reader_tests {
             ids: Arc::clone(&app.ids),
             clock: Arc::clone(&app.clock),
         };
-        let args = serde_json::from_value(json!({"questions": [{
+        let asked: Arguments = serde_json::from_value(json!({"questions": [{
             "id":"choice","header":"Choice","question":"Choose one.",
             "options":[{"label":"first","description":"First choice"},{"label":"second","description":"Second choice"}]
         }]}))?;
+        let args = Questions(asked.questions);
         let call = ToolCallId::new("call_question").ok_or("tool call")?;
         let held = HeldReaders::new(pool)?;
-        let mut live = LiveQuestion::create(producer, &session, &args, &call)?;
+        let mut live = LiveQuestion::create(producer, &session, &args, &call, false)?;
         assert!(matches!(
             crate::form::state(&app, session.clone(), live.id.clone()).await,
             Err(grapt_api::wire::FormLookupApplicationError::Unavailable)

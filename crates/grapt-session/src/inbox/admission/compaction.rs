@@ -63,6 +63,7 @@ impl<S: InboxStore> Inbox<S> {
         &mut self,
         request: CompactionAdmitRequest<'_>,
     ) -> Result<CompactionAdmission, InboxError> {
+        super::question_identity::refuse_reserved(request.input)?;
         let mut data = json!({
             "sessionID": request.session.as_str(),
             "inputID": request.input.as_str(),

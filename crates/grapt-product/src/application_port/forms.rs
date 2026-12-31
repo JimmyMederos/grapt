@@ -5,6 +5,7 @@ use grapt_api::wire::{
     ProjectCurrentLocationQueryDto, SessionFormListResponseDto, SessionLookupApplicationError,
     WireId,
 };
+use grapt_api::SealedPrincipal;
 use grapt_types::{FormId, SessionId};
 
 use crate::application::ServerApplication;
@@ -93,19 +94,19 @@ pub(super) fn session_form_state(
 
 pub(super) fn session_form_reply(
     application: &ServerApplication,
+    principal: SealedPrincipal,
     session_id: WireId<SessionId>,
     form_id: WireId<FormId>,
     request: FormReplyRequestDto,
 ) -> ApplicationFuture<NoContent, FormReplyApplicationError> {
     let application = application.clone();
+    let (session, id) = (session_id.into_inner(), form_id.into_inner());
     Box::pin(form::settle_off_worker(
         move || {
-            form::reply(
-                &application,
-                session_id.into_inner(),
-                form_id.into_inner(),
-                request,
-            )
+            let settled = form::reply(&application, session.clone(), id.clone(), request)?;
+            // Here, not after the await: a client that hangs up drops only that.
+            application.wake_for_answer(principal, session, id);
+            Ok(settled)
         },
         || FormReplyApplicationError::Unknown(form::settlement_unconfirmed()),
     ))
@@ -113,12 +114,18 @@ pub(super) fn session_form_reply(
 
 pub(super) fn session_form_cancel(
     application: &ServerApplication,
+    principal: SealedPrincipal,
     session_id: WireId<SessionId>,
     form_id: WireId<FormId>,
 ) -> ApplicationFuture<NoContent, FormCancelApplicationError> {
     let application = application.clone();
+    let (session, id) = (session_id.into_inner(), form_id.into_inner());
     Box::pin(form::settle_off_worker(
-        move || form::cancel(&application, session_id.into_inner(), form_id.into_inner()),
+        move || {
+            let settled = form::cancel(&application, session.clone(), id.clone())?;
+            application.wake_for_answer(principal, session, id);
+            Ok(settled)
+        },
         || FormCancelApplicationError::Unknown(form::settlement_unconfirmed()),
     ))
 }

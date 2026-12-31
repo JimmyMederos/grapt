@@ -298,3 +298,71 @@ fn rw_steers_are_not_boundaries_but_a_new_execution_after_process_loss_is(
     ));
     Ok(())
 }
+
+/// A rewind and the end of what the cut history asked are one commit: refused
+/// or lost between the two, neither happened, and the same rewind sent again
+/// does both. Sent once more, it leaves what was asked since alone.
+#[test]
+fn rw_the_cut_and_its_questions_end_together_and_a_retry_ends_no_later_one(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use grapt_store::form::{catalog, service::FormPresentation, FormService};
+    fn ask(inbox: &mut Inbox, session: &SessionId, id: &str) -> Result<(), String> {
+        let presentation = FormPresentation {
+            title: "Question",
+            fields: &serde_json::json!([{"key":"color","type":"string","required":true}]),
+            metadata: Some(&serde_json::json!({"kind":"request_user_input","delivery":"async"})),
+        };
+        let form = id.parse().map_err(|_| "form id")?;
+        let event = event(&format!("evt_asked_{id}"));
+        FormService::create_presented_on(inbox.store_mut(), &event, &form, session, presentation, 1)
+            .map_err(|error| error.to_string())
+    }
+    fn open(inbox: &Inbox, session: &SessionId) -> Result<Vec<String>, String> {
+        let forms = catalog::pending_forms_for(inbox.store(), Some(session));
+        let forms = forms.map_err(|error| error.to_string())?;
+        let mut ids: Vec<_> = forms.iter().map(|form| form.id.to_string()).collect();
+        ids.sort();
+        Ok(ids)
+    }
+    let (mut inbox, [session, _]) = fixture()?;
+    FormService::initialize(inbox.store_mut())?;
+    let ids = CountingIds::default();
+    let authorities = DeterministicAuthorities::new(&CLOCK, &ids);
+    promote(&mut inbox, &session, "kept")?;
+    ask(&mut inbox, &session, "frm_kept")?;
+    let removed = promote(&mut inbox, &session, "discarded")?;
+    ask(&mut inbox, &session, "frm_discarded")?;
+    let selected = rewind::select(inbox.store(), &session, &removed)?;
+    let between = (selected.boundary().value(), selected.tip().value());
+    let cut = |inbox: &mut Inbox, selected: &rewind::RewindSelection, lost: bool| {
+        rewind::commit_and(
+            inbox.store_mut(),
+            &authorities,
+            selected,
+            &mut [&mut grapt_session::instruction::InstructionProjector],
+            |tx, held| {
+                let ended = crate::questions::withdraw_within(tx, held, &session, between, 2)?;
+                assert_eq!(ended.len(), 1);
+                match lost {
+                    true => Err("the service ended here".into()),
+                    false => Ok(()),
+                }
+            },
+        )
+    };
+    assert!(matches!(
+        cut(&mut inbox, &selected, true),
+        Err(RewindError::Discard(_))
+    ));
+    assert_eq!(cut_count(&inbox, &session)?, 0);
+    assert_eq!(open(&inbox, &session)?, ["frm_discarded", "frm_kept"]);
+    let committed = cut(&mut inbox, &selected, false)?;
+    assert_eq!(cut_count(&inbox, &session)?, 1);
+    assert_eq!(open(&inbox, &session)?, ["frm_kept"]);
+    promote(&mut inbox, &session, "since")?;
+    ask(&mut inbox, &session, "frm_since")?;
+    let retry = rewind::for_commit(inbox.store(), &session, &removed, selected.tip())?;
+    assert_eq!(cut(&mut inbox, &retry, false)?, committed);
+    assert_eq!(open(&inbox, &session)?, ["frm_kept", "frm_since"]);
+    Ok(())
+}

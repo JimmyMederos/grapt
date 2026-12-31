@@ -232,6 +232,12 @@ fn question(event: MouseEvent, ui: &mut crate::ui::Ui) -> bool {
 fn press(event: MouseEvent, ui: &mut crate::ui::Ui, point: Position) {
     ui.selection.clear();
     let popup = ui.input.mentions.visible() || ui.input.slash.visible();
+    // An open popup is painted over the row.
+    if !popup && ui.forms.row_at(point) {
+        ui.launch.cancel();
+        ui.forms.open();
+        return;
+    }
     if ui.mentions_enabled() && ui.input.images.click(event.column, event.row) {
         return;
     }

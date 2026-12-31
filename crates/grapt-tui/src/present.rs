@@ -210,6 +210,8 @@ struct Surround<'a> {
     images: u64,
     followups: u64,
     sending: u64,
+    /// How many questions wait, and where the row that says so was painted.
+    questions: (usize, Rect),
 }
 
 impl<'a> Surround<'a> {
@@ -223,6 +225,7 @@ impl<'a> Surround<'a> {
             images: ui.input.images.revision(),
             followups: ui.input.followups.revision(),
             sending: ui.input.sending.revision(),
+            questions: ui.forms.waiting_row(),
         }
     }
 
@@ -237,6 +240,7 @@ impl<'a> Surround<'a> {
             images: self.images,
             followups: self.followups,
             sending: self.sending,
+            questions: self.questions,
         }
     }
 }

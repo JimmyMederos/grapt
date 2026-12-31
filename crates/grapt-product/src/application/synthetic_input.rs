@@ -44,6 +44,9 @@ pub(crate) enum SyntheticAdmission {
     /// The one wake the named record of a finished background command gives its
     /// idle Session, refused as an agent result's is.
     ShellResult(MessageId),
+    /// The one wake the user's answer to this question gives its idle Session,
+    /// refused as an agent result's is.
+    Answer(grapt_types::FormId),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -87,7 +90,8 @@ impl SyntheticRefusal {
     pub(crate) fn inbox(error: InboxError) -> Self {
         match error {
             InboxError::NativeWakeHeld => Self::Held,
-            InboxError::Conflict { .. }
+            InboxError::ReservedInput { .. }
+            | InboxError::Conflict { .. }
             | InboxError::Corruption { .. }
             | InboxError::PendingBound(_) => Self::Session(error.to_string()),
             unavailable => Self::Unavailable(unavailable.to_string()),

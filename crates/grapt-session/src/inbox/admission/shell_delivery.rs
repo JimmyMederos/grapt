@@ -11,6 +11,11 @@ fn is_shell_record(input: &PendingInput) -> bool {
     metadata.is_some_and(|metadata| metadata["kind"] == SHELL_RECORD)
 }
 
+/// Whether `input` is a record that joins the turn a queued prompt opens.
+fn joins(input: &PendingInput) -> bool {
+    is_shell_record(input) || super::question_identity::is_record(&input.input)
+}
+
 /// Steers first, then the queue. At an idle boundary a command's record comes
 /// last: it joins the turn a queued input opens.
 pub(super) fn promotion_order(input: &PendingInput, scope: PromoteScope) -> (bool, bool, u64) {
@@ -79,7 +84,7 @@ impl<S: InboxStore> Inbox<S> {
         let (steers, queued): (Vec<_>, Vec<_>) = pending
             .iter()
             .partition(|input| input.delivery == DeliveryMode::Steer);
-        Ok(!queued.is_empty() && steers.into_iter().all(is_shell_record))
+        Ok(!queued.is_empty() && steers.into_iter().all(joins))
     }
 
     /// Whether `record`, admitted for a finished background command, starts a
