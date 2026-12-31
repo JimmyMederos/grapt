@@ -148,7 +148,7 @@ impl AdvisoryEvent {
         if durable.as_ref().is_some_and(|reference| {
             reference.aggregate_id.is_empty()
                 || reference.aggregate_id.len() > 256
-                || exact_version(&wire.kind) != Some(reference.version)
+                || !valid_durable_version(&wire.kind, reference.version)
         }) {
             return Err(AdvisoryError::DurableReference);
         }
@@ -326,16 +326,16 @@ fn is_durable_kind(kind: &str) -> Result<bool, AdvisoryError> {
     })
 }
 
-fn exact_version(kind: &str) -> Option<u8> {
+fn valid_durable_version(kind: &str, version: u8) -> bool {
     match kind {
+        // Session forms use version 1 and global forms use version 2.
+        "form.created" | "form.replied" | "form.cancelled" | "form.suspended" => {
+            matches!(version, 1 | 2)
+        }
         "permission.asked"
         | "permission.replied"
-        | "form.created"
-        | "form.replied"
-        | "form.cancelled"
-        | "form.suspended"
         | "session.tool.success"
-        | "session.tool.failed" => Some(2),
+        | "session.tool.failed" => version == 2,
         "session.model.selected"
         | "session.agent.selected"
         | "session.subagent-model.selected"
@@ -353,18 +353,62 @@ fn exact_version(kind: &str) -> Option<u8> {
         | "session.execution.succeeded"
         | "session.execution.failed"
         | "session.execution.interrupted"
-        | "session.compaction.ended" => Some(1),
-        _ => None,
+        | "session.compaction.ended" => version == 1,
+        _ => false,
     }
 }
 
 #[cfg(test)]
-mod live_progress_tests {
+mod tests {
     use super::*;
 
     fn parse(payload: &str) -> Result<AdvisoryEvent, AdvisoryError> {
         let frame = format!("event: message\ndata: {payload}\n\n");
         AdvisoryEvent::decode_sse(frame.as_bytes(), CliLimits::production())
+    }
+
+    fn assert_durable_versions(kind: &str, accepted: &[u8]) {
+        for version in 0..=3 {
+            let payload = serde_json::json!({
+                "type": kind, "id": "evt_1", "created": 1,
+                "durable": {"aggregateID": "ses_1", "seq": 1, "version": version},
+                "data": {"sessionID": "ses_1"}
+            });
+            let decoded = parse(&payload.to_string()).map(|_| ());
+            let expected = if accepted.contains(&version) {
+                Ok(())
+            } else {
+                Err(AdvisoryError::DurableReference)
+            };
+            assert_eq!(decoded, expected, "{kind} version {version}");
+        }
+    }
+
+    #[test]
+    fn forms_accept_only_session_and_global_versions() {
+        for kind in [
+            "form.created",
+            "form.replied",
+            "form.cancelled",
+            "form.suspended",
+        ] {
+            assert_durable_versions(kind, &[1, 2]);
+        }
+    }
+
+    #[test]
+    fn other_durable_events_keep_their_exact_versions() {
+        for kind in [
+            "permission.asked",
+            "permission.replied",
+            "session.tool.success",
+            "session.tool.failed",
+        ] {
+            assert_durable_versions(kind, &[2]);
+        }
+        for kind in ["session.step.started", "session.compaction.ended"] {
+            assert_durable_versions(kind, &[1]);
+        }
     }
 
     #[test]
