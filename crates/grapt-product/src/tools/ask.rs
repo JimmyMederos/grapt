@@ -4,8 +4,9 @@
 //!
 //! A Session's own turn does not wait for its user: the call returns the
 //! question's id at once, and [`crate::questions`] owns the question from then
-//! on. A call nothing could deliver a later answer to (a helper agent's, code's
-//! or an ephemeral session's) waits instead, and its question ends with it.
+//! on. A call nothing could deliver a later answer to (a helper agent's or
+//! code's) waits instead, and its question ends with it. So does one of a client
+//! that settles every question before its turn ends.
 use super::*;
 use crate::questions::{self, Ending};
 use grapt_store::form::{
@@ -221,6 +222,8 @@ pub(super) async fn run(
     if !approvals.available()? {
         return encode(outcome("no_user_available", "No user available. Continue with a reasonable assumption or explain the blocker; do not ask again through this tool."));
     }
+    // A client that follows the turn only to its end must settle it within.
+    let told_later = told_later && !approvals.questions_wait()?;
     let mut live = crate::application::read_projection::blocking(|| {
         LiveQuestion::create(producer, session, &args, call, told_later)
     })?;

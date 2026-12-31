@@ -268,6 +268,7 @@ impl Ui {
     /// The questions nobody waits for take the line above the composer.
     fn carve_questions_row(&mut self, frame: &mut Frame<'_>, conversation: &mut Rect) {
         if self.forms.waiting() == 0 || conversation.height <= 1 {
+            self.forms.hide_row();
             return;
         }
         conversation.height -= 1;

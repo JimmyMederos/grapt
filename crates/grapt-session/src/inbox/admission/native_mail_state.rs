@@ -217,6 +217,19 @@ pub(super) fn release_for_answer(
     append(tx, held, session, &event, &state, created_ms)
 }
 
+/// The input whose user lifted the last stop of `session`, unless a stop or
+/// another change came since.
+pub(super) fn lifted_by(
+    connection: &rusqlite::Connection,
+    session: &SessionId,
+) -> Result<Option<String>, InboxError> {
+    let (event, _) = latest(connection, session)?;
+    let input = event.as_ref().map(EventId::as_str);
+    Ok(input
+        .and_then(|event| event.strip_prefix("evt_native_resume_"))
+        .map(str::to_owned))
+}
+
 pub(super) fn admission_target(
     connection: &rusqlite::Connection,
     session: &SessionId,

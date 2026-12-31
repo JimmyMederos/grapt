@@ -33,8 +33,11 @@ when you disconnect and across a service restart. The assistant can withdraw it,
 and stopping the Session or rewinding past the question does too; an answer sent
 after that is refused.
 
-A helper agent, a session that is not saved and a script that calls the tool wait
-for the answer instead. Such a question opens at once, Escape declines it, and
-it ends with its call. Headless and `run` sessions without
-a person return `no_user_available` immediately so the assistant can continue
+Some callers still wait for the answer: a helper agent, a script that calls the
+tool, and a turn whose client ends with it, as an editor connected over ACP does.
+Such a question opens at once, Escape declines it, and it ends with its call;
+Grapt declines it for an ACP client, which has no way to show it. If one arrives
+while you are on another card, it opens when you close that card.
+A session that is not saved cannot ask questions. Headless and `run` sessions
+without a person return `no_user_available` immediately so the assistant can continue
 with an assumption or explain what is blocked.

@@ -8,6 +8,18 @@ pub(super) struct Attachment {
 
 impl Attachment {
     pub(super) fn open(address: SocketAddr, scope: &str) -> Self {
+        Self::open_with(address, scope, "")
+    }
+
+    /// An approver of the turn of `input` alone, that settles every question
+    /// before the turn ends, as a client of one prompt at a time does.
+    pub(super) fn open_for(address: SocketAddr, session: &str, input: &str) -> Self {
+        let headers =
+            format!("X-Grapt-Approver-Input: {input}\r\nX-Grapt-Approver-Questions: wait\r\n");
+        Self::open_with(address, session, &headers)
+    }
+
+    fn open_with(address: SocketAddr, scope: &str, headers: &str) -> Self {
         assert!(
             scope == "*" || scope.parse::<SessionId>().is_ok(),
             "invalid fixture approval scope"
@@ -17,7 +29,7 @@ impl Attachment {
         stream
             .set_read_timeout(Some(Duration::from_secs(5)))
             .unwrap_or_else(|e| panic!("approver timeout: {e}"));
-        write!(stream, "GET /api/event HTTP/1.1\r\nHost: {address}\r\nAuthorization: {AUTHORIZATION}\r\nX-Grapt-Approver: {scope}\r\nConnection: close\r\n\r\n").unwrap_or_else(|e| panic!("approver request: {e}"));
+        write!(stream, "GET /api/event HTTP/1.1\r\nHost: {address}\r\nAuthorization: {AUTHORIZATION}\r\nX-Grapt-Approver: {scope}\r\n{headers}Connection: close\r\n\r\n").unwrap_or_else(|e| panic!("approver request: {e}"));
         let mut head = Vec::new();
         for _ in 0..16_384 {
             let mut byte = [0_u8; 1];

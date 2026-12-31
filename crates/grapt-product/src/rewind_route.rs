@@ -11,7 +11,7 @@ use grapt_types::{ClockAuthority, DeterministicAuthorities, MessageId, SessionId
 use serde_json::{json, Value};
 use std::sync::Arc;
 
-use crate::application::{context, read_projection, ServerApplication};
+use crate::application::{context, input_events, read_projection, ServerApplication};
 use crate::continuation;
 use crate::questions;
 use crate::wire_dto::{conflict, decode, invalid, unknown};
@@ -29,7 +29,9 @@ fn lookup(application: &ServerApplication, session: &SessionId) -> Result<(), Er
 fn refusal(error: RewindError) -> Error {
     let text = error.to_string();
     match error {
-        RewindError::Stale | RewindError::Pending => Error::Conflict(conflict(text)),
+        RewindError::Stale | RewindError::Pending | RewindError::Discard(_) => {
+            Error::Conflict(conflict(text))
+        }
         RewindError::NotUserPrompt
         | RewindError::AddressTooLong
         | RewindError::PromptTooLong
@@ -134,25 +136,26 @@ impl ServerApplication {
                     "tip":tip, "prompt":selection.prompt(),
                 }}))
                 .map_err(|error| Error::InvalidRequest(invalid(error)))?;
-                let cut = inbox.promoted_cursor(&owner, &selected);
                 let authorities = DeterministicAuthorities::new(&*clock, &*ids);
-                let committed = rewind::commit(
+                let created_ms = clock.now().as_millis();
+                // The conversation no longer asks what it asked in between: an
+                // answer would be to nothing. One asked since is its own.
+                let discarded = (selection.boundary().value(), selection.tip().value());
+                let mut withdrawn = Vec::new();
+                let committed = rewind::commit_and(
                     inbox.store_mut(),
                     &authorities,
                     &selection,
                     &mut [&mut grapt_session::instruction::InstructionProjector],
+                    |tx, held| {
+                        withdrawn =
+                            questions::withdraw_within(tx, held, &owner, discarded, created_ms)?;
+                        Ok(())
+                    },
                 )
                 .map_err(refusal)?;
-                // The conversation no longer asks these: an answer would be to
-                // nothing. The rewind stands even if one cannot be withdrawn.
-                let created_ms = clock.now().as_millis();
-                let withdrawn = cut.map_err(Into::into).and_then(|cut| {
-                    questions::withdraw_open_on(inbox, &hub, &owner, cut, created_ms)
-                });
-                if let Err(error) = withdrawn {
-                    grapt_extensions::server_log::warn(format_args!(
-                        "session {owner}: a question asked in rewound history stays open: {error}"
-                    ));
+                for event in &withdrawn {
+                    input_events::publish_id(inbox, &hub, &owner, event);
                 }
                 Ok::<_, Error>((committed, selection.prompt().to_owned()))
             })

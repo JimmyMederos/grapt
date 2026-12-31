@@ -31,6 +31,17 @@ impl Inbox {
         request: &SyntheticAdmitRequest<'_>,
         native_mail_wake: bool,
     ) -> Result<AdmitOutcome, InboxError> {
+        super::question_identity::refuse_reserved(request.input)?;
+        Self::admit_owned_synthetic_within(tx, held, request, native_mail_wake)
+    }
+
+    /// [`Self::admit_synthetic_within`] for the owner of a reserved identity.
+    pub(super) fn admit_owned_synthetic_within(
+        tx: &GovernedTransaction<'_>,
+        held: &HeldWriters,
+        request: &SyntheticAdmitRequest<'_>,
+        native_mail_wake: bool,
+    ) -> Result<AdmitOutcome, InboxError> {
         const MAX_TEXT_BYTES: usize = 256 * 1_024;
         use super::pending::{MAX_DESCRIPTION_BYTES, MAX_METADATA_BYTES};
         if request.text.is_empty() || request.text.len() > MAX_TEXT_BYTES {

@@ -3,6 +3,11 @@
 //! work, or by one wake of an idle Session.
 use super::*;
 
+#[path = "ask_user/bounds.rs"]
+mod bounds;
+#[path = "ask_user/recovery.rs"]
+mod recovery;
+
 const ANSWER: &str = r#"{"answer":{"color":"Violet","features":["Fast","Small"]}}"#;
 
 struct Journey {
@@ -40,13 +45,12 @@ impl Journey {
     }
 
     fn prompt(&self) {
+        self.send(&serde_json::json!({"text":"ask my preferences"}));
+    }
+
+    fn send(&self, prompt: &serde_json::Value) {
         let path = format!("/api/session/{}/prompt", self.session);
-        json(
-            self.address,
-            "POST",
-            &path,
-            r#"{"text":"ask my preferences"}"#,
-        );
+        json(self.address, "POST", &path, &prompt.to_string());
     }
 
     fn forms(&self) -> Vec<serde_json::Value> {
@@ -125,8 +129,12 @@ impl Journey {
 }
 
 fn ask() -> Script {
+    ask_as("call_question")
+}
+
+fn ask_as(call: &'static str) -> Script {
     Script::ToolInput {
-        call: "call_question",
+        call,
         tool: "request_user_input",
         arguments: serde_json::json!({"questions":[
             {"id":"color","header":"Color","question":"Which color?","options":[{"label":"Blue","description":"Cool"},{"label":"Red","description":"Warm"}]},
@@ -136,14 +144,20 @@ fn ask() -> Script {
 }
 
 /// What the model was told its call returned, in the conversation of `call`.
-fn returned(journey: &Journey, call: usize, id: &str) -> serde_json::Value {
+fn output(journey: &Journey, call: usize, id: &str) -> String {
     let input = journey.input(call);
     let output = input
         .iter()
         .find(|item| item["type"] == "function_call_output" && item["call_id"] == id)
-        .and_then(|item| item["output"].as_str())
-        .unwrap_or_else(|| panic!("no result of {id}"));
-    serde_json::from_str(output).unwrap_or_else(|error| panic!("{output}: {error}"))
+        .and_then(|item| item["output"].as_str());
+    output
+        .unwrap_or_else(|| panic!("no result of {id}"))
+        .to_owned()
+}
+
+fn returned(journey: &Journey, call: usize, id: &str) -> serde_json::Value {
+    let output = output(journey, call, id);
+    serde_json::from_str(&output).unwrap_or_else(|error| panic!("{output}: {error}"))
 }
 
 #[test]
@@ -290,7 +304,13 @@ fn a_withdrawal_and_a_stop_end_a_question_and_a_late_answer_conflicts() {
 #[test]
 fn a_fork_leaves_the_question_to_its_parent_and_a_rewind_withdraws_it() {
     let _journey = process_journey_custody();
-    let journey = Journey::start("rewind", vec![ask(), Script::Success]);
+    let scripts = vec![
+        ask(),
+        Script::Success,
+        ask_as("call_again"),
+        Script::Success,
+    ];
+    let journey = Journey::start("rewind", scripts);
     let _attachment = journey.attend();
     journey.prompt();
     journey.rests_at(2);
@@ -321,16 +341,26 @@ fn a_fork_leaves_the_question_to_its_parent_and_a_rewind_withdraws_it() {
     let preview = format!("{path}/rewind/preview");
     let cut = json(journey.address, "POST", &preview, r#"{"prompts":1}"#);
     let cut = serde_json::json!({"messageID":cut["data"]["messageID"],"tip":cut["data"]["tip"]});
-    json(
-        journey.address,
-        "POST",
-        &format!("{path}/rewind"),
-        &cut.to_string(),
-    );
+    let rewind = || {
+        let path = format!("{path}/rewind");
+        let done = json(journey.address, "POST", &path, &cut.to_string());
+        done["data"]["committedSeq"].clone()
+    };
+    let committed = rewind();
     assert!(journey.forms().is_empty());
     assert_eq!(journey.status(&form), "cancelled");
     assert_eq!(journey.settle(&form, "reply", ANSWER), 409);
     journey.rests_at(2);
+
+    // A client that lost the reply sends the same rewind again. What the
+    // Session asked since is not of the history it cut.
+    let _attachment = journey.attend();
+    journey.prompt();
+    journey.rests_at(4);
+    let since = journey.question();
+    assert_ne!(since["id"], form["id"]);
+    assert_eq!(rewind(), committed);
+    assert_eq!(journey.forms(), std::slice::from_ref(&since));
     journey.finish();
 }
 

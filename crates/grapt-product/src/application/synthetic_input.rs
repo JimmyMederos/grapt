@@ -90,7 +90,8 @@ impl SyntheticRefusal {
     pub(crate) fn inbox(error: InboxError) -> Self {
         match error {
             InboxError::NativeWakeHeld => Self::Held,
-            InboxError::Conflict { .. }
+            InboxError::ReservedInput { .. }
+            | InboxError::Conflict { .. }
             | InboxError::Corruption { .. }
             | InboxError::PendingBound(_) => Self::Session(error.to_string()),
             unavailable => Self::Unavailable(unavailable.to_string()),

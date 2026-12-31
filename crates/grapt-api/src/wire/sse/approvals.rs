@@ -7,6 +7,10 @@ pub(super) const APPROVER_HEADER: &str = "x-grapt-approver";
 pub(super) const LEGACY_APPROVER_HEADER: &str = "x-secode-approver"; // grapt-rename: keep
 /// Optional prompt input identity that scopes an approver to its own turn.
 pub(super) const APPROVER_INPUT_HEADER: &str = "x-grapt-approver-input";
+/// How an approver takes the questions of a turn it approves for. Its one value,
+/// `wait`, is a client's that settles each while the turn is still running and
+/// follows nothing after its end, so no question may outlive its call.
+pub(super) const APPROVER_QUESTIONS_HEADER: &str = "x-grapt-approver-questions";
 
 #[derive(Debug, Clone)]
 pub(super) struct Approver {
@@ -14,6 +18,7 @@ pub(super) struct Approver {
     session: Option<SessionId>,
     input: Option<MessageId>,
     automated: bool,
+    questions_wait: bool,
 }
 
 impl Approver {
@@ -47,8 +52,14 @@ impl Approver {
         if input_values.next().is_some() {
             return Err(());
         }
+        let mut questions = headers.get_all(APPROVER_QUESTIONS_HEADER).iter();
+        let questions_wait = match (questions.next(), questions.next()) {
+            (None, _) => false,
+            (Some(value), None) if value == "wait" => true,
+            (Some(_), _) => return Err(()),
+        };
         let Some(session) = session else {
-            return if first_input.is_some() {
+            return if first_input.is_some() || questions_wait {
                 Err(())
             } else {
                 Ok(None)
@@ -72,6 +83,7 @@ impl Approver {
             session,
             input,
             automated,
+            questions_wait,
         }))
     }
 
@@ -100,7 +112,10 @@ pub(super) struct ApprovalState {
 }
 
 impl ApprovalState {
-    fn matches(&self, subscribers: &[SubscriberSender]) -> bool {
+    fn approvers<'a>(
+        &'a self,
+        subscribers: &'a [SubscriberSender],
+    ) -> impl Iterator<Item = &'a Approver> {
         live_approvers(
             subscribers,
             &self.principal,
@@ -108,7 +123,11 @@ impl ApprovalState {
             self.owner_input.as_ref(),
             &self.location,
         )
-        .any(|approver| !self.interactive_only || !approver.automated)
+    }
+
+    fn matches(&self, subscribers: &[SubscriberSender]) -> bool {
+        self.approvers(subscribers)
+            .any(|approver| !self.interactive_only || !approver.automated)
     }
 }
 
@@ -199,6 +218,20 @@ impl ApprovalWatch {
             .lock()
             .map_err(|_| SseError::RegistryUnavailable)?;
         Ok(self.state.available.load(Ordering::Acquire))
+    }
+
+    /// Whether an approver of this turn needs its questions settled within it.
+    pub fn questions_wait(&self) -> Result<bool, SseError> {
+        let registry = self
+            .hub
+            .subscribers
+            .lock()
+            .map_err(|_| SseError::RegistryUnavailable)?;
+        let waits = self
+            .state
+            .approvers(&registry)
+            .any(|approver| approver.questions_wait);
+        Ok(waits)
     }
 
     /// A fast reconnect cannot erase a last-approver disconnect before the

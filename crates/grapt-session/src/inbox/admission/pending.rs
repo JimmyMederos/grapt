@@ -204,6 +204,7 @@ impl<S: InboxStore> Inbox<S> {
         if input.as_str().len() > MAX_PENDING_ID_BYTES as usize {
             return Err(InboxError::PendingBound("pending input id bytes"));
         }
+        super::question_identity::refuse_reserved(input)?;
         let held = self.store.held_writers();
         let tx = self.store.governed_transaction()?;
         let pending: bool = tx.query_row(

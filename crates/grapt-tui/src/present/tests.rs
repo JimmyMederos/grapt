@@ -524,3 +524,87 @@ fn a_focused_question_paints_answers_live() -> Result<(), Box<dyn std::error::Er
     );
     Ok(())
 }
+
+/// Questions come and go while nothing else changes. Neither fast path may keep
+/// a canvas that hides one, miscounts them or shows one that is gone.
+#[test]
+fn waiting_questions_repaint_a_retained_canvas_and_stay_clickable(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+    use grapt_client::wire;
+    use ratatui::layout::Position;
+    let asked = |id: &str| {
+        let form = serde_json::json!({"data":{"id":id,"sessionID":"ses_row","title":"Questions",
+            "metadata":{"kind":"request_user_input","delivery":"async"},
+            "fields":[{"key":"color","title":"Color","description":"Which color?",
+                "type":"string","required":true,"custom":true,
+                "options":[{"value":"Red","label":"Red","description":"red"}]}]}});
+        wire::decode_form(form.to_string().as_bytes())
+    };
+    fn row(terminal: &Terminal<TestBackend>) -> Option<Position> {
+        let buffer = terminal.backend().buffer();
+        let on_row = |at: &Position| {
+            let line = (at.x..buffer.area.right()).map(|x| buffer[(x, at.y)].symbol());
+            line.collect::<String>().starts_with("click or F6")
+        };
+        buffer.area.positions().find(on_row)
+    }
+    fn press(at: Position, ui: &mut Ui) -> bool {
+        let event = MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: at.x,
+            row: at.y,
+            modifiers: KeyModifiers::NONE,
+        };
+        crate::mouse::handle(event, ui);
+        let opened = ui.question_shown();
+        if opened {
+            let escape = crossterm::event::KeyCode::Esc;
+            ui.forms
+                .key(crossterm::event::KeyEvent::new(escape, KeyModifiers::NONE));
+        }
+        opened
+    }
+    for typing in [false, true] {
+        let mut terminal = Terminal::new(TestBackend::new(80, 24))?;
+        let mut ui = Ui::new(false);
+        ui.input.composer.insert_str("KEPT draft");
+        let mut presenter = Presenter::default();
+        terminal.draw(|f| presenter.render(&mut ui, f, false))?;
+        assert!(presenter.chrome.is_some(), "no canvas was retained");
+        assert_eq!(row(&terminal), None);
+        let session = wire::session_id("ses_row")?;
+        let mut at = Position::default();
+        for (listed, says) in [
+            (vec!["frm_one"], "1 question waiting"),
+            (vec!["frm_one", "frm_two"], "2 questions waiting"),
+            // The first was withdrawn, then the last gave way to another.
+            (vec!["frm_two"], "1 question waiting"),
+            (vec!["frm_three"], "1 question waiting"),
+        ] {
+            let rows = listed
+                .iter()
+                .map(|id| asked(id))
+                .collect::<Result<_, _>>()?;
+            ui.forms.update(Some(session.clone()), None, rows);
+            terminal.draw(|f| presenter.render(&mut ui, f, typing))?;
+            let text = crate::test_support::screen(&terminal);
+            assert!(text.contains(says), "{listed:?} {typing}: {text}");
+            at = row(&terminal).ok_or("row")?;
+            assert!(press(at, &mut ui), "{listed:?} {typing}: a dead row");
+            assert!(!ui.question_shown());
+            terminal.draw(|f| presenter.render(&mut ui, f, typing))?;
+            assert_eq!(row(&terminal), Some(at));
+        }
+        ui.forms.update(Some(session), None, Vec::new());
+        terminal.draw(|f| presenter.render(&mut ui, f, typing))?;
+        assert_eq!(
+            row(&terminal),
+            None,
+            "{typing}: a withdrawn question stayed"
+        );
+        assert!(!press(at, &mut ui));
+        assert_eq!(crate::keys::draft(&ui), "KEPT draft");
+    }
+    Ok(())
+}

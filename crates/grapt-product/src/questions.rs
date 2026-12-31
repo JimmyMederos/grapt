@@ -12,6 +12,7 @@ use grapt_store::form::catalog::{
 };
 use grapt_store::form::service::Settlement;
 use grapt_store::form::{FormError, FormService};
+use grapt_store::{GovernedTransaction, HeldWriters};
 use grapt_types::{CasOutcome, EventId, FormId, SessionId};
 use serde_json::{json, Value};
 
@@ -39,8 +40,6 @@ pub(crate) enum QuestionStoreError {
     Catalog(#[from] FormCatalogError),
     #[error("question settlement identity")]
     Identity(#[source] grapt_types::IdError),
-    #[error("question origin: {0}")]
-    Origin(#[from] rusqlite::Error),
 }
 
 /// The questions `session` has open and does not wait for, newest first.
@@ -61,9 +60,7 @@ pub(crate) fn end_on(
     ending: Ending<'_>,
     created_ms: i64,
 ) -> Result<CasOutcome, QuestionStoreError> {
-    let event: EventId = format!("evt_question_settled_{}", question.as_str())
-        .parse()
-        .map_err(QuestionStoreError::Identity)?;
+    let event = settled_event(question)?;
     let (answer, text) = match ending {
         Ending::Answered(answer) => (Some(answer), Some(answered(question, info, answer))),
         Ending::Declined => (None, Some(declined(question, info))),
@@ -96,40 +93,51 @@ pub(crate) fn end_on(
     Ok(outcome)
 }
 
-/// Withdraw the questions `session` has open: all of them, or only those it
-/// asked after `since`.
+/// Withdraw every question `session` has open.
 pub(crate) fn withdraw_open_on(
     inbox: &mut LentInbox<'_>,
     hub: &DogfoodEventHub,
     session: &SessionId,
-    since: Option<u64>,
     created_ms: i64,
 ) -> Result<(), QuestionStoreError> {
     for form in open_on(inbox, session)? {
-        if let Some(since) = since {
-            if asked_at(inbox, session, &form.id)? <= since {
-                continue;
-            }
-        }
         let question = (session, &form.id, &form.info);
         end_on(inbox, hub, question, Ending::Withdrawn, created_ms)?;
     }
     Ok(())
 }
 
-fn asked_at(
-    inbox: &LentInbox<'_>,
+/// Withdraw the open questions `session` asked after the first of `between` and
+/// no later than the second, in the transaction that discards that history.
+/// Returns the events to publish once it commits.
+pub(crate) fn withdraw_within(
+    tx: &GovernedTransaction<'_>,
+    held: &HeldWriters,
     session: &SessionId,
-    question: &FormId,
-) -> Result<u64, QuestionStoreError> {
-    let seq: i64 = inbox.store().connection().query_row(
-        "SELECT seq FROM event WHERE aggregate_family = 'session' AND aggregate_id = ?1
-           AND type = 'form.created.1'
-           AND CASE WHEN json_valid(data) THEN json_extract(data, '$.form.id') END = ?2",
-        [session.as_str(), question.as_str()],
-        |row| row.get(0),
-    )?;
-    Ok(seq.unsigned_abs())
+    between: (u64, u64),
+    created_ms: i64,
+) -> Result<Vec<EventId>, QuestionStoreError> {
+    let mut withdrawn = Vec::new();
+    for question in FormService::open_unattended_within(tx, session, between)? {
+        let event = settled_event(&question)?;
+        let settlement = Settlement {
+            event: &event,
+            form: &question,
+            session,
+            answer: None,
+            created_ms,
+        };
+        if FormService::settle_within(tx, held, settlement)? == CasOutcome::Applied {
+            withdrawn.push(event);
+        }
+    }
+    Ok(withdrawn)
+}
+
+fn settled_event(question: &FormId) -> Result<EventId, QuestionStoreError> {
+    format!("evt_question_settled_{}", question.as_str())
+        .parse()
+        .map_err(QuestionStoreError::Identity)
 }
 
 /// Each question's words, which the Session may no longer have in its context,

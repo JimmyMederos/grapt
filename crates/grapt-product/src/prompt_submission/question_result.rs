@@ -1,12 +1,13 @@
 //! Wakes an idle Session for the answer to a question it did not wait for.
 //!
 //! The answer is a durable record, committed with the question's settlement,
-//! that the Session reads at its next Step, whoever starts that. A Session at
-//! work, or with a prompt to run, reads it there. One that is idle is woken
-//! once: decided while holding a reservation only an idle Session gives, and
-//! under what is left of the last run's limits. An answer is its user's own
-//! act, so unlike a background command's end it needs no window, and goes on
-//! after a run that failed. A stop made after it keeps it for the next prompt.
+//! that the Session reads at its next Step, whoever starts that. The record
+//! itself never starts one: a Session at work, or with a prompt to run, reads
+//! it there. One that is idle is woken once: decided while holding a
+//! reservation only an idle Session gives, and under what is left of the last
+//! run's limits. An answer is its user's own act, so unlike a background
+//! command's end it needs no window, and goes on after a run that failed. A stop made
+//! after it keeps it for the next prompt.
 //!
 //! What a service recorded and did not deliver is owed by the next one: see
 //! [`ServerApplication::wake_for_unread_answers`].
@@ -16,7 +17,8 @@ use super::agent_result::ResultWakeError;
 use super::synthetic::TakenOver;
 use super::*;
 use crate::application::synthetic_input::{Synthetic, SyntheticAdmission, SyntheticRefusal};
-use grapt_session::inbox::{question_wake_input, QuestionWake};
+use grapt_engine::wake_custody::WakeError;
+use grapt_session::inbox::QuestionWake;
 use grapt_types::FormId;
 
 const TEXT: &str = "The user settled a question you asked. What they said is delivered with this \
@@ -26,6 +28,15 @@ const LAST_RETRY: Duration = Duration::from_secs(5);
 /// How long a wake may be refused without a turn running before the answer is
 /// left to the next prompt.
 const GIVE_UP: Duration = Duration::from_secs(60);
+
+/// How many Sessions a service that starts wakes at once.
+const MAX_RECOVERING: usize = 16;
+
+fn unlisted(detail: impl std::fmt::Display) {
+    grapt_extensions::server_log::warn(format_args!(
+        "startup: unread answers could not be listed and wait for a prompt: {detail}"
+    ));
+}
 
 fn left_unread(session: &SessionId, detail: impl std::fmt::Display) {
     grapt_extensions::server_log::warn(format_args!(
@@ -53,25 +64,44 @@ impl ServerApplication {
         }));
     }
 
-    /// Wake every Session an earlier service left with an unread answer.
-    pub(crate) async fn wake_for_unread_answers(&self, principal: &SealedPrincipal) {
-        let unread = self
-            .inbox_gateway()
-            .exclusive(|inbox| inbox.unread_questions())
-            .await;
-        let detail = match unread {
-            Ok(Ok(unread)) => {
-                for (session, question) in unread {
-                    self.wake_for_answer(principal.clone(), session, question);
+    /// Wake every Session an earlier service left with an unread answer, a few
+    /// at a time. A record nobody issued for an answer is named and passed over.
+    pub(crate) fn wake_for_unread_answers(&self, principal: SealedPrincipal) {
+        let application = self.clone();
+        drop(tokio::spawn(async move {
+            let mut following = tokio::task::JoinSet::new();
+            let mut after = None;
+            loop {
+                let page = application
+                    .inbox_gateway()
+                    .exclusive(move |inbox| inbox.unread_answers(after.as_deref()))
+                    .await;
+                let page = match page {
+                    Ok(Ok(page)) => page,
+                    Ok(Err(error)) => break unlisted(error),
+                    Err(error) => break unlisted(error),
+                };
+                for skipped in page.skipped {
+                    grapt_extensions::server_log::warn(format_args!("startup: {skipped}"));
                 }
-                return;
+                for (session, question) in page.questions {
+                    if following.len() >= MAX_RECOVERING {
+                        following.join_next().await;
+                    }
+                    let (application, principal) = (application.clone(), principal.clone());
+                    following.spawn(async move {
+                        application
+                            .follow_answer(&principal, &session, &question)
+                            .await;
+                    });
+                }
+                if page.next.is_none() || application.coordination.prompt_mailbox.closing() {
+                    break;
+                }
+                after = page.next;
             }
-            Ok(Err(error)) => error.to_string(),
-            Err(error) => error.to_string(),
-        };
-        grapt_extensions::server_log::warn(format_args!(
-            "startup: unread answers could not be listed and wait for a prompt: {detail}"
-        ));
+            while following.join_next().await.is_some() {}
+        }));
     }
 
     async fn follow_answer(
@@ -121,37 +151,44 @@ impl ServerApplication {
         }
         // Held from before the record is read again until its turn has ended,
         // so nothing else can start a turn on what is decided here.
-        let Some(wake) = self.coordination.wake_slots.reserve_if_idle(session)? else {
-            let active = self.executor.active_executions();
-            return match active.iter().any(|(active, _)| active == session) {
-                true => Ok(false),
-                false => Err(ResultWakeError::Busy),
-            };
+        let wake = match self.coordination.wake_slots.reserve_if_idle(session) {
+            Ok(Some(wake)) => wake,
+            // A command its user typed, or a rewind, has the Session to itself
+            // for as long as that takes.
+            Err(WakeError::ExclusiveSession) => return Ok(false),
+            Ok(None) => {
+                let active = self.executor.active_executions();
+                return match active.iter().any(|(active, _)| active == session) {
+                    true => Ok(false),
+                    false => Err(ResultWakeError::Busy),
+                };
+            }
+            Err(error) => return Err(error.into()),
         };
         let (reader, target, asked) = (self.clone(), session.clone(), question.clone());
         let due = self
             .inbox_gateway()
             .exclusive(move |inbox| {
-                match inbox.question_wake(&target, &asked)? {
+                let input = match inbox.question_wake(&target, &asked)? {
                     QuestionWake::Settled => return Ok(None),
                     QuestionWake::Waits => return Err(ResultWakeError::Busy),
-                    QuestionWake::Due => {}
-                }
+                    QuestionWake::Due(input) => input,
+                };
                 let mut metadata = json!({
                     "kind": resume_budget::QUESTION_RESULT,
                     "questionID": asked.as_str(),
                 });
                 let spend =
                     resume_budget::continue_last_run(&reader, inbox, &target, &mut metadata)?;
-                Ok::<_, ResultWakeError>(Some((metadata, spend)))
+                Ok::<_, ResultWakeError>(Some((input, metadata, spend)))
             })
             .await??;
-        let Some((metadata, spend)) = due else {
+        let Some((input, metadata, spend)) = due else {
             return Ok(true);
         };
         let synthetic = Synthetic {
             session: session.clone(),
-            input: question_wake_input(question)?,
+            input,
             text: TEXT.to_owned(),
             description: Some("Question answered".to_owned()),
             metadata: Some(metadata),
@@ -194,7 +231,7 @@ impl ServerApplication {
         );
         blocking(|| {
             self.inbox_gateway().exclusive_blocking(move |inbox| {
-                crate::questions::withdraw_open_on(inbox, &hub, &owner, None, now)
+                crate::questions::withdraw_open_on(inbox, &hub, &owner, now)
             })
         })??;
         Ok(())
