@@ -324,6 +324,41 @@ jobs:
           # packager checks it again, with the executable and license inside it.
           printf '%s  %s\n' "$sha256" "$RUNNER_TEMP/node.tar.xz" | shasum -a 256 --check -
           tar -xf "$RUNNER_TEMP/node.tar.xz" -C "$RUNNER_TEMP/node" --strip-components 1
+      - name: Fetch and stage the pinned StateEngine payload
+        run: |
+          set -euo pipefail
+          se_version=0.1.7
+          se_url="https://github.com/JimmyMederos/StateEngine/releases/download/v${se_version}/stateengine-${se_version}-${TARGET}-unsigned.tar.gz"
+          se_sha256="577f966c4eca0d2b00b8f321be67ba5343801d003866c3229fc7b40896d6c645"
+          curl --fail --silent --show-error --location --retry 3 --output "$RUNNER_TEMP/stateengine.tar.gz" "$se_url"
+          printf '%s  %s\n' "$se_sha256" "$RUNNER_TEMP/stateengine.tar.gz" | shasum -a 256 --check -
+          mkdir -p "$RUNNER_TEMP/se-unpacked"
+          tar -xzf "$RUNNER_TEMP/stateengine.tar.gz" -C "$RUNNER_TEMP/se-unpacked"
+          python3 - "$RUNNER_TEMP/se-unpacked/stateengine-${se_version}-${TARGET}-unsigned" "$RUNNER_TEMP/se-payload" <<'PY'
+          import hashlib, json, shutil, sys, tarfile
+          from pathlib import Path
+          src, dest = Path(sys.argv[1]), Path(sys.argv[2])
+          meta = json.loads((src / "manifest.json").read_text(encoding="utf-8"))
+          dest.mkdir(parents=True)
+          for name in ("se", "build.json", "notices.tar", "NOTICE.txt"):
+              shutil.copyfile(src / name, dest / name)
+          with tarfile.open(src / "notices.tar") as notices:
+              with notices.extractfile("notices/stateengine/LICENSE") as license_file:
+                  (dest / "LICENSE").write_bytes(license_file.read())
+          if (src / "remote-images").is_dir():
+              shutil.copytree(src / "remote-images", dest / "remote-images")
+          (dest / "se").chmod(0o755)
+          def fp(path):
+              with path.open("rb") as stream:
+                  return {"sha256": hashlib.file_digest(stream, "sha256").hexdigest(), "bytes": path.stat().st_size}
+          files = {p.relative_to(dest).as_posix(): fp(p) for p in sorted(dest.rglob("*")) if p.is_file()}
+          doc = {"schema": "stateengine.native-payload/v1", "name": "stateengine",
+                 "runtime": "rust-embedded", "version": meta["version"],
+                 "target": meta["target"], "source_commit": meta["source_commit"],
+                 "entry": "se", "license_path": "LICENSE", "notices_path": "notices.tar",
+                 "files": files}
+          (dest / "native-payload.json").write_text(json.dumps(doc, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+          PY
       - name: Package, then exercise the unpacked tarball
         env:
           RELEASE_VERSION: ${{ inputs.release_version }}
@@ -334,6 +369,7 @@ jobs:
             --artifacts "$RUNNER_TEMP/artifacts" --build-receipt "$RUNNER_TEMP/artifacts/build-receipt.json" \
             --output "$package" --require-plugin-runtime --plugin-runtime "$RUNNER_TEMP/node/bin/node" \
             --plugin-runtime-archive "$RUNNER_TEMP/node.tar.xz" --plugin-runtime-license "$RUNNER_TEMP/node/LICENSE" \
+            --stateengine-payload "$RUNNER_TEMP/se-payload" \
             ${RELEASE_VERSION:+"--release-version=$RELEASE_VERSION"}
           version=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["release_version"])' "$package/release-manifest.json")
           name="grapt-v$version-$TARGET"
