@@ -100,7 +100,7 @@ MAX_ARTIFACT_BYTES = 160 * 1024 * 1024
 MAX_PLUGIN_RUNTIME_BYTES = 160 * 1024 * 1024
 MAX_RECEIPT_BYTES = 1024 * 1024
 #: The version this source is working towards; a release names its own.
-DEFAULT_RELEASE_VERSION = "0.1.6"
+DEFAULT_RELEASE_VERSION = "0.1.7"
 
 
 def release_version(text: str) -> str:

@@ -12,7 +12,7 @@ fn doctor_reports_read_only_health_and_keeps_credentials_private() -> TestResult
     assert_eq!(rep["configuration"]["status"], "valid", "{rep}");
     assert_eq!(rep["providers"], json!(["openai"]));
     assert_eq!(rep["store"]["status"], "absent");
-    assert_eq!(rep["version"], "0.1.6");
+    assert_eq!(rep["version"], "0.1.7");
     let build = rep["build"].as_str().unwrap_or_default();
     assert!(build.starts_with("build "));
     assert!(rep["healthy"] == st.success() && rep["healthy"] == rep["sandbox"]["ready"]);
