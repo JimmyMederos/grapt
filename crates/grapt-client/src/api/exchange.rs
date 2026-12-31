@@ -55,7 +55,9 @@ impl ApiClient {
             limit: MAX_RESPONSE_BODY_BYTES,
         };
         if request.operation() == Operation::Session(SessionOperation::Active) {
-            exchange = exchange.header("x-grapt-active-capabilities", "provider-waiting");
+            exchange = exchange
+                .header("x-grapt-active-capabilities", "provider-waiting")
+                .header("x-grapt-active-capabilities", "woken-by");
         }
         exchange
     }
@@ -294,8 +296,8 @@ mod tests {
     use std::error::Error;
 
     #[tokio::test]
-    async fn session_activity_opts_in_to_provider_waiting_on_the_wire() -> Result<(), Box<dyn Error>>
-    {
+    async fn session_activity_opts_in_to_its_optional_fields_on_the_wire(
+    ) -> Result<(), Box<dyn Error>> {
         use crate::api::{ClientEndpoint, REQUEST_ALLOWANCE};
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -312,7 +314,7 @@ mod tests {
                 assert!(head.len() < 8192);
                 head.push(stream.read_u8().await?);
             }
-            let body = r#"{"data":{"ses_a":{"type":"running","providerWaiting":true}}}"#;
+            let body = r#"{"data":{"ses_a":{"type":"running","providerWaiting":true,"wokenBy":"msg_shell_wake_1"}}}"#;
             let reply = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len());
             stream.write_all(reply.as_bytes()).await?;
             Ok::<_, std::io::Error>(head)
@@ -326,13 +328,19 @@ mod tests {
             head.starts_with("GET /api/session/active HTTP/1.1\r\n"),
             "{head}"
         );
-        assert!(
-            head.lines()
-                .any(|line| line
-                    .eq_ignore_ascii_case("x-grapt-active-capabilities: provider-waiting")),
-            "{head}"
+        for asked in ["provider-waiting", "woken-by"] {
+            let header = format!("x-grapt-active-capabilities: {asked}");
+            assert!(
+                head.lines().any(|line| line.eq_ignore_ascii_case(&header)),
+                "{head}"
+            );
+        }
+        let row = activity?.ok_or("the Session is active")?;
+        assert!(row.provider_waiting);
+        assert_eq!(
+            row.woken_by,
+            crate::wire::MessageWireId::parse("msg_shell_wake_1".to_owned())
         );
-        assert!(activity?.is_some_and(|row| row.provider_waiting));
         Ok(())
     }
 

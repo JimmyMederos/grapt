@@ -1,5 +1,5 @@
 use grapt_session::inbox::{
-    AdmitOutcome, AdmitRequest, Inbox, InboxEvent, PromoteScope, PromotedInputKind,
+    AdmitOutcome, AdmitRequest, Inbox, InboxError, InboxEvent, PromoteScope, PromotedInputKind,
     SyntheticAdmitRequest, Withdrawal,
 };
 use grapt_store::{AggregateId, AppendInput, EventStore};
@@ -119,12 +119,15 @@ fn a_background_result_owns_and_stops_only_the_turn_it_opened() -> TestResult {
     let (user, wake) = ("msg_user", "msg_shell_wake_1");
     // Each input a run takes, who then owns its approvals, and which of the
     // background results so far still names a turn to stop.
-    let steps: [(&str, &str, bool, &[&str]); 9] = [
+    let steps: [(&str, &str, bool, &[&str]); 11] = [
         ("msg_user", user, false, &[]),
         ("msg_shell_result_0", user, false, &[]),
         (ENDED, "", false, &[]),
         (wake, user, true, &[wake]),
         ("msg_mail", user, true, &[wake]),
+        // A second result, or a wake of its own, joins the turn already open.
+        ("msg_shell_result_joined", user, true, &[wake]),
+        ("msg_agent_result_wake_2", user, true, &[wake]),
         (ENDED, "", false, &[]),
         (
             "msg_shell_result_1",
@@ -140,22 +143,7 @@ fn a_background_result_owns_and_stops_only_the_turn_it_opened() -> TestResult {
     for (n, (name, owner, woken, stoppable)) in steps.into_iter().enumerate() {
         let event: EventId = format!("evt_{n}").parse()?;
         if name == ENDED {
-            let held = inbox.store().held_writers();
-            let tx = inbox.store_mut().governed_transaction()?;
-            EventStore::append_within(
-                &tx,
-                AppendInput {
-                    id: &event,
-                    aggregate: stream.clone(),
-                    writer: held.token(&stream)?,
-                    kind_name: "session.execution.succeeded",
-                    version: EventVersion::new(1).ok_or("version")?,
-                    created_ms: 3,
-                    data: &json!({"sessionID":session.as_str(),"executionID":"exe_1"}),
-                },
-                &mut [],
-            )?;
-            tx.commit()?.discard();
+            end_run(&mut inbox, &stream, &session, &event)?;
             continue;
         }
         let input: MessageId = name.parse()?;
@@ -175,7 +163,7 @@ fn a_background_result_owns_and_stops_only_the_turn_it_opened() -> TestResult {
             assert!(!matches!(queued, Ok(Withdrawal::Withdrawn)), "{queued:?}");
             assert_eq!(inbox.pending_inputs(&session)?.len(), 1);
         }
-        if name == wake || name.starts_with("msg_shell_result") {
+        if name != user && name != "msg_second" {
             results.push(name);
         }
         let mint: EventId = format!("evt_promoted_{n}").parse()?;
@@ -185,11 +173,101 @@ fn a_background_result_owns_and_stops_only_the_turn_it_opened() -> TestResult {
             woken,
         };
         assert_eq!(inbox.approval_owner(&session, &input)?, owned, "{name}");
+        let opener = Inbox::woken_by_within(inbox.store().connection(), &session)?;
+        let expected = stoppable.last().filter(|_| woken).map(|id| id.parse());
+        assert_eq!(opener, expected.transpose()?, "{name}");
         for result in &results {
             let stop = inbox.withdraw_pending_user(&session, &result.parse()?, 4);
             let names = matches!(stop, Ok(Withdrawal::Promoted { .. }));
             assert_eq!(names, stoppable.contains(result), "{result} after {name}");
         }
     }
+    Ok(())
+}
+
+/// A client's prompt never takes the identity of a background result, and a
+/// stop that comes before one bars nothing: once the result opens its turn, a
+/// later stop still names it.
+#[test]
+fn a_background_identity_is_the_services_and_an_early_stop_never_bars_it() -> TestResult {
+    let session: SessionId = "ses_reserved".parse()?;
+    let stream = AggregateId::Session(session.clone());
+    let mut store = EventStore::open_in_memory()?;
+    store.elect_writer(&stream)?;
+    let mut inbox = Inbox::new(store)?;
+    let metadata = json!({});
+    for name in [
+        "msg_agent_result_wake_1",
+        "msg_shell_wake_1",
+        "msg_question_wake_1",
+        "msg_delivery_1",
+        "msg_shell_result_1",
+        "msg_question_result_1",
+    ] {
+        let input: MessageId = name.parse()?;
+        let asked: EventId = format!("evt_asked_{name}").parse()?;
+        let refused = inbox.admit(AdmitRequest {
+            event_id: &asked,
+            session: &session,
+            input: &input,
+            text: "typed by a client",
+            delivery: DeliveryMode::Queue,
+            resume: false,
+            created_ms: 1,
+        });
+        assert!(
+            matches!(&refused, Err(InboxError::ReservedInput { input: named }) if *named == input),
+            "{refused:?}"
+        );
+        let early = inbox.withdraw_pending_user(&session, &input, 2)?;
+        assert_eq!(early, Withdrawal::Unknown, "{name}");
+        // Its owner alone admits a question's.
+        if name.starts_with("msg_question") {
+            continue;
+        }
+        let event: EventId = format!("evt_{name}").parse()?;
+        inbox.admit_synthetic(request(&event, &session, &input, "done", &metadata))?;
+        let queued = inbox.withdraw_pending_user(&session, &input, 2)?;
+        assert_eq!(queued, Withdrawal::Unknown, "{name}");
+        assert_eq!(inbox.pending_inputs(&session)?.len(), 1, "{name}");
+        let mint: EventId = format!("evt_promoted_{name}").parse()?;
+        inbox.promote(&session, PromoteScope::InputAtIdle, &mut || mint.clone(), 3)?;
+        let stop = inbox.withdraw_pending_user(&session, &input, 4)?;
+        assert!(
+            matches!(stop, Withdrawal::Promoted { .. }),
+            "{name}: {stop:?}"
+        );
+        end_run(
+            &mut inbox,
+            &stream,
+            &session,
+            &format!("evt_end_{name}").parse()?,
+        )?;
+    }
+    Ok(())
+}
+
+fn end_run(
+    inbox: &mut Inbox,
+    stream: &AggregateId,
+    session: &SessionId,
+    event: &EventId,
+) -> TestResult {
+    let held = inbox.store().held_writers();
+    let tx = inbox.store_mut().governed_transaction()?;
+    EventStore::append_within(
+        &tx,
+        AppendInput {
+            id: event,
+            aggregate: stream.clone(),
+            writer: held.token(stream)?,
+            kind_name: "session.execution.succeeded",
+            version: EventVersion::new(1).ok_or("version")?,
+            created_ms: 3,
+            data: &json!({"sessionID":session.as_str(),"executionID":"exe_1"}),
+        },
+        &mut [],
+    )?;
+    tx.commit()?.discard();
     Ok(())
 }

@@ -76,24 +76,16 @@ impl AcpService {
                             // The retry started while the stream was rebinding,
                             // so its restart was never seen live.
                             Err(_) if delivery.retry_witnessed() => {
-                                delivery.restart_text(&key);
-                                self.restarted(state, kind, message).await?;
+                                self.restart_text(state, &key, delivery).await?;
                                 0
                             }
                             Err(fault) => return Err(fault),
                         };
                         for text in chunks(&text[sent..]) {
-                            delivery
-                                .send_text(
-                                    key.clone(),
-                                    &text,
-                                    self.update(
-                                        state,
-                                        json!({"sessionUpdate": kind, "messageId": message,
-                                    "content": {"type": "text", "text": text}}),
-                                    ),
-                                )
-                                .await?;
+                            let owed = json!({"sessionUpdate": kind, "messageId": message,
+                                "content": {"type": "text", "text": text}});
+                            let owed = self.ready(state, owed).await?;
+                            delivery.send_text(key.clone(), &text, owed.send()).await?;
                         }
                     }
                     Some("tool") => self.recover_tool(state, part, delivery).await?,

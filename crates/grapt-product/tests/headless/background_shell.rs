@@ -515,6 +515,45 @@ fn an_end_during_the_last_answer_is_read_by_the_same_turn() {
     journey.finish();
 }
 
+/// The service names the result that woke a running turn, to a client that
+/// asks: a prompt's turn has none, and a stop of the named one ends the turn.
+#[test]
+fn a_woken_turn_is_active_under_the_result_that_opened_it() {
+    let _journey = process_journey_custody();
+    let ((asked, prompted), (last, woken)) = (gated("Building."), gated("It passed."));
+    let command = serde_json::json!({"command":held(0),"run_in_background":true});
+    let scripts = vec![shell(command), asked, last];
+    let journey = start("background-woken-by", true, None, scripts);
+    let session = create(journey.address);
+    let active =
+        || json(journey.address, "GET", "/api/session/active", "")["data"][&session].clone();
+    journey.prompt(&session, "build", None);
+    let _ = prompted[0].wait();
+    let row = active();
+    assert!(
+        row["executionID"].is_string() && row.get("wokenBy").is_none(),
+        "{row}"
+    );
+    let _ = prompted[1].wait();
+    assert_eq!(journey.parked(), session);
+    assert!(
+        active().get("wokenBy").is_none(),
+        "a parked Session runs no turn"
+    );
+    journey.release();
+    let _ = woken[0].wait();
+    let row = active();
+    let opener = row["wokenBy"].as_str().unwrap_or_default();
+    assert!(opener.starts_with("msg_shell_wake_"), "{row}");
+    let (_, plain) = request(journey.address, "GET", "/api/session/active", "");
+    assert!(!String::from_utf8_lossy(&plain).contains("wokenBy"));
+    let named = serde_json::json!({"resumePending":true,"inputID":opener});
+    stop(journey.address, &session, &named.to_string());
+    assert_idle(journey.address, &session);
+    let _ = woken[1].wait();
+    journey.finish();
+}
+
 /// The command ends before its turn's next Step: that Step reads the end, and
 /// no other turn is started for it.
 #[test]

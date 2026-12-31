@@ -29,20 +29,20 @@ impl AcpService {
         if delivery.had_gap() || delivery.terminal_sent(&call) {
             return Ok(());
         }
-        self.update(
-            state,
-            json!({
-                "sessionUpdate": "tool_call",
-                "toolCallId": call.clone(),
-                "title": name,
-                "kind": tool_kind(&name),
-                "status": "pending",
-                "rawInput": {},
-            }),
-        )
-        .await?;
-        delivery.record_call(&call)?;
-        Ok(())
+        let ready = self
+            .ready(
+                state,
+                json!({
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": call.clone(),
+                    "title": name,
+                    "kind": tool_kind(&name),
+                    "status": "pending",
+                    "rawInput": {},
+                }),
+            )
+            .await?;
+        delivery.send_call(&call, ready.send()).await
     }
 
     pub(super) async fn tool_called(
@@ -94,7 +94,7 @@ impl AcpService {
         if delivery.claim_sync(&call)? {
             self.sync_edited_files(state, data).await?;
         }
-        self.update(
+        let ready = self.ready(
             state,
             json!({
                 "sessionUpdate": "tool_call_update",
@@ -108,8 +108,7 @@ impl AcpService {
             }),
         )
         .await?;
-        delivery.record_terminal(&call)?;
-        Ok(())
+        delivery.send_terminal(&call, ready.send()).await
     }
 
     pub(super) async fn tool_failed(
@@ -129,22 +128,22 @@ impl AcpService {
         if delivery.had_gap() || delivery.terminal_sent(&call) {
             return Ok(());
         }
-        self.update(
-            state,
-            json!({
-                "sessionUpdate": "tool_call_update",
-                "toolCallId": call.clone(),
-                "title": tool.name,
-                "kind": tool_kind(&tool.name),
-                "status": "failed",
-                "content": [{"type":"content","content":{"type":"text","text":message}}],
-                "rawInput": tool.input,
-                "rawOutput": {"error": message},
-            }),
-        )
-        .await?;
-        delivery.record_terminal(&call)?;
-        Ok(())
+        let ready = self
+            .ready(
+                state,
+                json!({
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": call.clone(),
+                    "title": tool.name,
+                    "kind": tool_kind(&tool.name),
+                    "status": "failed",
+                    "content": [{"type":"content","content":{"type":"text","text":message}}],
+                    "rawInput": tool.input,
+                    "rawOutput": {"error": message},
+                }),
+            )
+            .await?;
+        delivery.send_terminal(&call, ready.send()).await
     }
 
     pub(in crate::acp) async fn sync_edited_files(

@@ -92,9 +92,7 @@ fn provider_fallback_respects_attempt_budget_model_compaction_and_partial_output
         let mut rows = Vec::new();
         for line in out.lines() {
             let v: Value = serde_json::from_str(line)?;
-            if let Some(arr) = v["data"].as_array() {
-                rows.extend(arr.iter().cloned());
-            }
+            rows.extend(v["data"].as_array().into_iter().flatten().cloned());
         }
         let ans = rows.iter().rfind(|r| r["type"] == "assistant");
         if partial {

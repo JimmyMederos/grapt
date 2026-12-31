@@ -172,6 +172,17 @@ impl Inbox {
         }
         Ok(true)
     }
+
+    /// The background result that opened the turn `session` runs, while no
+    /// visible user input has joined it.
+    pub fn woken_by_within(
+        connection: &rusqlite::Connection,
+        session: &SessionId,
+    ) -> Result<Option<MessageId>, InboxError> {
+        let visibility =
+            grapt_store::history_visibility::HistoryVisibility::read(connection, session)?;
+        super::woken_turn::turn_opener(connection, session, i64::MAX, &visibility.sql("seq"))
+    }
 }
 
 impl<S: InboxStore> Inbox<S> {
@@ -325,12 +336,13 @@ impl<S: InboxStore> Inbox<S> {
             .transpose()?;
         Ok(TurnOwner {
             input: owner,
-            woken: super::woken_turn::woken_turn(
+            woken: super::woken_turn::turn_opener(
                 self.store.connection(),
                 session,
                 i64::MAX,
                 &visible,
-            )?,
+            )?
+            .is_some(),
         })
     }
 

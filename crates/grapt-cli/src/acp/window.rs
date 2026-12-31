@@ -24,6 +24,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
 use grapt_types::SessionId;
+use serde_json::Value;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
@@ -51,13 +52,22 @@ pub(super) type Seen<'a> = Pin<Box<dyn Future<Output = ()> + Send + 'a>>;
 /// whichever stream holds its window.
 pub(super) trait Follow: Send + Sync {
     fn see<'a>(&'a mut self, event: &'a AdvisoryEvent) -> Seen<'a>;
-    /// Whether a woken turn is running, as far as the events seen tell.
+    /// Whether a woken turn is running or may be about to, as far as the
+    /// events seen tell: none that follow may be missed.
     fn following(&self) -> bool;
     /// Events were lost: durable truth is read before the next one is shown.
     fn missed(&mut self);
-    /// A prompt takes the run: show what the woken turn is still owed and
-    /// leave it.
-    fn settle(&mut self) -> Seen<'_>;
+    /// A window with nothing to follow closed. What runs until the next one
+    /// opens is looked for only once something shows that a turn did.
+    fn window_closed(&mut self);
+    /// Read the durable truth still owed for events that were missed, if any.
+    /// An `idle` window, with no prompt about to run, looks for all of them.
+    fn reconcile(&mut self, idle: bool) -> Seen<'_>;
+    /// Whether that truth is still owed.
+    fn owes(&self) -> bool;
+    /// This client's prompt `input` takes the run: show what the turns before
+    /// it are still owed and leave them. `rows` is history's newest page.
+    fn settle<'a>(&'a mut self, input: &'a str, rows: &'a [Value]) -> Seen<'a>;
     /// This client's own prompt `input` ended, so what the Session runs next
     /// without another prompt goes on from it.
     fn prompted(&mut self, input: &str);
@@ -446,9 +456,11 @@ impl Lending {
     /// needs it, so any other prompt still runs on one stream.
     fn receive(&mut self) {
         self.carry = self.loans.borrow().baton.take();
-        let follower = self.carry.follower.as_ref();
-        if !follower.is_some_and(|follower| follower.following()) {
-            self.carry.stream = None;
+        if let Some(follower) = &mut self.carry.follower {
+            if self.carry.stream.is_none() || !follower.following() {
+                self.carry.stream = None;
+                follower.window_closed();
+            }
         }
     }
 
@@ -475,10 +487,22 @@ impl Lending {
         }
     }
 
-    /// [`Follow::settle`] while the prompt's stream holds the window.
-    pub(super) async fn settle(&mut self) {
+    /// [`Follow::reconcile`] while the prompt's stream holds the window.
+    pub(super) async fn reconcile(&mut self) {
         if let Some(follower) = self.follower() {
-            follower.settle().await;
+            follower.reconcile(false).await;
+        }
+    }
+
+    /// [`Follow::owes`] while the prompt's stream holds the window.
+    pub(super) fn owes(&mut self) -> bool {
+        self.follower().is_some_and(|follower| follower.owes())
+    }
+
+    /// [`Follow::settle`] while the prompt's stream holds the window.
+    pub(super) async fn settle(&mut self, input: &str, rows: &[Value]) {
+        if let Some(follower) = self.follower() {
+            follower.settle(input, rows).await;
         }
     }
 
@@ -522,9 +546,7 @@ impl Drop for Lending {
         self.mark_disconnected();
         let mut carry = std::mem::take(&mut self.carry);
         if let (None, Some(follower)) = (&carry.stream, &mut carry.follower) {
-            if follower.following() {
-                follower.missed();
-            }
+            follower.missed();
         }
         self.loans.send_modify(|loans| {
             loans.baton.put(carry);
@@ -622,7 +644,9 @@ impl Keeper {
     /// Open the window, unless a prompt handed its stream back, and read it
     /// until it ends or a prompt borrows it.
     async fn hold_once(&mut self, wait: &mut Duration, reported: &mut bool) -> Ended {
-        let mut stream = match self.carry.stream.take() {
+        let handed = self.carry.stream.take();
+        let connected = handed.is_none();
+        let mut stream = match handed {
             Some(stream) => stream,
             None => {
                 let opened = tokio::select! {
@@ -636,11 +660,21 @@ impl Keeper {
             }
         };
         self.lease.send_replace(Lease::Held);
+        // A new stream says that it is connected. One handed back may have
+        // nothing more to say of what its last holder missed.
+        if !connected {
+            if let Some(held) = self.attend(None).await {
+                return self.yielded(held, stream);
+            }
+        }
+        let mut again = FIRST_REOPEN_WAIT;
         loop {
+            let owes = self.carry.follower.as_ref().is_some_and(|f| f.owes());
             let next = tokio::select! {
                 biased;
                 changed = self.lent.changed() => return self.yielded(changed.is_ok(), stream),
-                next = stream.next() => next,
+                next = stream.next() => next.map(Some),
+                () = tokio::time::sleep(again), if owes => Ok(None),
             };
             let event = match next {
                 Ok(event) => event,
@@ -651,27 +685,44 @@ impl Keeper {
                     return Ended::Lost(format!("ended ({error})"));
                 }
             };
-            *wait = FIRST_REOPEN_WAIT;
-            *reported = false;
-            let Some(follower) = &mut self.carry.follower else {
-                continue;
-            };
-            let held = {
-                let mut seen = follower.see(&event);
-                tokio::select! {
-                    biased;
-                    () = &mut seen => continue,
-                    changed = self.lent.changed() => {
-                        let finished = tokio::time::timeout(YIELD_WAIT, seen).await.is_ok();
-                        (changed.is_ok(), finished)
-                    }
-                }
-            };
-            if !held.1 {
-                follower.missed();
+            if event.is_some() {
+                *wait = FIRST_REOPEN_WAIT;
+                *reported = false;
             }
-            return self.yielded(held.0, stream);
+            again = if owes {
+                (again * 2).min(MAX_REOPEN_WAIT)
+            } else {
+                FIRST_REOPEN_WAIT
+            };
+            if let Some(held) = self.attend(event.as_ref()).await {
+                return self.yielded(held, stream);
+            }
         }
+    }
+
+    /// Let the follower see `event`, or without one read what it still owes.
+    /// Once the window is wanted it has [`YIELD_WAIT`] to finish, and then the
+    /// answer is whether anybody still holds the Session.
+    async fn attend(&mut self, event: Option<&AdvisoryEvent>) -> Option<bool> {
+        let follower = self.carry.follower.as_mut()?;
+        let (held, finished) = {
+            let mut seen = match event {
+                Some(event) => follower.see(event),
+                None => follower.reconcile(true),
+            };
+            tokio::select! {
+                biased;
+                () = &mut seen => return None,
+                changed = self.lent.changed() => (
+                    changed.is_ok(),
+                    tokio::time::timeout(YIELD_WAIT, seen).await.is_ok(),
+                ),
+            }
+        };
+        if !finished {
+            follower.missed();
+        }
+        Some(held)
     }
 
     /// The window is wanted: its stream goes along only while a woken turn

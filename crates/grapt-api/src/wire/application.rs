@@ -184,12 +184,18 @@ pub enum InstructionRequest {
     },
 }
 
+/// The optional fields of an active Session's row its reader asked for: a
+/// legacy client refuses any it does not know.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct ActiveFields {
+    pub provider_waiting: bool,
+    pub woken_by: bool,
+}
+
 #[derive(Debug)]
 pub enum SessionRequest {
     List(SessionListQueryDto),
-    Active {
-        include_provider_waiting: bool,
-    },
+    Active(ActiveFields),
     Create {
         request: SessionCreateRequestDto,
         /// The launch mode the creating client stated, if it stated one.

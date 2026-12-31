@@ -42,6 +42,41 @@ pub(super) enum Outbound {
     Diagnostic(String),
 }
 
+/// Room for one message in the output queue.
+pub(super) struct Slot<'a>(mpsc::Permit<'a, Outbound>);
+
+impl Slot<'_> {
+    /// Queue `value` when first polled, then wait until it is written. A
+    /// caller dropped after that poll has sent it all the same.
+    async fn send(
+        self,
+        value: Value,
+        timing: Option<grapt_types::timing::TimingContext>,
+    ) -> Result<(), AcpConnectionError> {
+        let (settled, received) = oneshot::channel();
+        self.0.send(Outbound::Message {
+            value,
+            settled,
+            timing,
+        });
+        received
+            .await
+            .map_err(|_| AcpConnectionError::OutputClosed)?
+    }
+
+    pub(super) async fn notify(
+        self,
+        method: &'static str,
+        params: Value,
+    ) -> Result<(), AcpConnectionError> {
+        self.send(notification(method, params), None).await
+    }
+}
+
+fn notification(method: &'static str, params: Value) -> Value {
+    json!({"jsonrpc": "2.0", "method": method, "params": params})
+}
+
 type PendingReplies = Arc<Mutex<BTreeMap<RpcId, oneshot::Sender<Result<Value, RpcFault>>>>>;
 
 #[derive(Clone)]
@@ -87,22 +122,19 @@ impl Peer {
         let enqueue = timing
             .as_ref()
             .map(|context| context.span(grapt_types::timing::TimingStage::AcpEnqueue));
-        let (settled, received) = oneshot::channel();
-        tokio::time::timeout(
-            WRITE_ALLOWANCE,
-            self.output.send(Outbound::Message {
-                value,
-                settled,
-                timing,
-            }),
-        )
-        .await
-        .map_err(|_| AcpConnectionError::WriteTimeout)?
-        .map_err(|_| AcpConnectionError::OutputClosed)?;
+        let slot = self.reserve().await?;
         drop(enqueue);
-        received
+        slot.send(value, timing).await
+    }
+
+    /// Wait for room in the output queue. A caller dropped while it waits has
+    /// sent nothing.
+    pub(super) async fn reserve(&self) -> Result<Slot<'_>, AcpConnectionError> {
+        tokio::time::timeout(WRITE_ALLOWANCE, self.output.reserve())
             .await
-            .map_err(|_| AcpConnectionError::OutputClosed)?
+            .map_err(|_| AcpConnectionError::WriteTimeout)?
+            .map(Slot)
+            .map_err(|_| AcpConnectionError::OutputClosed)
     }
 
     pub(crate) fn diagnostic(&self, message: impl Into<String>) {
@@ -114,8 +146,7 @@ impl Peer {
         method: &'static str,
         params: Value,
     ) -> Result<(), AcpConnectionError> {
-        self.message(json!({"jsonrpc": "2.0", "method": method, "params": params}))
-            .await
+        self.message(notification(method, params)).await
     }
 
     pub(crate) async fn request(

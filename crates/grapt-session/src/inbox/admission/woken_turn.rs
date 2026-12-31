@@ -1,19 +1,19 @@
 //! Which turns a background result opened, rather than anybody's prompt.
 use grapt_types::inbox::{is_result_record, is_wake_input};
-use grapt_types::SessionId;
+use grapt_types::{MessageId, SessionId};
 
 use super::InboxError;
 
-/// Whether a background result opened the turn that took the input promoted at
-/// `through`, and no `visible` user input has joined it up to there. A wake
+/// The background result that opened the turn which took the input promoted at
+/// `through`, unless a `visible` user input has joined it up to there. A wake
 /// always opens a turn. A result's record does when it is the first input
 /// since a run last ended; mail and other synthetic inputs never do.
-pub(super) fn woken_turn(
+pub(super) fn turn_opener(
     connection: &rusqlite::Connection,
     session: &SessionId,
     through: i64,
     visible: &str,
-) -> Result<bool, InboxError> {
+) -> Result<Option<MessageId>, InboxError> {
     let mut inputs = connection.prepare(&format!(
         "SELECT id, type FROM session_message
          WHERE session_id = ?1 AND type IN ('user', 'synthetic') AND seq <= ?2
@@ -26,16 +26,21 @@ pub(super) fn woken_turn(
          ORDER BY seq DESC"
     ))?;
     let mut rows = inputs.query(rusqlite::params![session.as_str(), through])?;
-    let mut opened = false;
+    let (mut wake, mut first) = (None, None);
     while let Some(row) = rows.next()? {
         let (id, kind): (String, String) = (row.get(0)?, row.get(1)?);
         if kind == "user" {
-            return Ok(false);
+            // Its turn reads whatever came after it.
+            return Ok(None);
         }
         if is_wake_input(&id) {
-            return Ok(true);
+            wake = Some(id.clone());
         }
-        opened = is_result_record(&id);
+        first = Some(id);
     }
-    Ok(opened)
+    let opener = wake.or(first.filter(|id| is_result_record(id)));
+    opener
+        .map(|id| id.parse())
+        .transpose()
+        .map_err(|_| InboxError::PendingBound("invalid input id"))
 }

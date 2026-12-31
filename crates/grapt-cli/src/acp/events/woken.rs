@@ -6,11 +6,14 @@
 //! so whichever stream holds the Session's window does: its text and tools are
 //! shown as a prompt's are, its approvals are asked of the client, and a
 //! cancel stops it. A turn another client prompted is left to that client.
-use std::collections::BTreeSet;
+//!
+//! What was read in order is trusted. Once events may have been lost, the
+//! service says which background result opened the running turn ([`place`]):
+//! until it has answered, no approval is put to the client.
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-use grapt_client::api::route;
 use grapt_client::wire::PermissionWireId;
 use grapt_types::inbox::{is_result_record, is_wake_input};
 use grapt_types::SessionId;
@@ -19,13 +22,16 @@ use tokio::task::JoinSet;
 
 use super::live::Live;
 use super::permissions::{asking_call, Ask};
-use super::records::{newest_history, notice_update, opens_turn, remote, MAX_SETTLE_PAGES};
+use super::records::notice_update;
 use super::{field, permission_id};
+use crate::acp::delivery::Delivery;
 use crate::acp::prompt_rows::PromptRows;
 use crate::acp::session_state::AttachedSession;
 use crate::acp::window::{Follow, Seen};
 use crate::acp::{AcpService, RpcFault};
 use crate::AdvisoryEvent;
+
+mod place;
 
 /// How often, and how many times, a turn that runs while its Session is still
 /// being attached looks for the attachment.
@@ -36,46 +42,36 @@ const ATTACH_POLLS: u32 = 600;
 const PARTIAL_NOTICE: &str =
     "Part of this background turn was not shown; reload the session to see it.";
 
-/// Whose run comes next when no input opens it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Standing {
-    /// Read from history when a run shows itself.
-    Unknown,
-    /// It goes on from this client's prompt or a wake.
-    Ours,
-    /// It goes on from another client's prompt.
-    Others,
-}
-
-/// What the run about to start read first, as far as this window saw.
+/// What the run about to start, or running unfollowed, read first.
 enum First {
+    /// Nothing this window saw.
     Nothing,
     /// A background result, and no user's input since: the run is its own.
     Result(String),
-    Other,
+    /// Mail or a user's input.
+    Input,
 }
 
-/// What history says of the turn a run goes on in.
-struct Opener {
-    input: String,
-    wake: bool,
-    /// The newest result read since: what opened the run, if no wake did.
-    record: Option<String>,
-}
-
-/// A woken turn being shown.
+/// A turn being shown that no prompt of this client's is waiting for.
 struct Woken {
     state: AttachedSession,
-    /// The background result a stop of the turn names.
+    /// The input a stop of the turn names: the background result that opened
+    /// it, or the prompt it goes on from.
     input: String,
+    /// Whether a background result opened it.
+    woken: bool,
+    /// The inputs it is known to have read, in order.
+    inputs: Vec<String>,
     live: Live,
     asked: BTreeSet<PermissionWireId>,
     /// Permission requests put to the client, dropped with the turn.
     asks: JoinSet<()>,
     /// Whether it is shown from its start, so what a gap left owed is known.
     whole: bool,
-    /// Whether it was last placed from history: a terminal may be an earlier
-    /// run's until history says otherwise.
+    /// Whether its MCP notice is still to be shown.
+    notice: bool,
+    /// Whether it was placed by the service, not by its own events: those yet
+    /// to be read may be an earlier run's.
     placed: bool,
 }
 
@@ -83,13 +79,30 @@ struct Follower {
     service: Weak<AcpService>,
     session: SessionId,
     turn: Option<Woken>,
-    standing: Standing,
     /// The newest prompt of this client's, or wake, already accounted for.
     last: Option<String>,
-    /// Read since the last run ended, while no turn is followed.
+    /// Whether the newest user input is this client's, so that a run no other
+    /// input opened goes on from it.
+    own: bool,
     first: First,
-    /// Whether events were lost since the last one seen.
+    /// Whether the run in progress is known not to be followed.
+    passed: bool,
+    /// Whether a wake is being looked at, and may be about to be followed.
+    opening: bool,
+    /// Whether what ran before is accounted for: a later turn found finished
+    /// is then a missed one, and not one shown before this window opened.
+    known: bool,
+    /// Whether events were lost since the last one seen: nothing is shown or
+    /// asked before the service has said what runs.
     missed: bool,
+    /// Whether a run may have started before the stream in use did.
+    unseen: bool,
+    /// Whether that stream has told only the status it opened with.
+    fresh: bool,
+    /// A missed turn being shown, and what the client has of it.
+    recovering: Option<(String, Delivery)>,
+    /// Whether the current trouble was reported.
+    reported: bool,
 }
 
 impl AcpService {
@@ -101,69 +114,45 @@ impl AcpService {
                 service: Weak::clone(&service),
                 session: session.clone(),
                 turn: None,
-                standing: Standing::Unknown,
                 last: None,
+                own: false,
                 first: First::Nothing,
+                passed: false,
+                opening: false,
+                known: false,
                 missed: false,
+                unseen: true,
+                fresh: true,
+                recovering: None,
+                reported: false,
             })
         }));
-    }
-
-    /// The newest prompt or wake of `state`.
-    async fn newest_opener(&self, state: &AttachedSession) -> Result<Option<Opener>, RpcFault> {
-        let mut request = newest_history(state)?;
-        let mut record = None;
-        for _page in 0..MAX_SETTLE_PAGES {
-            let response = self.client().get_value(&request).await.map_err(remote)?;
-            let page = response
-                .get("data")
-                .and_then(Value::as_array)
-                .ok_or_else(|| RpcFault::internal("message history response is malformed"))?;
-            for row in page {
-                let Some(id) = row.get("id").and_then(Value::as_str) else {
-                    continue;
-                };
-                let synthetic = row.get("type").and_then(Value::as_str) == Some("synthetic");
-                if opens_turn(row) {
-                    return Ok(Some(Opener {
-                        input: id.to_owned(),
-                        wake: synthetic,
-                        record,
-                    }));
-                }
-                if synthetic && record.is_none() && is_result_record(id) {
-                    record = Some(id.to_owned());
-                }
-            }
-            let next = response.pointer("/cursor/next").and_then(Value::as_str);
-            let Some(cursor) = next.filter(|_| !page.is_empty()) else {
-                break;
-            };
-            request = route::history(&state.id)
-                .map_err(remote)?
-                .with_query("cursor", cursor);
-        }
-        Ok(None)
     }
 }
 
 impl Woken {
-    /// Ask the client for the approval `data` describes, without holding up
-    /// the events that settle or cancel it.
+    fn read(&self, input: &str) -> bool {
+        self.inputs.iter().any(|read| read == input)
+    }
+
+    /// Put the approval `data` describes to the client, without holding up
+    /// the events that settle or cancel it. The caller has established that
+    /// this turn asks it.
     async fn ask(
         &mut self,
         service: &AcpService,
-        data: std::collections::BTreeMap<String, Value>,
+        request: PermissionWireId,
+        data: BTreeMap<String, Value>,
     ) -> Result<(), RpcFault> {
-        let request = permission_id(&data)?;
+        let tool = self.live.tools.get(asking_call(&data, &request)).cloned();
+        let gate = service.prompt_gates.get(&self.state.id).await;
+        let (peer, client) = (service.peer()?.clone(), service.client_slot());
+        let session = self.state.id.clone();
+        // Nothing is awaited from here on: what is noted as asked is asked.
         if !self.asked.insert(request.clone()) {
             return Ok(());
         }
-        let tool = self.live.tools.get(asking_call(&data, &request)).cloned();
-        let gate = service.prompt_gates.get(&self.state.id).await;
         let cancelled = gate.register().cancel_signal();
-        let (peer, client) = (service.peer()?.clone(), service.client_slot());
-        let session = self.state.id.clone();
         self.asks.spawn(async move {
             let ask = Ask {
                 peer: &peer,
@@ -183,18 +172,28 @@ impl Woken {
 
     async fn show(&mut self, service: &AcpService, event: &AdvisoryEvent) -> Result<(), RpcFault> {
         while self.asks.try_join_next().is_some() {}
-        match event.kind() {
-            "permission.asked" => self.ask(service, event.data().clone()).await,
-            "form.created" => {
-                // Its turn is all this client may stop.
-                if !service.settle_form(&self.state, event.data()).await {
-                    service
-                        .send_interrupt(&self.state.id, self.input.clone())
-                        .await?;
-                }
-                Ok(())
-            }
-            _ => self.live.show(service, &self.state, event).await,
+        self.show_notice(service).await;
+        if event.kind() != "form.created" {
+            return self.live.show(service, &self.state, event).await;
+        }
+        // Its turn is all this client may stop.
+        if !service.settle_form(&self.state, event.data()).await {
+            service
+                .send_interrupt(&self.state.id, self.input.clone())
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// Best effort, as for a prompt: the notice stays in history.
+    async fn show_notice(&mut self, service: &AcpService) {
+        if self.notice {
+            let rows = service.newest_rows(&self.state).await;
+            let delivery = &mut self.live.delivery;
+            let _shown = service
+                .show_notices(&self.state, &rows, &self.input, delivery)
+                .await;
+            self.notice = false;
         }
     }
 
@@ -208,10 +207,16 @@ impl Woken {
             let notice = notice_update(&self.input, PARTIAL_NOTICE);
             return service.update(&self.state, notice).await;
         }
-        match service.prompt_rows(&self.state, &self.input).await? {
-            PromptRows::Rows(rows, _) => service.send_owed(&self.state, &rows, delivery).await,
-            PromptRows::Queued(..) => Ok(()),
+        // History ends an input's rows where a later wake's begin.
+        for (n, input) in self.inputs.iter().enumerate() {
+            if n > 0 && !is_wake_input(input) {
+                continue;
+            }
+            if let PromptRows::Rows(rows, _) = service.prompt_rows(&self.state, input).await? {
+                service.send_owed(&self.state, &rows, delivery).await?;
+            }
         }
+        Ok(())
     }
 }
 
@@ -222,6 +227,17 @@ impl Follower {
                 "ACP could not show all of a background turn on session {}: {}",
                 self.session, fault.message
             ));
+        }
+    }
+
+    /// What `fault` kept from being shown is owed when the turn ends, and one
+    /// report covers it.
+    fn failed(&mut self, service: &AcpService, fault: &RpcFault) {
+        if let Some(turn) = &mut self.turn {
+            turn.live.delivery.gap();
+        }
+        if !std::mem::replace(&mut self.reported, true) {
+            self.report(service, fault);
         }
     }
 
@@ -237,36 +253,35 @@ impl Follower {
         None
     }
 
-    /// Follow the turn `input` opened, or goes on in.
-    async fn open(&mut self, service: &AcpService, input: String, whole: bool) {
-        let Some(state) = self.attached(service).await else {
-            return;
-        };
-        // Best effort, as for a prompt: the notice stays in history.
-        if whole {
-            let _shown = service.mcp_notices(&state, &input).await;
-        }
+    /// Follow the turn `input` opened, or goes on in. A cancel stops it from
+    /// here on, before anything of it is shown.
+    async fn open(
+        &mut self,
+        service: &AcpService,
+        state: AttachedSession,
+        input: String,
+        woken: bool,
+        whole: bool,
+    ) {
         let gate = service.prompt_gates.get(&self.session).await;
         gate.follow(Some(input.clone()));
+        self.opening = false;
+        self.reported = false;
         self.turn = Some(Woken {
             state,
+            inputs: vec![input.clone()],
             input,
+            woken,
             live: Live::default(),
             asked: BTreeSet::new(),
             asks: JoinSet::new(),
             whole,
+            notice: whole,
             placed: false,
         });
-    }
-
-    async fn ask_pending(&mut self, service: &AcpService) -> Result<(), RpcFault> {
-        let Some(turn) = &mut self.turn else {
-            return Ok(());
-        };
-        for (_, data) in service.pending_requests(&turn.state).await? {
-            turn.ask(service, data).await?;
+        if let Some(turn) = &mut self.turn {
+            turn.show_notice(service).await;
         }
-        Ok(())
     }
 
     /// The followed turn is over, or another input's.
@@ -277,140 +292,138 @@ impl Follower {
         turn.asks.abort_all();
         let sent = turn.send_owed(service).await;
         service.prompt_gates.get(&self.session).await.follow(None);
-        let input = self.turn.take().map(|turn| turn.input);
-        self.last = input
-            .filter(|input| !is_result_record(input))
-            .or(self.last.take());
-        self.standing = Standing::Ours;
+        let inputs = self.turn.take().map(|turn| turn.inputs).unwrap_or_default();
+        let wake = inputs.into_iter().rev().find(|input| is_wake_input(input));
+        self.known |= wake.is_some();
+        self.last = wake.or(self.last.take());
+        self.reported = false;
         if let Err(fault) = sent {
             self.report(service, &fault);
         }
     }
 
-    /// A run shows itself without an input that opened it: follow it if it
-    /// goes on from a wake or this client's own prompt.
-    async fn join(&mut self, service: &AcpService) -> Result<(), RpcFault> {
-        if self.standing == Standing::Others {
-            return Ok(());
-        }
-        let Some(state) = self.attached(service).await else {
-            return Ok(());
-        };
-        match service.newest_opener(&state).await? {
-            Some(opener) if opener.wake || self.last.as_ref() == Some(&opener.input) => {
-                let input = opener.record.unwrap_or(opener.input);
-                self.open(service, input, false).await;
-                self.ask_pending(service).await
-            }
-            Some(_) | None => {
-                self.standing = Standing::Others;
-                Ok(())
-            }
-        }
+    /// Whether `input`, just promoted, is a user's. Until history says, whose
+    /// turn runs is uncertain, and stays so if it does not.
+    async fn is_users(
+        &mut self,
+        service: &AcpService,
+        state: &AttachedSession,
+        input: &str,
+    ) -> Result<bool, RpcFault> {
+        self.missed = true;
+        let user = service.promoted_user(state, input).await?;
+        self.missed = false;
+        Ok(user)
     }
 
-    /// Place the Session by durable truth after events were lost.
-    async fn catch_up(&mut self, service: &AcpService) -> Result<(), RpcFault> {
-        let Some(state) = self.attached(service).await else {
-            return Ok(());
-        };
-        let newest = service.newest_opener(&state).await?;
-        let active = service
-            .client()
-            .session_active(&self.session)
-            .await
-            .map_err(remote)?;
-        if let Some(turn) = &mut self.turn {
-            turn.live.delivery.gap();
-            turn.placed = true;
-            let same = newest.as_ref().is_some_and(|opener| {
-                opener.input == turn.input || opener.record.as_ref() == Some(&turn.input)
-            });
-            if same && active {
-                self.missed = false;
-                return self.ask_pending(service).await;
-            }
-            self.close(service).await;
-        }
-        self.missed = false;
-        self.first = if active { First::Other } else { First::Nothing };
-        match newest {
-            Some(opener) if self.last.as_ref() == Some(&opener.input) => {
-                self.standing = Standing::Ours;
-            }
-            // It opened while nothing was seen. Without an earlier turn to
-            // place it by, it may have been shown before this window opened.
-            Some(opener)
-                if opener.wake && (self.last.is_some() || self.standing == Standing::Others) =>
-            {
-                self.open(service, opener.input, true).await;
-                if let Some(turn) = &mut self.turn {
-                    turn.live.delivery.gap();
-                    turn.placed = true;
-                }
-                if !active {
-                    self.close(service).await;
-                } else {
-                    self.ask_pending(service).await?;
-                }
-            }
-            Some(opener) if !opener.wake => self.standing = Standing::Others,
-            Some(_) | None => self.standing = Standing::Unknown,
-        }
-        Ok(())
+    /// The run in progress answers a user's input that is no prompt followed
+    /// here: whoever sent it follows it.
+    fn pass(&mut self) {
+        self.own = false;
+        self.known = true;
+        self.first = First::Input;
+        self.passed = true;
+        self.opening = false;
     }
 
     /// Follow an input reaching history: a wake opens a turn, a user's input
     /// takes the one it joins, and any other continues it.
     async fn promoted(&mut self, service: &AcpService, input: &str) -> Result<(), RpcFault> {
-        if is_wake_input(input) {
-            self.first = First::Other;
-            self.close(service).await;
-            self.open(service, input.to_owned(), true).await;
+        if let Some(turn) = &mut self.turn {
+            if turn.read(input) {
+                // The turn was placed before its own events were read: all
+                // that is read now is its own.
+                turn.placed = false;
+                if turn.input == input && !turn.whole {
+                    (turn.whole, turn.notice) = (true, true);
+                }
+                return Ok(());
+            }
+        } else if self.last.as_deref() == Some(input) {
+            // Shown from history before its events were read.
+            self.passed = true;
             return Ok(());
-        }
-        let Some(turn) = &self.turn else {
+        } else if !is_wake_input(input) {
             return self.read(service, input).await;
+        }
+        self.opening = self.turn.is_none();
+        let Some(state) = self.attached(service).await else {
+            return Ok(());
         };
-        if service.promoted_user(&turn.state, input).await? {
-            self.close(service).await;
-            self.standing = Standing::Others;
+        let user = self.is_users(service, &state, input).await?;
+        let Some(turn) = &mut self.turn else {
+            if user {
+                self.pass();
+            } else {
+                self.first = First::Input;
+                self.open(service, state, input.to_owned(), true, true)
+                    .await;
+            }
+            return Ok(());
+        };
+        match (user, turn.placed) {
+            // An earlier run's, perhaps.
+            (true, true) => return self.locate(service).await,
+            (false, true) => {}
+            (true, false) => {
+                self.close(service).await;
+                self.pass();
+            }
+            (false, false) => {
+                if is_wake_input(input) && !(turn.woken && is_wake_input(&turn.input)) {
+                    // The service names the turn by its wake from here on.
+                    let gate = service.prompt_gates.get(&self.session).await;
+                    gate.follow(Some(input.to_owned()));
+                    turn.input = input.to_owned();
+                    turn.woken = true;
+                }
+                turn.inputs.push(input.to_owned());
+            }
         }
         Ok(())
     }
 
     /// An input that is no wake was read while no turn is followed.
     async fn read(&mut self, service: &AcpService, input: &str) -> Result<(), RpcFault> {
-        let result = is_result_record(input);
-        match &self.first {
-            First::Nothing if result => {
-                self.first = First::Result(input.to_owned());
-                return Ok(());
-            }
-            First::Result(_) if result => return Ok(()),
+        match (&self.first, is_result_record(input)) {
+            (First::Nothing, true) => self.first = First::Result(input.to_owned()),
+            (First::Nothing, false) => self.first = First::Input,
             // Mail joins the turn a result opened; a user's input takes it.
-            First::Result(_) => {
+            (First::Result(_), false) => {
                 let Some(state) = self.attached(service).await else {
                     return Ok(());
                 };
-                if !service.promoted_user(&state, input).await? {
-                    return Ok(());
+                if self.is_users(service, &state, input).await? {
+                    self.pass();
                 }
             }
-            First::Nothing | First::Other => {}
+            (First::Result(_), true) | (First::Input, _) => {}
         }
-        self.first = First::Other;
-        if !result && self.standing == Standing::Ours {
-            self.standing = Standing::Unknown;
+        Ok(())
+    }
+
+    /// A run starts. One that read a background result first is its own.
+    async fn started(&mut self, service: &AcpService) -> Result<(), RpcFault> {
+        let First::Result(record) = &self.first else {
+            return Ok(());
+        };
+        let record = record.clone();
+        let Some(state) = self.attached(service).await else {
+            return Ok(());
+        };
+        if self.is_users(service, &state, &record).await? {
+            self.pass();
+        } else {
+            self.first = First::Input;
+            self.open(service, state, record, true, true).await;
         }
         Ok(())
     }
 
     async fn ended(&mut self, service: &AcpService, event: &AdvisoryEvent) -> Result<(), RpcFault> {
-        if self.turn.as_ref().is_some_and(|turn| turn.placed) {
-            return self.catch_up(service).await;
-        }
         self.first = First::Nothing;
+        self.passed = false;
+        self.opening = false;
         let Some(turn) = &self.turn else {
             return Ok(());
         };
@@ -423,9 +436,40 @@ impl Follower {
             let text = format!("Execution failed: {reason}");
             (turn.state.clone(), notice_update(&turn.input, &text))
         });
-        self.close(service).await;
-        match failure {
+        if turn.placed {
+            self.locate(service).await?;
+        } else {
+            self.close(service).await;
+        }
+        match failure.filter(|_| self.turn.is_none()) {
             Some((state, notice)) => service.update(&state, notice).await,
+            None => Ok(()),
+        }
+    }
+
+    /// An approval of the followed turn, asked of the client. One that names
+    /// an input the turn is not known to have read is asked only if the
+    /// service still says the turn is a background result's.
+    async fn asked(&mut self, service: &AcpService, event: &AdvisoryEvent) -> Result<(), RpcFault> {
+        let request = permission_id(event.data())?;
+        let Some(input) = asking_input(event.data()) else {
+            return Ok(());
+        };
+        let Some(turn) = &self.turn else {
+            return Ok(());
+        };
+        if turn.asked.contains(&request) {
+            return Ok(());
+        }
+        if turn.placed || !turn.read(input) {
+            self.missed = true;
+            if !self.still_followed(service).await? {
+                return self.locate(service).await;
+            }
+            self.missed = false;
+        }
+        match &mut self.turn {
+            Some(turn) => turn.ask(service, request, event.data().clone()).await,
             None => Ok(()),
         }
     }
@@ -435,10 +479,20 @@ impl Follower {
         service: &AcpService,
         event: &AdvisoryEvent,
     ) -> Result<(), RpcFault> {
-        if self.missed {
+        let kind = event.kind();
+        self.fresh &= kind == "session.status";
+        let runs = matches!(
+            kind,
+            "session.input.promoted" | "session.step.started" | "permission.asked"
+        ) || (self.fresh && is_busy(event));
+        if runs && std::mem::take(&mut self.unseen) {
+            self.missed |= self.known;
+        }
+        let placed = self.missed;
+        if placed {
             self.catch_up(service).await?;
         }
-        match event.kind() {
+        match kind {
             "session.input.promoted" => {
                 return self
                     .promoted(service, field(event.data(), "inputID")?)
@@ -447,19 +501,14 @@ impl Follower {
             "session.execution.succeeded"
             | "session.execution.interrupted"
             | "session.execution.failed" => return self.ended(service, event).await,
-            "session.execution.started" if self.turn.is_none() => {
-                if let First::Result(record) = std::mem::replace(&mut self.first, First::Other) {
-                    self.open(service, record, true).await;
-                }
-            }
-            "session.step.started" if self.turn.is_none() => self.join(service).await?,
+            "session.execution.started" if self.turn.is_none() => self.started(service).await?,
             // An ask that does not say which input it is for is no turn's here.
-            "permission.asked"
-                if self.turn.is_none() && names_input(event.data().get("source")) =>
-            {
-                self.join(service).await?
-            }
+            "permission.asked" if self.turn.is_none() && asking_input(event.data()).is_none() => {}
+            _ if runs && self.turn.is_none() && !placed => self.join(service).await?,
             _ => {}
+        }
+        if kind == "permission.asked" {
+            return self.asked(service, event).await;
         }
         match &mut self.turn {
             Some(turn) => turn.show(service, event).await,
@@ -468,13 +517,25 @@ impl Follower {
     }
 }
 
-fn names_input(source: Option<&Value>) -> bool {
-    source.is_some_and(|source| source.get("messageID").is_some())
+/// The input whose turn asks an approval for one of its tool calls.
+fn asking_input(data: &BTreeMap<String, Value>) -> Option<&str> {
+    let source = data.get("source")?;
+    source.get("callID").and_then(Value::as_str)?;
+    source.get("messageID").and_then(Value::as_str)
+}
+
+fn is_busy(event: &AdvisoryEvent) -> bool {
+    let status = event.data().get("status");
+    status.and_then(|status| status.get("type")) == Some(&Value::from("busy"))
 }
 
 impl Follow for Follower {
     fn see<'a>(&'a mut self, event: &'a AdvisoryEvent) -> Seen<'a> {
         Box::pin(async move {
+            if event.kind() == "server.connected" {
+                self.fresh = true;
+                return self.reconcile(true).await;
+            }
             if event.session_id() != Some(&self.session) {
                 return;
             }
@@ -482,34 +543,48 @@ impl Follow for Follower {
                 return;
             };
             if let Err(fault) = self.follow(&service, event).await {
-                // What was not shown is owed when the turn ends, and one
-                // report covers it.
-                let delivery = self.turn.as_mut().map(|turn| &mut turn.live.delivery);
-                let known = delivery.is_some_and(|delivery| {
-                    let known = delivery.had_gap();
-                    delivery.gap();
-                    known
-                });
-                if !known {
-                    self.report(&service, &fault);
-                }
+                self.failed(&service, &fault);
+            }
+        })
+    }
+
+    fn reconcile(&mut self, idle: bool) -> Seen<'_> {
+        Box::pin(async move {
+            self.missed |= idle && self.unseen && self.known;
+            let Some(service) = self.service.upgrade().filter(|_| self.missed) else {
+                return;
+            };
+            if let Err(fault) = self.catch_up(&service).await {
+                self.failed(&service, &fault);
             }
         })
     }
 
     fn following(&self) -> bool {
-        self.turn.is_some()
+        self.turn.is_some() || self.opening || matches!(self.first, First::Result(_))
+    }
+
+    fn owes(&self) -> bool {
+        self.missed
     }
 
     fn missed(&mut self) {
-        self.missed =
-            self.turn.is_some() || self.last.is_some() || self.standing == Standing::Others;
+        self.missed |= self.known || self.following();
+        self.unseen = true;
+        self.fresh = true;
     }
 
-    fn settle(&mut self) -> Seen<'_> {
+    fn window_closed(&mut self) {
+        self.unseen = true;
+        self.fresh = true;
+    }
+
+    fn settle<'a>(&'a mut self, input: &'a str, rows: &'a [Value]) -> Seen<'a> {
         Box::pin(async move {
             if let Some(service) = self.service.upgrade() {
-                self.close(&service).await;
+                if let Err(fault) = self.yield_to(&service, input, rows).await {
+                    self.failed(&service, &fault);
+                }
             }
         })
     }
@@ -517,7 +592,11 @@ impl Follow for Follower {
     fn prompted(&mut self, input: &str) {
         self.last = Some(input.to_owned());
         self.first = First::Nothing;
-        self.standing = Standing::Ours;
+        self.recovering = None;
+        self.own = true;
+        self.known = true;
+        self.passed = false;
         self.missed = false;
+        self.unseen = false;
     }
 }

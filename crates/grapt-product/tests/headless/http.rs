@@ -61,7 +61,7 @@ pub(super) fn json(address: SocketAddr, method: &str, path: &str, body: &str) ->
             Duration::from_secs(8),
             Some(AUTHORIZATION),
             if path == "/api/session/active" {
-                "X-Grapt-Active-Capabilities: provider-waiting\r\n"
+                "X-Grapt-Active-Capabilities: provider-waiting, woken-by\r\n"
             } else {
                 ""
             },

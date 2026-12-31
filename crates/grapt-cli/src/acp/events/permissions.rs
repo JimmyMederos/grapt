@@ -159,7 +159,7 @@ impl AcpService {
     }
 
     /// Cancel a form its turn waits for. False when the service did not
-    /// confirm it, so its turn still waits.
+    /// confirm it is settled, so its turn still waits.
     pub(super) async fn settle_form(
         &self,
         state: &AttachedSession,
@@ -179,7 +179,11 @@ impl AcpService {
             .and_then(|form| route::form_cancel(&state.id, &form))
             .and_then(|request| route::json(request, &json!({})));
         match request {
-            Ok(request) => self.client().send_wire_empty(&request).await.is_ok(),
+            Ok(request) => match self.client().send_wire_empty(&request).await {
+                Ok(()) => true,
+                // Another window settled it first.
+                Err(error) => error.refused_status() == Some(StatusCode::CONFLICT),
+            },
             Err(_) => false,
         }
     }

@@ -634,3 +634,30 @@ async fn renamed_launch_headers_preserve_old_clients_and_refuse_disagreement(
     }
     Ok(())
 }
+
+/// A row's optional fields are sent only to a client that asks for them.
+#[tokio::test]
+async fn an_active_rows_optional_fields_are_opted_into() -> Result<(), Box<dyn std::error::Error>> {
+    use crate::wire::ActiveFields;
+    for (headers, provider_waiting, woken_by) in [
+        (&[][..], false, false),
+        (&["provider-waiting"][..], true, false),
+        (&["provider-waiting", "woken-by"][..], true, true),
+        (&["unknown, woken-by"][..], false, true),
+    ] {
+        let mut builder = Request::builder().uri("/api/session/active");
+        for value in headers {
+            builder = builder.header("x-grapt-active-capabilities", *value);
+        }
+        let built = request_for(Endpoint::SessionActive, builder.body(Body::empty())?).await;
+        let Ok(ApplicationRequest::Session(SessionRequest::Active(fields))) = built else {
+            panic!("an active read was refused");
+        };
+        let asked = ActiveFields {
+            provider_waiting,
+            woken_by,
+        };
+        assert_eq!(fields, asked, "{headers:?}");
+    }
+    Ok(())
+}

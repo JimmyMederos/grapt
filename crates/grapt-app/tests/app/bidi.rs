@@ -99,7 +99,8 @@ fn exercise(case: &str, flags: &[&str], script: &[&str]) -> TestResult<Vec<Value
         let matches =
             |f: &Value, fields: &Fields| fields.iter().all(|(p, v)| f.pointer(p) == v.as_ref());
         let reply = loop {
-            let f: Value = serde_json::from_str(&rx.recv_timeout(end - Instant::now())??)?;
+            let left = end.checked_duration_since(Instant::now());
+            let f: Value = serde_json::from_str(&rx.recv_timeout(left.ok_or("timeout")?)??)?;
             if matches(&f, &step.until) {
                 break f;
             }

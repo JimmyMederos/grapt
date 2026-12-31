@@ -4,7 +4,7 @@ use crate::SealedPrincipal;
 
 use crate::wire::outcome::*;
 use crate::wire::{
-    AgentListResponseDto, CompactRequestDto, CompactResponseDto, InterruptRequestDto,
+    ActiveFields, AgentListResponseDto, CompactRequestDto, CompactResponseDto, InterruptRequestDto,
     InvalidRequestErrorDto, LocationInfoDto, MessageListQueryDto, MessageListView,
     ModelDefaultLocationQueryDto, ModelDefaultResponseDto, ModelListResponseDto,
     ModelLocationQueryDto, NoContent, PermissionCreateRequestDto, PermissionCreateResponseDto,
@@ -448,7 +448,7 @@ pub trait ApplicationPort:
     fn session_active(
         &self,
         principal: SealedPrincipal,
-        include_provider_waiting: bool,
+        fields: ActiveFields,
     ) -> ApplicationFuture<SessionActiveResponseDto, SessionActiveApplicationError>;
 
     fn session_create(

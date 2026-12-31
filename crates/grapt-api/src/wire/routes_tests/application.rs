@@ -1,6 +1,6 @@
 //! Transport-only application fixture. Any dispatch is a witness failure.
 use super::*;
-use crate::wire::{MessageListView, SessionActiveApplicationError};
+use crate::wire::{ActiveFields, MessageListView, SessionActiveApplicationError};
 
 #[derive(Debug)]
 struct NeverApplication;
@@ -511,7 +511,7 @@ impl ApplicationPort for NeverApplication {
     fn session_active(
         &self,
         _principal: SealedPrincipal,
-        _include_provider_waiting: bool,
+        _fields: ActiveFields,
     ) -> ApplicationFuture<SessionActiveResponseDto, SessionActiveApplicationError> {
         never!()
     }

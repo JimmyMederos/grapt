@@ -49,13 +49,14 @@ impl Live {
                         "agent_thought_chunk"
                     };
                     let key = Delivery::live_key(event.data(), kind)?;
-                    self.delivery
-                        .send_text(
-                            key,
-                            field(event.data(), "delta")?,
-                            service.chunk(state, event.data(), kind),
-                        )
-                        .await?;
+                    let delta = field(event.data(), "delta")?;
+                    let chunk = json!({
+                        "sessionUpdate": kind,
+                        "messageId": key.0,
+                        "content": {"type": "text", "text": delta},
+                    });
+                    let chunk = service.ready(state, chunk).await?;
+                    self.delivery.send_text(key, delta, chunk.send()).await?;
                 }
             }
             "session.tool.input.started" => {
@@ -104,26 +105,9 @@ impl AcpService {
             "agent_thought_chunk"
         };
         let key = Delivery::live_key(event.data(), kind)?;
-        if !delivery.restart_text(&key) {
+        if !delivery.holds_text(&key) {
             return Ok(());
         }
-        self.restarted(state, kind, &key.0).await
-    }
-
-    async fn chunk(
-        &self,
-        state: &AttachedSession,
-        data: &BTreeMap<String, Value>,
-        kind: &'static str,
-    ) -> Result<(), RpcFault> {
-        self.update(
-            state,
-            json!({
-                "sessionUpdate": kind,
-                "messageId": field(data, "assistantMessageID")?,
-                "content": {"type": "text", "text": field(data, "delta")?},
-            }),
-        )
-        .await
+        self.restart_text(state, &key, delivery).await
     }
 }

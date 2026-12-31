@@ -7,9 +7,10 @@ use serde_json::{json, Value};
 use live::Live;
 
 use super::content;
+use super::delivery::{Delivery, TextKey};
 use super::prompt_rows::PromptRows;
 use super::session_state::AttachedSession;
-use super::turns::{PromptIntent, Turn};
+use super::turns::{PromptIntent, StopOutcome, Turn};
 use super::window::Lending;
 use super::{AcpService, RpcFault};
 use crate::client::AdvisoryStream;
@@ -19,6 +20,7 @@ use grapt_client::contract::{Operation, SessionOperation};
 use grapt_client::wire::PermissionWireId;
 
 mod admission;
+mod hand_over;
 mod live;
 mod permissions;
 mod records;
@@ -41,10 +43,6 @@ pub(super) use records::{
 /// Session. A rebind that delivers nothing is either a silent turn (one idle
 /// allowance each) or a server that keeps ending streams at once.
 const MAX_QUIET_REBINDS: u8 = 32;
-
-/// How long a prompt waits on either stream for its own admission, which both
-/// already hold when it looks.
-const HAND_OVER_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// How long a cancelled turn still waits for the client's answer to its
 /// open permission request, which ACP requires the client to send.
@@ -69,11 +67,6 @@ struct ToolState {
     input: Value,
 }
 
-fn capacity(error: &ApiClientError) -> bool {
-    matches!(error, ApiClientError::Status(status) | ApiClientError::StatusDetail { status, .. }
-        | ApiClientError::LocalStatus {status, ..} if *status == http::StatusCode::SERVICE_UNAVAILABLE)
-}
-
 fn cancelled() -> Value {
     json!({"stopReason": "cancelled", "_meta": {}})
 }
@@ -87,6 +80,9 @@ struct PromptEvents {
     /// Whether its stream was rebound, or read into another input's turn: what
     /// it leaves the idle window then starts from durable truth.
     strayed: bool,
+    /// Whether its stream cannot be told apart from the turn before it, and
+    /// is to be replaced before anything more of it is read.
+    lost: bool,
     live: Live,
 }
 
@@ -99,7 +95,43 @@ impl PromptEvents {
             asked: BTreeSet::new(),
             quiet_rebinds: 0,
             strayed: false,
+            lost: false,
             live: Live::default(),
+        }
+    }
+
+    /// The stream's next event, or how a stop of this prompt's input settled
+    /// before its turn began.
+    async fn next(
+        &mut self,
+        events: &mut AdvisoryStream,
+    ) -> Result<Result<crate::AdvisoryEvent, ApiClientError>, StopOutcome> {
+        if std::mem::take(&mut self.lost) {
+            return Ok(Err(ApiClientError::EventClosed));
+        }
+        tokio::select! {
+            biased;
+            // Checked first: a busy stream from another client's run
+            // must not keep this queued turn from learning its stop.
+            outcome = self.turn.stopped(), if !self.started => Err(outcome),
+            next = events.next() => Ok(next),
+        }
+    }
+
+    /// Leave the woken turns behind once this prompt's own turn began, or
+    /// place them again on the stream that replaced a lost one.
+    async fn rejoin(
+        &mut self,
+        service: &AcpService,
+        state: &AttachedSession,
+        input: &str,
+        lending: &mut Lending,
+    ) {
+        if !self.started {
+            lending.reconcile().await;
+        } else if lending.owes() {
+            let rows = service.newest_rows(state).await;
+            lending.settle(input, &rows).await;
         }
     }
 
@@ -309,69 +341,6 @@ impl AcpService {
             .await
     }
 
-    /// Subscribe as `state`'s approver for `input`: its permission requests
-    /// reach this client as `session/request_permission` once `input` owns the
-    /// turn, without holding an earlier turn's approval open while queued.
-    /// The stream also holds `state`'s window, which the prompt borrows.
-    async fn subscribe(
-        &self,
-        state: &AttachedSession,
-        input: &str,
-        lending: &mut Lending,
-    ) -> Result<Option<AdvisoryStream>, RpcFault> {
-        use std::time::Duration;
-        use tokio::time::{sleep, timeout};
-
-        if lending.is_revoked() {
-            return Ok(None);
-        }
-        let open = || self.client().prompt_events(&state.id, input);
-        let mut events = match open().await {
-            Ok(stream) => stream,
-            Err(error) if capacity(&error) => {
-                // A woken turn's stream may hold the last permit: that turn is
-                // then shown from history rather than keep this prompt out.
-                if lending.take_stream().is_some() {
-                    lending.missed();
-                }
-                // Local socket disposal can precede the service returning its permit.
-                let retry = async {
-                    let mut delay = Duration::from_millis(25);
-                    loop {
-                        sleep(delay).await;
-                        if lending.is_revoked() {
-                            return Ok(None);
-                        }
-                        match open().await {
-                            Ok(stream) => return Ok(Some(stream)),
-                            Err(error) if capacity(&error) => {
-                                delay = (delay * 2).min(Duration::from_millis(200))
-                            }
-                            Err(error) => return Err(remote(error)),
-                        }
-                    }
-                };
-                let Some(stream) = timeout(Duration::from_secs(2), retry)
-                    .await
-                    .map_err(|_| remote(error))??
-                else {
-                    return Ok(None);
-                };
-                stream
-            }
-            Err(error) => return Err(remote(error)),
-        };
-        let connected = events.next().await.map_err(remote)?;
-        if connected.kind() != "server.connected" {
-            return Err(RpcFault::internal("event stream did not establish"));
-        }
-        if lending.is_revoked() {
-            return Ok(None);
-        }
-        lending.confirm_connected();
-        Ok(Some(events))
-    }
-
     /// Follow `input` to its outcome, then leave the stream to the idle
     /// window: whatever the Session runs next is on it, with none of it lost.
     async fn stream_prompt(
@@ -382,10 +351,13 @@ impl AcpService {
         turn: Turn,
         lending: &mut Lending,
     ) -> Result<Value, RpcFault> {
-        if let Some(woken) = lending.take_stream() {
-            hand_over(woken, &mut events, input, lending).await;
-        }
         let mut prompt = PromptEvents::new(turn);
+        if let Some(woken) = lending.take_stream() {
+            prompt.lost = !hand_over::hand_over(woken, &mut events, state, input, lending).await;
+        }
+        if !prompt.lost {
+            lending.reconcile().await;
+        }
         let (result, events) = self
             .follow_prompt(&mut prompt, state, input, events, lending)
             .await?;
@@ -395,6 +367,10 @@ impl AcpService {
         if prompt.strayed {
             lending.missed();
         }
+        // The stream goes on naming `input` as the prompt it approves for
+        // (`x-grapt-approver-input`): a run that goes on from this prompt, or
+        // that a background result opens, still finds its approver here, and
+        // any other client's prompt never does.
         if let Some(events) = events {
             lending.hand_back(events);
         }
@@ -411,14 +387,7 @@ impl AcpService {
         lending: &mut Lending,
     ) -> Result<(Value, Option<AdvisoryStream>), RpcFault> {
         loop {
-            let next = tokio::select! {
-                biased;
-                // Checked first: a busy stream from another client's run
-                // must not keep this queued turn from learning its stop.
-                outcome = prompt.turn.stopped(), if !prompt.started => Err(outcome),
-                next = events.next() => Ok(next),
-            };
-            let next = match next {
+            let next = match prompt.next(&mut events).await {
                 Ok(next) => next,
                 // A stop of this turn's input settled before its turn began.
                 // Durable truth says what it achieved; a promoted input's run
@@ -467,6 +436,7 @@ impl AcpService {
                     {
                         return Ok((result, Some(events)));
                     }
+                    prompt.rejoin(self, state, input, lending).await;
                     continue;
                 }
                 Err(error) => return Err(remote(error)),
@@ -480,8 +450,10 @@ impl AcpService {
                     if event.data().get("inputID").and_then(Value::as_str) == Some(input) =>
                 {
                     if !prompt.started {
-                        lending.settle().await;
-                        self.mcp_notices(state, input).await?;
+                        let rows = self.newest_rows(state).await;
+                        lending.settle(input, &rows).await;
+                        self.show_notices(state, &rows, input, &mut prompt.live.delivery)
+                            .await?;
                     }
                     prompt.started = true;
                     prompt.adopted_execution = None;
@@ -561,43 +533,76 @@ impl AcpService {
         Ok(PromotionState::Queued)
     }
 
-    /// The MCP notice this prompt's turn recorded before it planned, shown
-    /// ahead of its answer. Best effort: an unreadable page costs the user
-    /// the notice, never the prompt; the notice stays in history.
-    async fn mcp_notices(&self, state: &AttachedSession, input: &str) -> Result<(), RpcFault> {
-        let Ok(response) = self.client().get_value(&newest_history(state)?).await else {
-            return Ok(());
+    /// The newest page of history, newest first. Best effort: an unreadable
+    /// page costs the user a notice, never the prompt; it stays in history.
+    async fn newest_rows(&self, state: &AttachedSession) -> Vec<Value> {
+        let Ok(request) = newest_history(state) else {
+            return Vec::new();
         };
-        let Some(messages) = response.get("data").and_then(Value::as_array) else {
-            return Ok(());
-        };
-        let notices: Vec<(&str, &str)> = messages
+        let page = self.client().get_value(&request).await.ok();
+        match page.and_then(|mut page| page.get_mut("data").map(Value::take)) {
+            Some(Value::Array(rows)) => rows,
+            Some(_) | None => Vec::new(),
+        }
+    }
+
+    /// The MCP notice `input`'s turn recorded before it planned, shown ahead
+    /// of its answer from `rows`, the newest of history.
+    async fn show_notices(
+        &self,
+        state: &AttachedSession,
+        rows: &[Value],
+        input: &str,
+        delivery: &mut Delivery,
+    ) -> Result<(), RpcFault> {
+        let notices: Vec<(&str, &str)> = rows
             .iter()
             .take_while(|message| message.get("id").and_then(Value::as_str) != Some(input))
             .filter_map(|message| Some((message.get("id")?.as_str()?, mcp_notice(message)?)))
             .collect();
         for (id, text) in notices.into_iter().rev() {
-            self.update(state, notice_update(id, text)).await?;
+            self.show_notice(state, id, text, delivery).await?;
         }
         Ok(())
     }
 
-    /// Tell the client that `message`'s `kind` text restarts here.
-    pub(super) async fn restarted(
+    /// Show the notice `id`, unless `delivery` says the client has it.
+    async fn show_notice(
         &self,
         state: &AttachedSession,
-        kind: &str,
-        message: &str,
+        id: &str,
+        text: &str,
+        delivery: &mut Delivery,
     ) -> Result<(), RpcFault> {
-        self.update(
-            state,
-            json!({
-                "sessionUpdate": kind,
-                "messageId": message,
-                "content": {"type": "text", "text": RESTARTED_NOTICE},
-            }),
-        )
-        .await
+        let key = (id.to_owned(), "agent_message_chunk", 0);
+        if delivery.holds_text(&key) {
+            return Ok(());
+        }
+        let notice = self.ready(state, notice_update(id, text)).await?;
+        delivery.send_text(key, text, notice.send()).await
+    }
+
+    /// Tell the client that the text of `key` restarts here, and forget what
+    /// was delivered of it.
+    pub(super) async fn restart_text(
+        &self,
+        state: &AttachedSession,
+        key: &TextKey,
+        delivery: &mut Delivery,
+    ) -> Result<(), RpcFault> {
+        let (message, kind, _) = key;
+        let notice = self
+            .ready(
+                state,
+                json!({
+                    "sessionUpdate": kind,
+                    "messageId": message,
+                    "content": {"type": "text", "text": RESTARTED_NOTICE},
+                }),
+            )
+            .await?;
+        delivery.restart_text(key);
+        notice.send().await
     }
 
     /// Admit a compaction request and end the turn at once: nothing runs now,
@@ -649,46 +654,41 @@ impl AcpService {
         state: &AttachedSession,
         update: Value,
     ) -> Result<(), RpcFault> {
-        let update =
-            super::tool_output::bounded(state.id.as_str(), update, self.peer()?.frame_limit())?;
-        self.peer()?
-            .notification(
-                "session/update",
-                json!({"sessionId": state.id.as_str(), "update": update}),
-            )
-            .await
-            .map_err(|_| RpcFault::internal("session update delivery failed"))
+        self.ready(state, update).await?.send().await
+    }
+
+    /// `update`, bounded, once the writer has room for it.
+    pub(super) async fn ready(
+        &self,
+        state: &AttachedSession,
+        update: Value,
+    ) -> Result<Ready<'_>, RpcFault> {
+        let peer = self.peer()?;
+        let update = super::tool_output::bounded(state.id.as_str(), update, peer.frame_limit())?;
+        let params = json!({"sessionId": state.id.as_str(), "update": update});
+        let slot = peer.reserve().await.map_err(undelivered)?;
+        Ok(Ready { slot, params })
     }
 }
 
-/// Go from the woken turn's stream to the prompt's own without losing or
-/// repeating an event. `input` was admitted while both were open, so its
-/// admission is on each: `woken` is shown up to there, and `events` is read
-/// from there on.
-async fn hand_over(
-    mut woken: AdvisoryStream,
-    events: &mut AdvisoryStream,
-    input: &str,
-    lending: &mut Lending,
-) {
-    let admission = |event: &crate::AdvisoryEvent| {
-        event.kind() == "session.input.admitted"
-            && event.data().get("inputID").and_then(Value::as_str) == Some(input)
-    };
-    loop {
-        match tokio::time::timeout(HAND_OVER_WAIT, woken.next()).await {
-            Ok(Ok(event)) if admission(&event) => break,
-            Ok(Ok(event)) => lending.see(&event).await,
-            Ok(Err(_)) | Err(_) => return lending.missed(),
-        }
+/// An update that only has to be sent: queued by the first poll of
+/// [`Self::send`], so a caller records it and sends it with nothing between.
+pub(super) struct Ready<'a> {
+    slot: super::peer::Slot<'a>,
+    params: Value,
+}
+
+impl Ready<'_> {
+    pub(super) async fn send(self) -> Result<(), RpcFault> {
+        self.slot
+            .notify("session/update", self.params)
+            .await
+            .map_err(undelivered)
     }
-    loop {
-        match tokio::time::timeout(HAND_OVER_WAIT, events.next()).await {
-            Ok(Ok(event)) if admission(&event) => return,
-            Ok(Ok(_)) => {}
-            Ok(Err(_)) | Err(_) => return lending.missed(),
-        }
-    }
+}
+
+fn undelivered(_: super::peer::AcpConnectionError) -> RpcFault {
+    RpcFault::internal("session update delivery failed")
 }
 
 /// The pending permission `data` names, parsed before it is deduplicated or

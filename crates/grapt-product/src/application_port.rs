@@ -1,5 +1,5 @@
 use grapt_api::wire::{
-    AgentListResponseDto, AgentLocationQueryDto, ApplicationFuture, ApplicationPort,
+    ActiveFields, AgentListResponseDto, AgentLocationQueryDto, ApplicationFuture, ApplicationPort,
     CatalogApplicationError, CommandInspectionResponseDto, CommandListResponseDto,
     CompactRequestDto, CompactResponseDto, FormCancelApplicationError, FormCreateApplicationError,
     FormCreateRequestDto, FormListResponseDto, FormLookupApplicationError,
@@ -551,9 +551,9 @@ impl ApplicationPort for ServerApplication {
     fn session_active(
         &self,
         _principal: SealedPrincipal,
-        include_provider_waiting: bool,
+        fields: ActiveFields,
     ) -> ApplicationFuture<SessionActiveResponseDto, SessionActiveApplicationError> {
-        sessions::session_active(self, include_provider_waiting)
+        sessions::session_active(self, fields)
     }
 
     fn session_create(

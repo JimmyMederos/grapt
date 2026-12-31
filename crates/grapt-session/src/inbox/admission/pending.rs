@@ -1,7 +1,6 @@
 //! Read pending user inputs through the owning projection and exact admission event.
 //! A pending compaction is not an input; [`Inbox::pending_compaction`] reads it.
 use super::*;
-use grapt_types::inbox::{is_result_record, is_wake_input};
 
 const MAX_PENDING_ROWS: u32 = 128;
 const MAX_PENDING_ID_BYTES: i64 = 512;
@@ -209,17 +208,11 @@ impl<S: InboxStore> Inbox<S> {
         let held = self.store.held_writers();
         let tx = self.store.governed_transaction()?;
         // A background result is never its client's to withdraw, only the
-        // turn it opened to stop.
-        if is_wake_input(input.as_str()) || is_result_record(input.as_str()) {
-            let settled = settled_input(&tx, session, input)?;
-            if matches!(
-                settled,
-                Withdrawal::Promoted { .. } | Withdrawal::Superseded
-            ) {
-                return Ok(settled);
-            }
+        // turn it opened to stop. A stop that comes before it bars nothing,
+        // so that turn can still be stopped once it runs.
+        if super::question_identity::is_background(input) {
+            return settled_input(&tx, session, input);
         }
-        super::question_identity::refuse_reserved(input)?;
         let pending: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM session_pending
                  WHERE id = ?1 AND session_id = ?2 AND input_type = 'user')",
@@ -297,11 +290,13 @@ fn settled_input(
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()?;
-    // Mail, and a result a prompt's turn reads, join a turn without owning
-    // it: naming one stops nothing.
+    // Mail, and a result read by a turn already open, join that turn without
+    // owning it: naming one stops nothing.
     let owning = match promoted {
         Some((seq, kind)) if kind == "user" => Some(seq),
-        Some((seq, _)) => super::woken_turn::woken_turn(tx, session, seq, "TRUE")?.then_some(seq),
+        Some((seq, _)) => super::woken_turn::turn_opener(tx, session, seq, "TRUE")?
+            .filter(|opener| opener == input)
+            .map(|_| seq),
         None => None,
     };
     Ok(match owning.map(u64::try_from) {

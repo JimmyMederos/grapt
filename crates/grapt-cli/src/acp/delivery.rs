@@ -1,4 +1,9 @@
-//! Successful connection-local writes, never attempted writes or server effects.
+//! Connection-local writes the client has or will get, never refused writes or
+//! server effects.
+//!
+//! A write is recorded in the poll that queues it, before it is awaited: a
+//! caller dropped while a slow client takes it in still knows it was sent. A
+//! write that fails is taken back out.
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
@@ -9,7 +14,7 @@ use super::wire::RpcFault;
 pub(super) type TextKey = (String, &'static str, u64);
 const MAX_DELIVERIES: usize = 10_000;
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 struct Prefix {
     bytes: usize,
     hash: Sha256,
@@ -71,14 +76,52 @@ impl Delivery {
         Ok((message.to_owned(), kind, ordinal))
     }
 
+    /// Record `delta` and send it through `write`, which queues it when first
+    /// polled.
     pub(crate) async fn send_text(
         &mut self,
         key: TextKey,
         delta: &str,
         write: impl std::future::Future<Output = Result<(), RpcFault>>,
     ) -> Result<(), RpcFault> {
-        write.await?;
-        self.record_text(key, delta)
+        let before = self.text.get(&key).cloned();
+        self.record_text(key.clone(), delta)?;
+        let written = write.await;
+        if written.is_err() {
+            match before {
+                Some(before) => self.text.insert(key, before),
+                None => self.text.remove(&key),
+            };
+        }
+        written
+    }
+
+    /// The same for a tool call's first update.
+    pub(crate) async fn send_call(
+        &mut self,
+        call: &str,
+        write: impl std::future::Future<Output = Result<(), RpcFault>>,
+    ) -> Result<(), RpcFault> {
+        self.record_call(call)?;
+        let written = write.await;
+        if written.is_err() {
+            self.calls.remove(call);
+        }
+        written
+    }
+
+    /// The same for a tool call's last update.
+    pub(crate) async fn send_terminal(
+        &mut self,
+        call: &str,
+        write: impl std::future::Future<Output = Result<(), RpcFault>>,
+    ) -> Result<(), RpcFault> {
+        self.record_terminal(call)?;
+        let written = write.await;
+        if written.is_err() {
+            self.terminals.remove(call);
+        }
+        written
     }
 
     pub(crate) fn record_text(&mut self, key: TextKey, delta: &str) -> Result<(), RpcFault> {

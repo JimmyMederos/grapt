@@ -154,9 +154,10 @@ mod session_context;
 pub use session_context::*;
 
 pub use application::{
-    ApplicationPort, ApplicationRequest, CatalogRequest, FormRequest, InstructionRequest,
-    McpRequest, PermissionRequest, SessionConfigRequest, SessionEditApplicationPort,
-    SessionEditRequest, SessionRequest, SessionTurnRequest, WorkspaceRequest,
+    ActiveFields, ApplicationPort, ApplicationRequest, CatalogRequest, FormRequest,
+    InstructionRequest, McpRequest, PermissionRequest, SessionConfigRequest,
+    SessionEditApplicationPort, SessionEditRequest, SessionRequest, SessionTurnRequest,
+    WorkspaceRequest,
 };
 pub use capture::CaptureApplicationPort;
 pub use capture::{
