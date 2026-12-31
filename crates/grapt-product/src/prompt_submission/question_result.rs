@@ -74,7 +74,7 @@ impl ServerApplication {
             loop {
                 let page = application
                     .inbox_gateway()
-                    .exclusive(move |inbox| inbox.unread_answers(after.as_deref()))
+                    .exclusive(move |inbox| inbox.unread_answers(after))
                     .await;
                 let page = match page {
                     Ok(Ok(page)) => page,

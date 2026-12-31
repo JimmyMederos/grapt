@@ -4095,7 +4095,7 @@
   },
   {
    "file": "crates/grapt-product/tests/headless/tui_busy_seat/terminal.rs",
-   "line": 95,
+   "line": 107,
    "function": "wait_until",
    "guard": "wake",
    "kind": "channel-timeout",

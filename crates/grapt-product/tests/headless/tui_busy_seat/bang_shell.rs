@@ -43,7 +43,7 @@ fn a_bang_command_reaches_the_transcript_and_a_bare_bang_keeps_its_draft() {
             panic!("TUI never showed {what:?}:\n{}", tui.screen());
         }
     };
-    shows("gpt-live", 30);
+    tui.takes_commands("gpt-live");
 
     tui.send(b"!\r");
     shows("Type a command after !", 10);

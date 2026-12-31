@@ -49,7 +49,7 @@ pub mod inbox {
         PendingCompaction, PendingInput, PromoteOutcome, PromoteScope, Promoted, PromotedInput,
         PromotedInputKind, PromotedMessage, QuestionWake, ReadOnlyStore, SeatMailWake, ShellWake,
         SyntheticAdmitRequest, UnreadAnswers, UserInputOptions, UserInputOrigin, WakeDisposition,
-        Withdrawal, MAX_LOST_WAKES, QUESTION_RECORD, SEAT_MAIL_WAKE, SHELL_RECORD,
+        Withdrawal, MAX_LOST_WAKES, QUESTION_RECORD, QUESTION_RESULT, SEAT_MAIL_WAKE, SHELL_RECORD,
     };
     pub use event::{InboxEvent, InboxEventError, OperationDeliverySettlement};
     pub use fold::{InboxFold, OperationDeliveryRow, PendingRow};

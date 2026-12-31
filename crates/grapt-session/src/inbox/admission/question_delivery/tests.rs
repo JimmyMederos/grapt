@@ -177,6 +177,78 @@ impl Fixture {
         Ok(sent.map(|_| ()))
     }
 
+    /// Commit what no admission allows any more, as an earlier version or a
+    /// damaged store left it.
+    fn plant(
+        &mut self,
+        plant: impl FnOnce(&GovernedTransaction<'_>, &HeldWriters, &SessionId) -> Result<(), InboxError>,
+    ) -> TestResult {
+        let event = self.event()?;
+        let beside = self.ask(&format!("frm_beside_{}", self.events))?;
+        let session = self.session.clone();
+        let settlement = Settlement {
+            event: &event,
+            form: &beside,
+            session: &session,
+            answer: None,
+            created_ms: 2,
+        };
+        FormService::settle_and_tell_on(self.inbox.store_mut(), settlement, |tx, held| {
+            plant(tx, held, &session).map_err(SettleError::Inbox)
+        })?;
+        Ok(())
+    }
+
+    /// A synthetic input under any identity, admitted as `event`.
+    fn plant_input(&mut self, event: &str, input: &str, metadata: Option<&Value>) -> TestResult {
+        let (event_id, input): (EventId, MessageId) = (event.parse()?, input.parse()?);
+        self.plant(|tx, held, session| {
+            let request = SyntheticAdmitRequest {
+                event_id: &event_id,
+                session,
+                input: &input,
+                text: "sent",
+                description: None,
+                metadata,
+                delivery: DeliveryMode::Steer,
+                resume: true,
+                created_ms: 3,
+            };
+            Inbox::admit_owned_synthetic_within(tx, held, &request, false).map(|_| ())
+        })
+    }
+
+    /// Pending rows whose identity and owner are these bytes, kept as text.
+    fn plant_rows(&mut self, rows: &[(Vec<u8>, Vec<u8>)]) -> TestResult {
+        self.plant(|tx, _, _| {
+            for (id, session) in rows {
+                tx.execute(
+                    "INSERT INTO session_pending
+                         (id, session_id, delivery, text, admitted_seq, input_type)
+                     VALUES (CAST(?1 AS TEXT), CAST(?2 AS TEXT), 'steer', 'sent', 1, 'synthetic')",
+                    rusqlite::params![id, session],
+                )?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Everything recovery finds, page by page to the last.
+    fn recovered(&self) -> TestResult<(Vec<FormId>, Vec<String>)> {
+        let (mut questions, mut skipped, mut after) = (Vec::new(), Vec::new(), None);
+        for _ in 0..10 {
+            let page = self.inbox.unread_answers(after)?;
+            questions.extend(page.questions.into_iter().map(|(_, question)| question));
+            skipped.extend(page.skipped);
+            assert!(page.next.is_none() || page.next > after, "no progress");
+            after = page.next;
+            if after.is_none() {
+                return Ok((questions, skipped));
+            }
+        }
+        Err("recovery did not end".into())
+    }
+
     fn unread(&self) -> TestResult<Vec<(SessionId, FormId)>> {
         let page = self.inbox.unread_answers(None)?;
         assert_eq!((page.skipped.len(), page.next), (0, None));
@@ -428,56 +500,113 @@ fn a_wake_event_that_is_not_the_questions_own_is_corruption() -> TestResult {
     Ok(())
 }
 
+/// An input from before the identity was reserved is not the wake, even one
+/// whose metadata says so: it is refused, neither driven nor joined.
+#[test]
+fn an_unrelated_input_under_a_wakes_identity_is_refused() -> TestResult {
+    let own = json!({"kind":QUESTION_RESULT, "questionID":"frm_legacy"});
+    let other = json!({"kind":"agent_result", "questionID":"frm_legacy"});
+    let (wake, issued) = (
+        "msg_question_wake_frm_legacy",
+        "evt_question_wake_frm_legacy",
+    );
+    for (event, metadata, taken) in [
+        ("evt_legacy", None, false),
+        ("evt_legacy", Some(&own), false),
+        ("evt_legacy", Some(&own), true),
+        // The wake's own event, for an input of another kind.
+        (issued, Some(&other), false),
+    ] {
+        let mut fixture = Fixture::new()?;
+        let question = fixture.ask("frm_legacy")?;
+        fixture.plant_input(event, wake, metadata)?;
+        if taken {
+            let taken = fixture.take(PromoteScope::SteerAtIdle)?;
+            assert_eq!(taken.as_deref(), Some(wake));
+        }
+        fixture.settle(&question, Some("Red"), true)?;
+        let before = fixture.records()?;
+        let (session, input) = (fixture.session.clone(), wake.parse()?);
+        let refused = fixture.inbox.admit_question_wake(
+            SyntheticAdmitRequest {
+                event_id: &"evt_unused".parse()?,
+                session: &session,
+                input: &input,
+                text: "read the answer",
+                description: None,
+                metadata: Some(&own),
+                delivery: DeliveryMode::Steer,
+                resume: true,
+                created_ms: 3,
+            },
+            &question,
+        );
+        assert!(
+            matches!(refused, Err(InboxError::Corruption { .. })),
+            "{event} {metadata:?} {taken}: {refused:?}"
+        );
+        assert_eq!(fixture.records()?, before);
+        // The answer itself is still kept for the next prompt.
+        assert_eq!(fixture.unread()?, [(session, question)]);
+    }
+    Ok(())
+}
+
 #[test]
 fn a_record_nobody_issued_does_not_hide_the_answers_still_owed() -> TestResult {
     let mut fixture = Fixture::new()?;
+    // A record its settlement did not issue, whose metadata is no answer's.
+    let numeric = json!({"kind":"question_record", "questionID":7});
+    fixture.plant_input("evt_plugin", "msg_question_result_frm_000a", Some(&numeric))?;
     let mut owed = Vec::new();
     for index in 0..MAX_UNREAD_PAGE + 3 {
         let question = fixture.ask(&format!("frm_{index:03}"))?;
         fixture.settle(&question, Some("Red"), true)?;
-        owed.push((fixture.session.clone(), question));
+        owed.push(question);
     }
-    // A record under an answer's identity that its settlement did not issue,
-    // as nobody can admit any more, whose metadata is no answer's either.
-    let numeric = json!({"kind":"question_record", "questionID":7});
-    let (event, session) = (fixture.event()?, fixture.session.clone());
-    let question = fixture.ask("frm_beside")?;
-    let store = fixture.inbox.store_mut();
-    let settlement = Settlement {
-        event: &"evt_beside".parse()?,
-        form: &question,
-        session: &session,
-        answer: None,
-        created_ms: 2,
-    };
-    FormService::settle_and_tell_on(store, settlement, |tx, held| {
-        let request = SyntheticAdmitRequest {
-            event_id: &event,
-            session: &session,
-            input: &"msg_question_result_frm_000a"
-                .parse()
-                .map_err(|_| InboxError::PendingBound("fixture"))?,
-            text: "sent",
-            description: None,
-            metadata: Some(&numeric),
-            delivery: DeliveryMode::Steer,
-            resume: false,
-            created_ms: 3,
-        };
-        Inbox::admit_owned_synthetic_within(tx, held, &request, false)?;
-        Ok::<_, SettleError>(())
-    })?;
-    let first = fixture.inbox.unread_answers(None)?;
-    assert_eq!(first.skipped.len(), 1, "{:?}", first.skipped);
-    assert!(first.skipped[0].contains("frm_000a"));
-    let second = fixture.inbox.unread_answers(first.next.as_deref())?;
-    assert_eq!((second.skipped.len(), second.next), (0, None));
-    let found: Vec<_> = first
-        .questions
-        .into_iter()
-        .chain(second.questions)
-        .collect();
+    let (found, skipped) = fixture.recovered()?;
     assert_eq!(found, owed);
+    assert_eq!(skipped.len(), 1, "{skipped:?}");
+    assert!(skipped[0].contains("frm_000a"));
+    Ok(())
+}
+
+#[test]
+fn whole_pages_of_unreadable_records_do_not_end_recovery() -> TestResult {
+    // One full page, and one full page with another begun.
+    for count in [MAX_UNREAD_PAGE, 2 * MAX_UNREAD_PAGE + 1] {
+        let mut fixture = Fixture::new()?;
+        // Another Session's: one Session may keep only so many inputs.
+        let session = b"ses_elsewhere".to_vec();
+        let oversized = |index| format!("{RECORD}{}{index}", "a".repeat(600)).into_bytes();
+        let rows: Vec<_> = (0..count)
+            .map(|index| (oversized(index), session.clone()))
+            .collect();
+        fixture.plant_rows(&rows)?;
+        let question = fixture.ask("frm_after")?;
+        fixture.settle(&question, Some("Red"), true)?;
+        let (found, skipped) = fixture.recovered()?;
+        assert_eq!(found, [question]);
+        assert_eq!(skipped.len(), count);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_record_that_is_not_utf8_does_not_end_recovery() -> TestResult {
+    let mut fixture = Fixture::new()?;
+    let session = fixture.session.as_str().as_bytes().to_vec();
+    let mut id = format!("{RECORD}frm_").into_bytes();
+    id.extend([0xff, 0xfe, 0xc3]);
+    let owner = b"ses_\xff".to_vec();
+    let of_it = format!("{RECORD}frm_foreign").into_bytes();
+    fixture.plant_rows(&[(id, session), (of_it, owner)])?;
+    let question = fixture.ask("frm_after")?;
+    fixture.settle(&question, Some("Red"), true)?;
+    let (found, skipped) = fixture.recovered()?;
+    assert_eq!(found, [question]);
+    assert_eq!(skipped.len(), 2, "{skipped:?}");
+    assert!(skipped[0].contains("unreadable identity"));
     Ok(())
 }
 

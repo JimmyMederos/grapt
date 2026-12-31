@@ -87,7 +87,7 @@ pub(super) const AGENT_RESULT: &str = "agent_result";
 /// The `kind` of the input that wakes a Session for a background command.
 pub(super) const SHELL_RESULT: &str = "shell_result";
 /// The `kind` of the input that wakes a Session for its user's answer.
-pub(super) const QUESTION_RESULT: &str = "question_result";
+pub(super) use grapt_session::inbox::QUESTION_RESULT;
 /// The `kind`s of the records a command and an answer leave. They are mail:
 /// they open no turn and set no limits, whichever turn reads them.
 pub(super) use grapt_session::inbox::{QUESTION_RECORD, SHELL_RECORD};

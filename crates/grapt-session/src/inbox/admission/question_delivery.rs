@@ -11,6 +11,9 @@ use rusqlite::OptionalExtension as _;
 /// The `kind` in the metadata of an answered question's record.
 pub const QUESTION_RECORD: &str = "question_record";
 
+/// The `kind` in the metadata of the input that wakes a Session for one.
+pub const QUESTION_RESULT: &str = "question_result";
+
 /// How many wakes a service may lose between taking one and starting its turn
 /// before the answer is left to the next prompt.
 pub const MAX_LOST_WAKES: u32 = 3;
@@ -64,43 +67,72 @@ impl Wake {
         })
     }
 
+    fn not_the_wake(&self) -> InboxError {
+        InboxError::Corruption {
+            input: self.input.clone(),
+            reason: "its admission is not the wake of this question".into(),
+        }
+    }
+
+    /// Whether this wake was taken and run, from the one admission its owner
+    /// issues for it. Anything else under its identity is corruption.
     fn state(
         &self,
         connection: &rusqlite::Connection,
         session: &SessionId,
         question: &FormId,
     ) -> Result<WakeState, InboxError> {
-        let issued: Option<bool> = connection
+        let issued: Option<(bool, i64)> = connection
             .query_row(
                 "SELECT aggregate_family = 'session' AND aggregate_id = ?2
                    AND type = 'session.input.admitted.1'
                    AND CASE WHEN typeof(data) = 'text' AND json_valid(data)
                        THEN json_extract(data, '$.inputID') IS ?3
                         AND json_extract(data, '$.input.type') IS 'synthetic'
+                        AND json_extract(data, '$.input.data.metadata.kind') IS ?5
                         AND json_extract(data, '$.input.data.metadata.questionID') IS ?4
-                       ELSE 0 END
+                       ELSE 0 END, seq
                  FROM event WHERE id = ?1",
                 rusqlite::params![
                     self.event.as_str(),
                     session.as_str(),
                     self.input.as_str(),
-                    question.as_str()
+                    question.as_str(),
+                    QUESTION_RESULT
                 ],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        let admitted = match issued {
+            Some((false, _)) => return Err(self.not_the_wake()),
+            Some((true, seq)) => Some(seq),
+            None => None,
+        };
+        // An input that has this identity without that admission is somebody
+        // else's, from before the identity was reserved: never the wake.
+        let pending: Option<bool> = connection
+            .query_row(
+                "SELECT session_id = ?2 AND input_type = 'synthetic' AND admitted_seq IS ?3
+                 FROM session_pending WHERE id = ?1",
+                rusqlite::params![self.input.as_str(), session.as_str(), admitted],
                 |row| row.get(0),
             )
             .optional()?;
-        match issued {
-            None => return Ok(WakeState::Open),
-            Some(true) => {}
-            Some(false) => {
-                return Err(InboxError::Corruption {
-                    input: self.input.clone(),
-                    reason: "its admission is not the wake of this question".into(),
-                })
-            }
+        match pending {
+            Some(true) => return Ok(WakeState::Open),
+            Some(false) => return Err(self.not_the_wake()),
+            None => {}
         }
-        if Inbox::pending_input_within(connection, session, &self.input)?.is_some() {
-            return Ok(WakeState::Open);
+        if admitted.is_none() {
+            let taken: bool = connection.query_row(
+                "SELECT EXISTS(SELECT 1 FROM session_message WHERE id = ?1)",
+                [self.input.as_str()],
+                |row| row.get(0),
+            )?;
+            return match taken {
+                true => Err(self.not_the_wake()),
+                false => Ok(WakeState::Open),
+            };
         }
         let started: Option<bool> = connection
             .query_row(
@@ -152,14 +184,15 @@ fn standing(
     Ok(QuestionWake::Settled)
 }
 
-/// One page of the answers no turn has read, in the order of their ids.
+/// One page of the answers no turn has read, in the order they were kept.
 #[derive(Debug, Default)]
 pub struct UnreadAnswers {
     pub questions: Vec<(SessionId, FormId)>,
     /// Records that are not what their identity says, each named with why.
     pub skipped: Vec<String>,
-    /// Where the next page starts; `None` after the last one.
-    pub next: Option<String>,
+    /// The row the next page starts after, whatever that row holds; `None`
+    /// after the last page.
+    pub next: Option<i64>,
 }
 
 const MAX_UNREAD_PAGE: usize = 64;
@@ -252,41 +285,52 @@ impl<S: InboxStore> Inbox<S> {
         Ok(Some(outcome))
     }
 
-    /// The answered questions whose record no turn has read, after `after`:
-    /// what a service that ended in between still owes its Sessions. A record
-    /// that its owner did not issue is skipped, not trusted and not fatal.
-    pub fn unread_answers(&self, after: Option<&str>) -> Result<UnreadAnswers, InboxError> {
+    /// The answered questions whose record no turn has read, after the row
+    /// `after`: what a service that ended in between still owes its Sessions. A
+    /// record that its owner did not issue, or that cannot be read, is skipped:
+    /// not trusted, not fatal, and never the end of what follows it.
+    pub fn unread_answers(&self, after: Option<i64>) -> Result<UnreadAnswers, InboxError> {
+        // Text is read as bytes: SQLite keeps text that is not UTF-8.
         let mut query = self.store.connection().prepare(
-            "SELECT CASE WHEN typeof(id) = 'text' AND length(CAST(id AS BLOB)) <= 512 THEN id END,
+            "SELECT rowid,
+                    CASE WHEN typeof(id) = 'text' AND length(CAST(id AS BLOB)) <= 512
+                         THEN CAST(id AS BLOB) END,
                     CASE WHEN typeof(session_id) = 'text'
-                          AND length(CAST(session_id AS BLOB)) <= 512 THEN session_id END,
-                    EXISTS(SELECT 1 FROM event
-                        WHERE event.id = 'evt_' || substr(session_pending.id, 5)
-                          AND aggregate_family = 'session'
-                          AND aggregate_id = session_pending.session_id
-                          AND seq = session_pending.admitted_seq
-                          AND type = 'session.input.admitted.1')
+                          AND length(CAST(session_id AS BLOB)) <= 512
+                         THEN CAST(session_id AS BLOB) END,
+                    CASE WHEN length(CAST(id AS BLOB)) <= 512 THEN
+                        EXISTS(SELECT 1 FROM event
+                            WHERE event.id = 'evt_' || substr(session_pending.id, 5)
+                              AND aggregate_family = 'session'
+                              AND aggregate_id = session_pending.session_id
+                              AND seq = session_pending.admitted_seq
+                              AND type = 'session.input.admitted.1')
+                    ELSE 0 END
              FROM session_pending
-             WHERE id > ?1 AND id < ?2 AND input_type = 'synthetic'
-             ORDER BY id LIMIT ?3",
+             WHERE rowid > ?1 AND id > ?2 AND id < ?3 AND input_type = 'synthetic'
+             ORDER BY rowid LIMIT ?4",
         )?;
         // The first identity past every record's: `_` is followed by `` ` ``.
         let end = format!("{}`", RECORD.trim_end_matches('_'));
         let limit = i64::try_from(MAX_UNREAD_PAGE).unwrap_or(i64::MAX);
         let rows = query.query_map(
-            rusqlite::params![after.unwrap_or(RECORD), end, limit],
+            rusqlite::params![after.unwrap_or(i64::MIN), RECORD, end, limit],
             |row| {
                 Ok((
-                    row.get::<_, Option<String>>(0)?,
-                    row.get::<_, Option<String>>(1)?,
-                    row.get::<_, bool>(2)?,
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, Option<Vec<u8>>>(1)?,
+                    row.get::<_, Option<Vec<u8>>>(2)?,
+                    row.get::<_, bool>(3)?,
                 ))
             },
         )?;
+        let text = |bytes: Option<Vec<u8>>| bytes.and_then(|bytes| String::from_utf8(bytes).ok());
         let (mut page, mut read) = (UnreadAnswers::default(), 0);
         for row in rows {
-            let (id, session, issued) = row?;
+            let (at, id, session, issued) = row?;
             read += 1;
+            page.next = Some(at);
+            let (id, session) = (text(id), text(session));
             let question = id
                 .as_deref()
                 .and_then(|id| id.strip_prefix(RECORD))
@@ -295,11 +339,10 @@ impl<S: InboxStore> Inbox<S> {
             match (session, question, issued) {
                 (Some(session), Some(question), true) => page.questions.push((session, question)),
                 _ => page.skipped.push(format!(
-                    "{} was not issued for an answer",
+                    "{} in row {at} was not issued for an answer",
                     id.as_deref().unwrap_or("a record of unreadable identity")
                 )),
             }
-            page.next = id.or(page.next);
         }
         if read < MAX_UNREAD_PAGE {
             page.next = None;

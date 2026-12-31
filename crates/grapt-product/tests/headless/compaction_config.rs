@@ -821,11 +821,13 @@ fn a_latest_instruction_to_reply_only_ack_stays_verbatim_after_the_summary() {
     // archive filler, as in C04.
     let ack = format!(
         "Archive review stage. Keep the initial requirements. Do not change files.\n{}Reply only ACK.",
-        "Archived review: no new requirements. ".repeat(1_500)
+        "Archived review: no new requirements. ".repeat(1_400)
     );
     // A limit of 90 000 estimated tokens: the small reads stay under it, and
     // the archive prompt that follows crosses it; once the reads are
-    // summarized the rebuilt request (about 80 000) is back under it.
+    // summarized the rebuilt request (about 80 000) is back under it. The
+    // archive leaves a few thousand tokens on either side: the warm request
+    // must still fit the window wherever the fixture's paths are longer.
     let (bodies, triggers, calls, _, summary_calls, _) = journey_sized(
         "config-warm-reply-ack",
         Some(serde_json::json!({"model_auto_compact_token_limit": 90_000})),

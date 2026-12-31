@@ -66,7 +66,9 @@ pub use existing::PromotedInputKind;
 pub use external_notice::ExternalNoticeAdmission;
 pub use native_mail_state::{NativeMailResume, SEAT_MAIL_WAKE};
 pub use pending::{PendingInput, Withdrawal};
-pub use question_delivery::{QuestionWake, UnreadAnswers, MAX_LOST_WAKES, QUESTION_RECORD};
+pub use question_delivery::{
+    QuestionWake, UnreadAnswers, MAX_LOST_WAKES, QUESTION_RECORD, QUESTION_RESULT,
+};
 pub use question_identity::{is_question_input, question_record};
 pub use seat_mail::SeatMailWake;
 pub use shell_delivery::{ShellWake, SHELL_RECORD};
