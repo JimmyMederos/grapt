@@ -2,24 +2,24 @@
   "schema": "secode.stateengine-payload-pins.v1",
   "targets": {
     "aarch64-apple-darwin": {
-      "manifest_sha256": "681c182cf5d45075d2134b5b4c94ea8d5d0b8e84011a9c4e10966ab79621c76a",
-      "source_commit": "4cf99c451616f403d5bc3e621404f3facfeb3593",
-      "version": "0.1.15"
+      "manifest_sha256": "d9fb0d4e682f66e59af84d93f1ff852a7033815c27e6dd73f9ea53786297a862",
+      "source_commit": "3adc7e7cbd26b5db04a6f6be9c529d7cab3034a7",
+      "version": "0.1.7"
     },
     "x86_64-apple-darwin": {
-      "manifest_sha256": "3da84ec330bb4d95c055085c2db861a515f233065c43c0a83316bbbba899dad5",
-      "source_commit": "4cf99c451616f403d5bc3e621404f3facfeb3593",
-      "version": "0.1.15"
+      "manifest_sha256": "8202c9a99e1c1af87090aa23a22905bf24adbaf6ccbf7556d4679b45735af014",
+      "source_commit": "3adc7e7cbd26b5db04a6f6be9c529d7cab3034a7",
+      "version": "0.1.7"
     },
     "x86_64-pc-windows-msvc": {
-      "manifest_sha256": "4f851e0e53c191458baaf462e54e767b311a1e272ad99ecca45b2205f634e666",
-      "source_commit": "c7ad3effb82f73a233328f2a091d2f1f0db77638",
-      "version": "0.0.1-alpha.1"
+      "manifest_sha256": "8fb275e23e6d483a9f444d78504d7cc94b5b5f121440a3a9f69302ed4f80fa76",
+      "source_commit": "3adc7e7cbd26b5db04a6f6be9c529d7cab3034a7",
+      "version": "0.1.7"
     },
     "x86_64-unknown-linux-gnu": {
-      "manifest_sha256": "d2757db2bf7b0c95f2205f9dbd3916e23b2a34d2affb3cb4a23b089bb9869bce",
-      "source_commit": "c7ad3effb82f73a233328f2a091d2f1f0db77638",
-      "version": "0.0.1-alpha.1"
+      "manifest_sha256": "730f2eae639d887122b828ff1932c6162a95e01814bdb54a1ddf02802099d02a",
+      "source_commit": "3adc7e7cbd26b5db04a6f6be9c529d7cab3034a7",
+      "version": "0.1.7"
     }
   }
 }
