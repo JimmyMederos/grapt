@@ -1,108 +1,114 @@
-//! Real-binary end-to-end test for `--bidi-stdio --jsonl`.
+//! Both stdio protocols over a real service and loopback model.
+use super::provider_wire::{Endpoint, WireReply};
+use super::{bounded, embedded, runtime, text, wire_profile, Scratch, TestResult, APP};
+use serde_json::Value;
 use std::io::{BufRead, BufReader, Write};
 use std::{collections::BTreeMap, fs, process::Stdio, sync::mpsc, time::Duration};
+use tokio::time::Instant;
 
-use serde_json::{json, Value};
+type Fields = BTreeMap<String, Option<Value>>;
 
-use super::provider_wire::{Endpoint, WireReply};
-use super::{bounded, embedded_run, runtime, text, wire_profile, Scratch, TestResult, APP};
-
-type Str = String;
-type Turn = (Str, Option<bool>, Str, Str, Str, Option<(Str, Str)>);
-type FrameRx = mpsc::Receiver<Result<Value, Str>>;
-
+/// JSON pointers select the terminal frame (until), its required fields (expect),
+/// and a required intermediate frame (seen).
 #[derive(serde::Deserialize)]
-struct Fixture {
-    replies: BTreeMap<Str, WireReply>,
-    bad_frames: Vec<(Str, Str, Option<Str>)>,
-    turns: Vec<Turn>,
-}
-
-fn wait(rx: &FrameRx, mut p: impl FnMut(&Value) -> bool) -> TestResult<Vec<Value>> {
-    let end = tokio::time::Instant::now() + Duration::from_secs(30);
-    let mut seen = Vec::new();
-    while let Some(rem) = end.checked_duration_since(tokio::time::Instant::now()) {
-        let f = rx.recv_timeout(rem)?.map_err(std::io::Error::other)?;
-        let hit = p(&f);
-        seen.push(f);
-        if hit {
-            return Ok(seen);
-        }
-    }
-    Err(format!("timeout: {seen:?}").into())
+struct Step {
+    send: Value,
+    capture: Option<String>,
+    insert: Option<String>,
+    until: Fields,
+    expect: Fields,
+    seen: Option<Fields>,
+    contains: Option<String>,
+    file: Option<(String, String)>,
 }
 
 #[test]
 fn bidi_stdio_multi_turn_permission_interrupt_and_close() -> TestResult {
-    let fx: Fixture = serde_json::from_str(include_str!("bidi_replies.json"))?;
-    let script = ["turn1", "write1", "after_write", "write2"].map(|k| fx.replies[k].clone());
-    let rt = runtime()?;
-    let ep = rt.block_on(Endpoint::bind(script, fx.replies["turn2"].clone()))?;
-    let s = Scratch::new()?;
-    let dir = wire_profile(&s.0.join("profile"), &ep.base, None, true)?;
-    let args = embedded_run(text(&dir)?, &["--bidi-stdio", "--jsonl", "--author"]);
-    let mut cmd = s.command(APP.as_ref());
-    cmd.current_dir(&dir).args(args);
-    let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
-    let mut stdin = child.stdin.take().ok_or("in")?;
-    let stdout = child.stdout.take().ok_or("out")?;
-    let (tx, rx) = mpsc::channel();
-    std::thread::spawn(move || {
-        let _ = BufReader::new(stdout).lines().try_for_each(|raw| {
-            let r = raw
-                .map_err(|e| e.to_string())
-                .and_then(|l| serde_json::from_str(&l).map_err(|e| format!("non-JSON {l:?}: {e}")));
-            tx.send(r).map_err(|_| ())
-        });
-    });
-    let mut send = |m: &str| -> std::io::Result<()> { writeln!(stdin, "{m}") };
-    let ready = wait(&rx, |f| f["type"] == "ready")?;
-    assert_eq!(ready[0]["protocol"], "grapt.bidi.v1");
-    for (raw, code, id) in &fx.bad_frames {
-        send(raw)?;
-        let e = wait(&rx, |f| f["type"] == "error")?.pop().ok_or("err")?;
-        assert_eq!(e["code"], *code, "{e}");
-        assert_eq!(e["id"].as_str(), id.as_deref(), "{e}");
-    }
-    for (prompt, approve, id, st, needle, check) in &fx.turns {
-        if let Some((f, _)) = check {
-            fs::write(dir.join(f), "old")?;
-        }
-        send(prompt)?;
-        if let Some(allow) = approve {
-            let mut perm = None;
-            wait(&rx, |f| {
-                let row = f["data"]
-                    .as_array()
-                    .and_then(|r| r.iter().find(|x| x["status"] == "pending"));
-                perm = row.and_then(|r| r["id"].as_str()).map(str::to_owned);
-                perm.is_some()
-            })?;
-            let p = perm.ok_or("perm")?;
-            let msg = if *allow {
-                json!({"type": "permission", "id": id, "request_id": p, "decision": "once"})
-            } else {
-                json!({"type": "interrupt", "id": id})
-            };
-            send(&msg.to_string())?;
-        }
-        let fs = wait(&rx, |f| f["type"] == "turn_complete")?;
-        let ok = fs.iter().any(|f| f["type"] == "ack" && f["id"] == *id)
-            && fs.iter().any(|f| f.to_string().contains(needle));
-        assert!(ok, "{id}/{needle}: {fs:?}");
-        assert_eq!(fs.last().map(|f| &f["status"]), Some(&json!(st)), "{fs:?}");
-        if let Some((f, w)) = check {
-            assert_eq!(fs::read_to_string(dir.join(f))?, *w);
-        }
-    }
-    send(r#"{"type":"close","id":"c1"}"#)?;
-    let c = wait(&rx, |f| f["type"] == "ack" && f["id"] == "c1")?;
-    let cmd = c.last().map(|f| &f["command"]);
-    assert_eq!(cmd, Some(&json!("close")), "{c:?}");
-    drop(stdin);
-    assert!(bounded(child)?.success(), "bidi child failed");
-    let req = ep.requests.try_iter().nth(1).ok_or("second")?.1.to_string();
-    let has = req.contains("remember alpha") && req.contains("turn-one-reply");
-    assert!(has, "{req}");
+    let flags = ["--bidi-stdio", "--jsonl", "--author"];
+    let script = ["turn1", "write1", "after_write", "write2"];
+    let requests = exercise("run", &flags, &script)?;
+    let body = requests.get(1).ok_or("second")?.to_string();
+    let has = body.contains("remember alpha") && body.contains("turn-one-reply");
+    assert!(has, "{body}");
     Ok(())
+}
+
+#[test]
+fn acp_declines_user_input_and_accepts_the_next_prompt() -> TestResult {
+    let requests = exercise("acp", &[], &["question", "turn1"])?;
+    assert_eq!(requests.len(), 3);
+    let input = requests[1]["input"].as_array().ok_or("continuation")?;
+    let output = input
+        .iter()
+        .find(|i| i["type"] == "function_call_output" && i["call_id"] == "call_question")
+        .ok_or("question result")?;
+    let result: Value = serde_json::from_str(output["output"].as_str().ok_or("output")?)?;
+    assert_eq!(result["status"], "declined", "{result}");
+    Ok(())
+}
+
+fn exercise(verb: &str, flags: &[&str], script: &[&str]) -> TestResult<Vec<Value>> {
+    let mut fx: Value = serde_json::from_str(include_str!("bidi_replies.json"))?;
+    let replies: BTreeMap<String, WireReply> = serde_json::from_value(fx["replies"].take())?;
+
+    let (rt, s) = (runtime()?, Scratch::new()?);
+    let model = script.iter().map(|k| replies[*k].clone());
+    let ep = rt.block_on(Endpoint::bind(model, replies["turn2"].clone()))?;
+    let dir = wire_profile(&s.0.join("profile"), &ep.base, None, true)?;
+    let steps: Vec<Step> = serde_json::from_value(fx[verb].take())?;
+    let mut cmd = s.command(APP.as_ref());
+    let args = embedded(verb, text(&dir)?, flags);
+    cmd.current_dir(&dir).args(args).stdin(Stdio::piped());
+    let mut child = cmd.stdout(Stdio::piped()).spawn()?;
+    let mut stdin = child.stdin.take().ok_or("stdin")?;
+    let mut lines = BufReader::new(child.stdout.take().ok_or("stdout")?).lines();
+    let (tx, rx) = mpsc::sync_channel(64);
+    std::thread::spawn(move || lines.try_for_each(|line| tx.send(line)));
+    // The first dynamic value is the workspace. Later steps reuse the session or permission ID.
+    let mut captured = Value::from(text(&dir)?);
+    for (name, _) in steps.iter().filter_map(|s| s.file.as_ref()) {
+        fs::write(dir.join(name), "old")?;
+    }
+    for step in steps {
+        let mut send = step.send;
+        if let Some(path) = step.insert {
+            *send.pointer_mut(&path).ok_or("missing request field")? = captured.clone();
+        }
+        if !send.is_null() {
+            let raw = send.to_string();
+            writeln!(stdin, "{}", send.as_str().unwrap_or(&raw))?;
+        }
+        let end = Instant::now() + Duration::from_secs(30);
+        let mut frames = Vec::new();
+        // Null expectations require an absent field, such as an error on a successful reply.
+        let matches =
+            |f: &Value, fields: &Fields| fields.iter().all(|(p, v)| f.pointer(p) == v.as_ref());
+        let reply = loop {
+            let now = Instant::now();
+            let left = end.checked_duration_since(now).ok_or("timeout")?;
+            let f: Value = serde_json::from_str(&rx.recv_timeout(left)??)?;
+            if matches(&f, &step.until) {
+                break f;
+            }
+            frames.push(f);
+        };
+        assert!(matches(&reply, &step.expect), "{reply}");
+        if let Some(path) = step.capture {
+            let value = reply.pointer(&path).ok_or("missing ID")?;
+            captured = value.as_str().ok_or("invalid ID")?.into();
+        }
+        if let Some(fields) = step.seen {
+            assert!(frames.iter().any(|f| matches(f, &fields)), "{frames:?}");
+        }
+        if let Some(needle) = step.contains {
+            let found = frames.iter().any(|f| f.to_string().contains(&needle));
+            assert!(found, "{needle}: {frames:?}");
+        }
+        if let Some((name, content)) = step.file {
+            assert_eq!(fs::read_to_string(dir.join(name))?, content);
+        }
+    }
+    drop(stdin);
+    assert!(bounded(child)?.success(), "{verb} child failed");
+    Ok(ep.requests.try_iter().map(|(_, body)| body).collect())
 }
