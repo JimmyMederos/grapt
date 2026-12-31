@@ -20,14 +20,14 @@ struct Step {
     seen: Option<Fields>,
     contains: Option<String>,
     file: Option<(String, String)>,
+    touch: Option<String>,
 }
 
 #[test]
 fn bidi_stdio_multi_turn_permission_interrupt_and_close() -> TestResult {
     let flags = ["--bidi-stdio", "--jsonl", "--author"];
     let script = ["turn1", "write1", "after_write", "write2"];
-    let requests = exercise("run", &flags, &script)?;
-    let body = requests.get(1).ok_or("second")?.to_string();
+    let body = exercise("run", &flags, &script)?[1].to_string();
     let has = body.contains("remember alpha") && body.contains("turn-one-reply");
     assert!(has, "{body}");
     Ok(())
@@ -47,17 +47,31 @@ fn acp_declines_user_input_and_accepts_the_next_prompt() -> TestResult {
     Ok(())
 }
 
-fn exercise(verb: &str, flags: &[&str], script: &[&str]) -> TestResult<Vec<Value>> {
+/// Each command left running ends once the prompt that started it was answered.
+/// The first turn it wakes edits with approval; the second is cancelled.
+#[cfg(unix)]
+#[test]
+fn acp_shows_approves_and_cancels_the_turns_its_session_was_woken_for() -> TestResult {
+    let first = ["first", "turn1", "edit1", "after_write"];
+    let script = [first, ["second", "turn1", "edit2", "turn2"]].concat();
+    assert_eq!(exercise("acp home", &[], &script)?.len(), script.len());
+    Ok(())
+}
+
+/// `case` names its fixture: the command, and its workspace when that is not
+/// the profile, where no sandboxed command runs.
+fn exercise(case: &str, flags: &[&str], script: &[&str]) -> TestResult<Vec<Value>> {
     let mut fx: Value = serde_json::from_str(include_str!("bidi_replies.json"))?;
     let replies: BTreeMap<String, WireReply> = serde_json::from_value(fx["replies"].take())?;
 
     let (rt, s) = (runtime()?, Scratch::new()?);
     let model = script.iter().map(|k| replies[*k].clone());
     let ep = rt.block_on(Endpoint::bind(model, replies["turn2"].clone()))?;
-    let dir = wire_profile(&s.0.join("profile"), &ep.base, None, true)?;
-    let steps: Vec<Step> = serde_json::from_value(fx[verb].take())?;
-    let mut cmd = s.command(APP.as_ref());
-    let args = embedded(verb, text(&dir)?, flags);
+    let service = wire_profile(&s.0.join("profile"), &ep.base, None, true)?;
+    let steps: Vec<Step> = serde_json::from_value(fx[case].take())?;
+    let (verb, dir) = case.split_once(' ').unwrap_or((case, "profile"));
+    let (mut cmd, dir) = (s.command(APP.as_ref()), s.0.join(dir));
+    let args = embedded(verb, text(&service)?, flags);
     cmd.current_dir(&dir).args(args).stdin(Stdio::piped());
     let mut child = cmd.stdout(Stdio::piped()).spawn()?;
     let mut stdin = child.stdin.take().ok_or("stdin")?;
@@ -71,6 +85,7 @@ fn exercise(verb: &str, flags: &[&str], script: &[&str]) -> TestResult<Vec<Value
     }
     for step in steps {
         let mut send = step.send;
+        step.touch.map(|f| fs::write(dir.join(f), "")).transpose()?;
         if let Some(path) = step.insert {
             *send.pointer_mut(&path).ok_or("missing request field")? = captured.clone();
         }
@@ -84,9 +99,7 @@ fn exercise(verb: &str, flags: &[&str], script: &[&str]) -> TestResult<Vec<Value
         let matches =
             |f: &Value, fields: &Fields| fields.iter().all(|(p, v)| f.pointer(p) == v.as_ref());
         let reply = loop {
-            let now = Instant::now();
-            let left = end.checked_duration_since(now).ok_or("timeout")?;
-            let f: Value = serde_json::from_str(&rx.recv_timeout(left)??)?;
+            let f: Value = serde_json::from_str(&rx.recv_timeout(end - Instant::now())??)?;
             if matches(&f, &step.until) {
                 break f;
             }

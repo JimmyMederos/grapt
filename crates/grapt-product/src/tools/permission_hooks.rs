@@ -385,7 +385,7 @@ impl PermissionToolRunner {
     ) -> Result<PermissionCreateEffect, PermissionHookPreviewError> {
         let permissions = Arc::clone(&self.approvals.permissions);
         let session = self.scope.session.clone();
-        let owner_input = self.approvals.attribution().owner_input;
+        let owner_input = self.approvals.attribution().owner.input;
         let project = self.project.clone();
         let layers = plan.layers.clone();
         let resources = plan.resources.clone();

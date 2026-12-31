@@ -1,14 +1,16 @@
 //! Prompt completion from a live terminal or bounded durable history.
 use super::*;
+use grapt_types::inbox::is_wake_input;
 
 impl PromptEvents {
     /// Follow a `session.input.promoted` event for another input. Only a
-    /// user's input takes the run from this prompt; mail and other synthetic
-    /// inputs continue its turn. Each event is classified by its own input,
-    /// never by the newest history: output this prompt is still owed may lie
-    /// between an older promotion and a later user's. A user input promoted
-    /// before this one (a replacement stream can still carry its event)
-    /// takes nothing from it: only a user row after this prompt's does.
+    /// user's input takes the run from this prompt, and a wake shows that it
+    /// ended unseen; mail and other synthetic inputs continue its turn. Each
+    /// event is classified by its own input, never by the newest history:
+    /// output this prompt is still owed may lie between an older promotion and
+    /// a later user's. An input promoted before this one (a replacement stream
+    /// can still carry its event) takes nothing from it: only a row after this
+    /// prompt's does.
     pub(super) async fn joined(
         &mut self,
         service: &AcpService,
@@ -16,9 +18,8 @@ impl PromptEvents {
         input: &str,
         data: &BTreeMap<String, Value>,
     ) -> Result<Option<Value>, RpcFault> {
-        if !service
-            .promoted_user(state, field(data, "inputID")?)
-            .await?
+        let promoted = field(data, "inputID")?;
+        if !(is_wake_input(promoted) || service.promoted_user(state, promoted).await?)
             || !matches!(
                 service.promotion_state(state, input).await?,
                 PromotionState::Superseded(_)
@@ -26,6 +27,7 @@ impl PromptEvents {
         {
             return Ok(None);
         }
+        self.strayed = true;
         self.settle_superseded(service, state, input)
             .await
             .map(Some)
@@ -43,9 +45,9 @@ impl PromptEvents {
         state: &AttachedSession,
         input: &str,
     ) -> Result<Value, RpcFault> {
-        let (usage, stopped) = (self.usage.take(), self.turn.stop_confirmed());
+        let (usage, stopped) = (self.live.usage.take(), self.turn.stop_confirmed());
         service
-            .settled_response(state, input, usage, &mut self.delivery, stopped)
+            .settled_response(state, input, usage, &mut self.live.delivery, stopped)
             .await
     }
 
@@ -72,12 +74,14 @@ impl PromptEvents {
             }
             None => self.witness_queued(state, events).await,
         }
-        if self.delivery.had_gap() {
-            service.send_owed(state, &rows, &mut self.delivery).await?;
+        if self.live.delivery.had_gap() {
+            service
+                .send_owed(state, &rows, &mut self.live.delivery)
+                .await?;
         }
         let stop = settled_stop(&rows, superseded.is_some(), self.turn.stop_confirmed())?;
         let mut response = json!({"stopReason": stop, "_meta": {}});
-        if let Some(value) = self.usage.take().filter(|_| stop != "cancelled") {
+        if let Some(value) = self.live.usage.take().filter(|_| stop != "cancelled") {
             response["usage"] = value;
         }
         Ok(response)
@@ -90,7 +94,9 @@ impl PromptEvents {
         input: &str,
         data: &BTreeMap<String, Value>,
     ) -> Result<Option<Value>, RpcFault> {
-        service.backfill(state, input, &mut self.delivery).await?;
+        service
+            .backfill(state, input, &mut self.live.delivery)
+            .await?;
         let error_type = data
             .get("error")
             .and_then(|value| value.get("type"))
@@ -100,7 +106,12 @@ impl PromptEvents {
                 return Ok(Some(json!({"stopReason": stop, "_meta": {}})));
             }
             return service
-                .terminal_response(state, self.assistant.as_deref(), self.usage.take(), stop)
+                .terminal_response(
+                    state,
+                    self.live.assistant.as_deref(),
+                    self.live.usage.take(),
+                    stop,
+                )
                 .await
                 .map(Some);
         }
@@ -124,7 +135,7 @@ impl PromptEvents {
         events: &mut AdvisoryStream,
     ) -> Result<Option<Value>, RpcFault> {
         self.started = true;
-        self.delivery.gap();
+        self.live.delivery.gap();
         for (id, text) in notices {
             service.update(state, notice_update(&id, &text)).await?;
         }
@@ -162,21 +173,23 @@ impl PromptEvents {
             self.adopted_execution = None;
             return match event.kind() {
                 "session.execution.interrupted" => {
-                    service.backfill(state, input, &mut self.delivery).await?;
+                    service
+                        .backfill(state, input, &mut self.live.delivery)
+                        .await?;
                     Ok(Some(cancelled()))
                 }
                 "session.execution.failed" => {
                     self.failed(service, state, input, event.data()).await
                 }
                 _ => {
-                    self.delivery.gap();
+                    self.live.delivery.gap();
                     let stopped = self.turn.stop_confirmed();
                     service
                         .settled_response(
                             state,
                             input,
-                            self.usage.take(),
-                            &mut self.delivery,
+                            self.live.usage.take(),
+                            &mut self.live.delivery,
                             stopped,
                         )
                         .await
@@ -191,7 +204,7 @@ impl PromptEvents {
                 return match service.promotion_state(state, input).await? {
                     PromotionState::Superseded(next_user) => {
                         self.adopted_execution = None;
-                        self.delivery.gap();
+                        self.live.delivery.gap();
                         self.witness_queued_superseded(state, next_user.as_deref(), events)
                             .await;
                         self.settle_superseded(service, state, input)
@@ -204,9 +217,11 @@ impl PromptEvents {
                         {
                             if rows_terminal(&rows) {
                                 self.adopted_execution = None;
-                                self.delivery.gap();
-                                if self.delivery.had_gap() {
-                                    service.send_owed(state, &rows, &mut self.delivery).await?;
+                                self.live.delivery.gap();
+                                if self.live.delivery.had_gap() {
+                                    service
+                                        .send_owed(state, &rows, &mut self.live.delivery)
+                                        .await?;
                                 }
                                 let stop = settled_stop(
                                     &rows,
@@ -215,7 +230,7 @@ impl PromptEvents {
                                 )?;
                                 let mut response = json!({"stopReason": stop, "_meta": {}});
                                 if let Some(value) =
-                                    self.usage.take().filter(|_| stop != "cancelled")
+                                    self.live.usage.take().filter(|_| stop != "cancelled")
                                 {
                                     response["usage"] = value;
                                 }
@@ -228,10 +243,16 @@ impl PromptEvents {
             }
         }
         self.adopted_execution = None;
-        self.delivery.gap();
+        self.live.delivery.gap();
         let stopped = self.turn.stop_confirmed();
         service
-            .settled_response(state, input, self.usage.take(), &mut self.delivery, stopped)
+            .settled_response(
+                state,
+                input,
+                self.live.usage.take(),
+                &mut self.live.delivery,
+                stopped,
+            )
             .await
             .map(Some)
     }

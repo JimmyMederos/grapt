@@ -209,6 +209,11 @@ an observer. The attachment ends on disconnect or stream overflow. Losing the
 last matching approver cancels unresolved Asks; reconnecting cannot revive
 them. Already-settled decisions remain effective.
 
+`X-Grapt-Approver-Woken: <session ID>` on its own opts in only for the turns
+Grapt starts itself on that Session when background work ends, never for a turn
+someone prompted. `grapt acp` sends it for every attached Session between
+prompts, so its editor is asked about those turns too.
+
 ## Configured rules
 
 Use `permission` in the same global, profile or project JSON/JSONC documents

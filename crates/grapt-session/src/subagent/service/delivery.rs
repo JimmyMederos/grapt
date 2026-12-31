@@ -147,7 +147,7 @@ pub(super) fn publish_background_using(
             DecodedDelivery::Unclaimed => DeliveryClaim {
                 id: DeliveryClaimId::new(format!("delivery_{}", operation.as_str()))
                     .ok_or_else(|| corrupt("delivery claim identity"))?,
-                input: format!("msg_delivery_{}", operation.as_str())
+                input: format!("{}{}", grapt_types::inbox::AGENT_RESULT, operation.as_str())
                     .parse()
                     .map_err(|_| corrupt("delivery input identity"))?,
                 route: ClaimRoute::OperationDelivery,

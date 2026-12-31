@@ -256,7 +256,7 @@ impl ServerApplication {
         self.watched(session)?;
         let synthetic = Synthetic {
             session: session.clone(),
-            input: format!("msg_shell_wake_{}", record.as_str()).parse()?,
+            input: format!("{}{}", grapt_types::inbox::SHELL_WAKE, record.as_str()).parse()?,
             text: wake_text.to_owned(),
             description: Some(DESCRIPTION.to_owned()),
             metadata: Some(metadata),

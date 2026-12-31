@@ -117,7 +117,7 @@ use grapt_types::{
     AgentId, CapabilityId, ClockAuthority, EffectClass, EgressAuthority, EventId,
     FilesystemAuthority, IdAuthority, MessageId, PathIdentity, ProgramIdentity, ProjectId,
     RealizedEnforcement, ResolvedCapability, SessionId, ToolCallId, ToolFailureReason,
-    ToolTerminalOutcome,
+    ToolTerminalOutcome, TurnOwner,
 };
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer};

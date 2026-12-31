@@ -28,7 +28,7 @@ struct Admitted {
 struct Opening<'a> {
     session: &'a SessionId,
     promotion: &'a Promotion,
-    approval_owner: Option<MessageId>,
+    approval_owner: TurnOwner,
     gateway: InboxGateway,
     step: StepNumber,
     admitted: Admitted,
@@ -550,7 +550,7 @@ impl LiveLocation {
                 root: admitted.tool_root.clone(),
                 session: session.clone(),
                 message: opening.promotion.input.message().clone(),
-                approval_input: opening.approval_owner.clone(),
+                approval_owner: opening.approval_owner.clone(),
                 agent: principal.agent.clone(),
                 principal: principal.principal.clone(),
                 project: admitted.record.project.clone(),

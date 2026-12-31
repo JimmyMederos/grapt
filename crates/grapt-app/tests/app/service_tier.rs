@@ -23,14 +23,13 @@ fn assert_wire(ep: &Endpoint, count: usize, prov: &str, tier: Option<&str>) -> V
     let auth = format!("Bearer {acct}-placeholder");
     let reqs: Vec<_> = ep.requests.try_iter().collect();
     assert_eq!(reqs.len(), count, "{reqs:?}");
-    let cache = reqs
-        .first()
-        .map_or(Value::Null, |(_, b)| b["prompt_cache_key"].clone());
+    let key = |b: &Value| b["prompt_cache_key"].clone();
+    let cache = reqs.first().map_or(Value::Null, |(_, b)| key(b));
     for (head, body) in reqs {
         assert_eq!(head.uri.path(), path);
         assert_eq!(head.headers["authorization"], auth.as_str());
         assert_eq!(body["model"], model);
-        assert_eq!(body["prompt_cache_key"], cache);
+        assert_eq!(key(&body), cache);
         assert_eq!(body.get("service_tier"), tier.map(Value::from).as_ref());
     }
     cache

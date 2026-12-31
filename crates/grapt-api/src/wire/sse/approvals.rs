@@ -1,6 +1,6 @@
 //! An approver is an authenticated live subscription, never a durable grant.
 use super::*;
-use grapt_types::{LocationRef, MessageId, PermissionId, SessionId};
+use grapt_types::{LocationRef, MessageId, PermissionId, SessionId, TurnOwner};
 
 pub(super) const APPROVER_HEADER: &str = "x-grapt-approver";
 /// The pre-rename spelling, still accepted from external approver clients.
@@ -11,12 +11,29 @@ pub(super) const APPROVER_INPUT_HEADER: &str = "x-grapt-approver-input";
 /// `wait`, is a client's that settles each while the turn is still running and
 /// follows nothing after its end, so no question may outlive its call.
 pub(super) const APPROVER_QUESTIONS_HEADER: &str = "x-grapt-approver-questions";
+/// The one Session whose woken turns an approver takes: those the service
+/// started for a background result, which nobody prompted. Alone it approves
+/// for no other turn; beside [`APPROVER_INPUT_HEADER`], for that input's too.
+/// A name of its own, so no reader takes it for approval of a whole Session.
+pub(super) const APPROVER_WOKEN_HEADER: &str = "x-grapt-approver-woken";
+
+/// The only value of header `name`, if it was sent; one sent twice is refused.
+fn single<'a>(headers: &'a hyper::HeaderMap, name: &str) -> Result<Option<&'a str>, ()> {
+    let mut values = headers.get_all(name).iter();
+    match (values.next(), values.next()) {
+        (value, None) => value
+            .map(|value| value.to_str().map_err(|_| ()))
+            .transpose(),
+        (_, Some(_)) => Err(()),
+    }
+}
 
 #[derive(Debug, Clone)]
 pub(super) struct Approver {
     principal: SealedPrincipal,
     session: Option<SessionId>,
     input: Option<MessageId>,
+    woken: bool,
     automated: bool,
     questions_wait: bool,
 }
@@ -27,15 +44,9 @@ impl Approver {
         // Both spellings may be sent only when each appears once and they agree.
         let mut session = None;
         for name in [APPROVER_HEADER, LEGACY_APPROVER_HEADER] {
-            let mut values = headers.get_all(name).iter();
-            let first = values.next();
-            if values.next().is_some() {
-                return Err(());
-            }
-            let Some(value) = first else {
+            let Some(value) = single(headers, name)? else {
                 continue;
             };
-            let value = value.to_str().map_err(|_| ())?;
             let parsed = if value == "*" {
                 None
             } else {
@@ -47,28 +58,31 @@ impl Approver {
                 None => session = Some(parsed),
             }
         }
-        let mut input_values = headers.get_all(APPROVER_INPUT_HEADER).iter();
-        let first_input = input_values.next();
-        if input_values.next().is_some() {
-            return Err(());
-        }
-        let mut questions = headers.get_all(APPROVER_QUESTIONS_HEADER).iter();
-        let questions_wait = match (questions.next(), questions.next()) {
-            (None, _) => false,
-            (Some(value), None) if value == "wait" => true,
-            (Some(_), _) => return Err(()),
+        let input: Option<MessageId> = match single(headers, APPROVER_INPUT_HEADER)? {
+            // Only an approver of one Session may name one of its inputs.
+            Some(_) if !matches!(session, Some(Some(_))) => return Err(()),
+            Some(value) => Some(value.parse().map_err(|_| ())?),
+            None => None,
+        };
+        let woken: Option<SessionId> = match single(headers, APPROVER_WOKEN_HEADER)? {
+            Some(value) => Some(value.parse().map_err(|_| ())?),
+            None => None,
+        };
+        // It narrows an approver to turns of its Session, never widens one.
+        let session = match (session, &woken) {
+            (None, Some(woken)) => Some(Some(woken.clone())),
+            (Some(session), Some(woken)) if input.is_none() || session.as_ref() != Some(woken) => {
+                return Err(())
+            }
+            (session, _) => session,
+        };
+        let questions_wait = match single(headers, APPROVER_QUESTIONS_HEADER)? {
+            None => false,
+            Some("wait") => true,
+            Some(_) => return Err(()),
         };
         let Some(session) = session else {
-            return if first_input.is_some() || questions_wait {
-                Err(())
-            } else {
-                Ok(None)
-            };
-        };
-        let input = match first_input {
-            None => None,
-            Some(_) if session.is_none() => return Err(()),
-            Some(value) => Some(value.to_str().map_err(|_| ())?.parse().map_err(|_| ())?),
+            return if questions_wait { Err(()) } else { Ok(None) };
         };
         let principal = request
             .extensions()
@@ -82,20 +96,24 @@ impl Approver {
             principal,
             session,
             input,
+            woken: woken.is_some(),
             automated,
             questions_wait,
         }))
     }
 
-    fn matches(
-        &self,
-        principal: &SealedPrincipal,
-        session: &SessionId,
-        owner_input: Option<&MessageId>,
-    ) -> bool {
+    fn matches(&self, principal: &SealedPrincipal, session: &SessionId, owner: &TurnOwner) -> bool {
         self.principal.principal() == principal.principal()
             && self.session.as_ref().is_none_or(|id| id == session)
-            && self.input.as_ref().is_none_or(|id| owner_input == Some(id))
+            && (!self.turn_scoped()
+                || (self.woken && owner.woken)
+                || (self.input.is_some() && self.input == owner.input))
+    }
+
+    /// Whether it approves for some of its Session's turns alone. Such an
+    /// approver presents no form a turn does not wait for.
+    fn turn_scoped(&self) -> bool {
+        self.input.is_some() || self.woken
     }
 }
 
@@ -105,7 +123,7 @@ pub(super) struct ApprovalState {
     principal: SealedPrincipal,
     session: SessionId,
     permission: PermissionId,
-    owner_input: Option<MessageId>,
+    owner: TurnOwner,
     location: LocationRef,
     interactive_only: bool,
     available: AtomicBool,
@@ -120,7 +138,7 @@ impl ApprovalState {
             subscribers,
             &self.principal,
             &self.session,
-            self.owner_input.as_ref(),
+            &self.owner,
             &self.location,
         )
     }
@@ -135,12 +153,12 @@ fn live_approvers<'a>(
     subscribers: &'a [SubscriberSender],
     principal: &'a SealedPrincipal,
     session: &'a SessionId,
-    owner_input: Option<&'a MessageId>,
+    owner: &'a TurnOwner,
     location: &'a LocationRef,
 ) -> impl Iterator<Item = &'a Approver> {
     subscribers.iter().filter_map(move |subscriber| {
         subscriber.approver.as_ref().filter(|approver| {
-            approver.matches(principal, session, owner_input)
+            approver.matches(principal, session, owner)
                 && !subscriber.sink.is_closed()
                 && !subscriber.sink.is_invalidated()
                 && interested(&subscriber.interest, Some(location))
@@ -278,7 +296,7 @@ impl DogfoodEventHub {
     ) -> Result<bool, SseError> {
         self.has_recipient(location, |subscriber, approver| {
             let presented = approver.session.as_ref().or(subscriber.shown.as_ref());
-            presented == Some(session) && approver.input.is_none() && !approver.automated
+            presented == Some(session) && !approver.turn_scoped() && !approver.automated
         })
     }
 
@@ -307,10 +325,17 @@ impl DogfoodEventHub {
         principal: &SealedPrincipal,
         session: &SessionId,
         permission: &PermissionId,
-        owner_input: Option<MessageId>,
+        owner: impl Into<TurnOwner>,
         location: LocationRef,
     ) -> Result<ApprovalWatch, SseError> {
-        self.watch_approval_recipients(principal, session, permission, owner_input, location, false)
+        self.watch_approval_recipients(
+            principal,
+            session,
+            permission,
+            owner.into(),
+            location,
+            false,
+        )
     }
 
     pub fn watch_interactive_approvals(
@@ -318,10 +343,10 @@ impl DogfoodEventHub {
         principal: &SealedPrincipal,
         session: &SessionId,
         permission: &PermissionId,
-        owner_input: Option<MessageId>,
+        owner: impl Into<TurnOwner>,
         location: LocationRef,
     ) -> Result<ApprovalWatch, SseError> {
-        self.watch_approval_recipients(principal, session, permission, owner_input, location, true)
+        self.watch_approval_recipients(principal, session, permission, owner.into(), location, true)
     }
 
     fn watch_approval_recipients(
@@ -329,7 +354,7 @@ impl DogfoodEventHub {
         principal: &SealedPrincipal,
         session: &SessionId,
         permission: &PermissionId,
-        owner_input: Option<MessageId>,
+        owner: TurnOwner,
         location: LocationRef,
         interactive_only: bool,
     ) -> Result<ApprovalWatch, SseError> {
@@ -345,7 +370,7 @@ impl DogfoodEventHub {
             principal: principal.clone(),
             session: session.clone(),
             permission: permission.clone(),
-            owner_input,
+            owner,
             location,
             interactive_only,
             available: AtomicBool::new(true),

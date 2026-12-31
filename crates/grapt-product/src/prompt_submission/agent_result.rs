@@ -21,7 +21,7 @@ use super::*;
 use crate::application::synthetic_input::{Synthetic, SyntheticAdmission, SyntheticRefusal};
 use grapt_session::inbox::LentInbox;
 use grapt_session::subagent::service::{child_context_on, SubagentError};
-use grapt_types::SubagentOperationId;
+use grapt_types::{inbox::AGENT_RESULT_WAKE, SubagentOperationId};
 
 const TEXT: &str = "A helper agent you started has finished, and its result is in the agent mail \
                     delivered with this turn. Continue the user's task with it, then tell the \
@@ -177,7 +177,7 @@ impl ServerApplication {
         let Some(due) = due else {
             return Ok(());
         };
-        let input = format!("msg_agent_result_wake_{}", due.subagent.as_str()).parse()?;
+        let input = format!("{AGENT_RESULT_WAKE}{}", due.subagent.as_str()).parse()?;
         let synthetic = Synthetic {
             session: parent,
             input,

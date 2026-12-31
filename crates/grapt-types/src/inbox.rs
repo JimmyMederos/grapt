@@ -26,6 +26,58 @@ impl PendingInputId {
     }
 }
 
+/// How the identity of an input that wakes a Session for a helper's result
+/// starts.
+pub const AGENT_RESULT_WAKE: &str = "msg_agent_result_wake_";
+/// The same for a finished background command.
+pub const SHELL_WAKE: &str = "msg_shell_wake_";
+/// The same for the answer to a question whose turn did not wait for it.
+pub const QUESTION_WAKE: &str = "msg_question_wake_";
+
+/// Whether `input` names a wake: a synthetic input the service admits only on
+/// an idle Session, so that it always opens a turn and never joins one. The
+/// caller has established that the input is synthetic, not a user's.
+pub fn is_wake_input(input: &str) -> bool {
+    [AGENT_RESULT_WAKE, SHELL_WAKE, QUESTION_WAKE]
+        .iter()
+        .any(|wake| input.starts_with(wake))
+}
+
+/// How the identity of the record a helper's result is kept in starts.
+pub const AGENT_RESULT: &str = "msg_delivery_";
+/// The same for a finished background command.
+pub const SHELL_RESULT: &str = "msg_shell_result_";
+/// The same for the answer to a question whose turn did not wait for it.
+pub const QUESTION_RESULT: &str = "msg_question_result_";
+
+/// Whether `input` names the record of a background result. It joins the turn
+/// that reads it, unless a run starts on it with no wake: then it opens that
+/// turn. The caller has established that the input is synthetic.
+pub fn is_result_record(input: &str) -> bool {
+    [AGENT_RESULT, SHELL_RESULT, QUESTION_RESULT]
+        .iter()
+        .any(|record| input.starts_with(record))
+}
+
+/// Whose turn an approval is asked in.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TurnOwner {
+    /// The latest user input the turn answers.
+    pub input: Option<MessageId>,
+    /// Whether a background result opened the turn and no user input has
+    /// joined it: it is nobody's prompt, whoever sent [`Self::input`] before.
+    pub woken: bool,
+}
+
+impl From<Option<MessageId>> for TurnOwner {
+    fn from(input: Option<MessageId>) -> Self {
+        Self {
+            input,
+            woken: false,
+        }
+    }
+}
+
 /// Non-negative durable admission sequence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct AdmissionSeq(u64);

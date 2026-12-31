@@ -56,6 +56,7 @@ mod schema;
 mod seat_mail;
 mod shell_delivery;
 mod synthetic;
+mod woken_turn;
 
 pub use acceptance::InputAcceptance;
 pub use compaction::{

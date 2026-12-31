@@ -1,5 +1,21 @@
 {
   "replies": {
+    "first": {
+      "status": 200,
+      "body": "data: {\"type\": \"response.output_item.added\", \"item\": {\"type\": \"function_call\", \"id\": \"s1\", \"call_id\": \"call_shell\", \"name\": \"shell\"}}\n\ndata: {\"type\": \"response.function_call_arguments.delta\", \"item_id\": \"s1\", \"delta\": \"{\\\"command\\\": \\\"while [ ! -e go1 ]; do sleep 0.05; done\\\", \\\"run_in_background\\\": true}\"}\n\ndata: {\"type\": \"response.function_call_arguments.done\", \"item_id\": \"s1\"}\n\ndata: {\"type\": \"response.completed\", \"response\": {}}\n\n"
+    },
+    "second": {
+      "status": 200,
+      "body": "data: {\"type\": \"response.output_item.added\", \"item\": {\"type\": \"function_call\", \"id\": \"s1\", \"call_id\": \"call_shell2\", \"name\": \"shell\"}}\n\ndata: {\"type\": \"response.function_call_arguments.delta\", \"item_id\": \"s1\", \"delta\": \"{\\\"command\\\": \\\"while [ ! -e go2 ]; do sleep 0.05; done\\\", \\\"run_in_background\\\": true}\"}\n\ndata: {\"type\": \"response.function_call_arguments.done\", \"item_id\": \"s1\"}\n\ndata: {\"type\": \"response.completed\", \"response\": {}}\n\n"
+    },
+    "edit1": {
+      "status": 200,
+      "body": "data: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"function_call\",\"id\":\"i1\",\"call_id\":\"call_w1\",\"name\":\"write\"}}\n\ndata: {\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"i1\",\"delta\":\"{\\\"path\\\":\\\"approved.grapt.json\\\",\\\"content\\\":\\\"ok\\\"}\"}\n\ndata: {\"type\":\"response.function_call_arguments.done\",\"item_id\":\"i1\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{}}\n\n"
+    },
+    "edit2": {
+      "status": 200,
+      "body": "data: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"function_call\",\"id\":\"i2\",\"call_id\":\"call_w2\",\"name\":\"write\"}}\n\ndata: {\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"i2\",\"delta\":\"{\\\"path\\\":\\\"aborted.grapt.json\\\",\\\"content\\\":\\\"no\\\"}\"}\n\ndata: {\"type\":\"response.function_call_arguments.done\",\"item_id\":\"i2\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{}}\n\n"
+    },
     "question": {
       "status": 200,
       "body": "data: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"function_call\",\"id\":\"q1\",\"call_id\":\"call_question\",\"name\":\"request_user_input\"}}\n\ndata: {\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"q1\",\"delta\":\"{\\\"questions\\\":[{\\\"id\\\":\\\"color\\\",\\\"header\\\":\\\"Color\\\",\\\"question\\\":\\\"Which color?\\\",\\\"options\\\":[{\\\"label\\\":\\\"Blue\\\",\\\"description\\\":\\\"Cool\\\"},{\\\"label\\\":\\\"Red\\\",\\\"description\\\":\\\"Warm\\\"}]}]}\"}\n\ndata: {\"type\":\"response.function_call_arguments.done\",\"item_id\":\"q1\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{}}\n\n"
@@ -43,6 +59,45 @@
       "send": {"jsonrpc":"2.0","id":4,"method":"session/prompt","params":{"sessionId":null,"prompt":[{"type":"text","text":"Continue"}]}},
       "insert": "/params/sessionId", "until": {"/id":4}, "expect": {"/result/stopReason":"end_turn","/error":null},
       "seen": {"/params/update/sessionUpdate":"agent_message_chunk","/params/update/content/text":"turn-two-reply"}
+    }
+  ],
+  "acp home": [
+    {
+      "send": {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{}}},
+      "until": {"/id":1}, "expect": {"/error":null}
+    },
+    {
+      "send": {"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":null,"mcpServers":[]}},
+      "insert": "/params/cwd", "until": {"/id":2}, "expect": {"/error":null}, "capture": "/result/sessionId"
+    },
+    {
+      "send": {"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"sessionId":null,"prompt":[{"type":"text","text":"Wait, then edit"}]}},
+      "insert": "/params/sessionId", "until": {"/id":3}, "expect": {"/result/stopReason":"end_turn","/error":null}
+    },
+    {
+      "send": null, "touch": "go1", "until": {"/method":"session/request_permission"}, "expect": {"/params/toolCall/toolCallId":"call_w1"}, "capture": "/id",
+      "seen": {"/params/update/sessionUpdate":"tool_call","/params/update/toolCallId":"call_w1"}
+    },
+    {
+      "send": {"jsonrpc":"2.0","id":null,"result":{"outcome":{"outcome":"selected","optionId":"once"}}},
+      "insert": "/id", "until": {"/params/update/content/text":"write-done"}, "expect": {"/params/update/sessionUpdate":"agent_message_chunk"},
+      "seen": {"/params/update/toolCallId":"call_w1","/params/update/status":"completed"}, "file": ["approved.grapt.json","ok"], "capture": "/params/sessionId"
+    },
+    {
+      "send": {"jsonrpc":"2.0","id":4,"method":"session/prompt","params":{"sessionId":null,"prompt":[{"type":"text","text":"Once more"}]}},
+      "insert": "/params/sessionId", "until": {"/id":4}, "expect": {"/result/stopReason":"end_turn","/error":null}
+    },
+    {
+      "send": null, "touch": "go2", "until": {"/method":"session/request_permission"}, "expect": {"/params/toolCall/toolCallId":"call_w2"}, "capture": "/params/sessionId"
+    },
+    {
+      "send": {"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":null}},
+      "insert": "/params/sessionId", "until": {"/params/update/toolCallId":"call_w2","/params/update/status":"failed"}, "expect": {}, "capture": "/params/sessionId"
+    },
+    {
+      "send": {"jsonrpc":"2.0","id":5,"method":"session/prompt","params":{"sessionId":null,"prompt":[{"type":"text","text":"Continue"}]}},
+      "insert": "/params/sessionId", "until": {"/id":5}, "expect": {"/result/stopReason":"end_turn","/error":null},
+      "seen": {"/params/update/content/text":"turn-two-reply"}, "file": ["aborted.grapt.json","old"]
     }
   ],
   "run": [

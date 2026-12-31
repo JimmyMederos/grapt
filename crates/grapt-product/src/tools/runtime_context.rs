@@ -14,6 +14,7 @@ use grapt_store::artifact::FilesystemArtifactStore;
 use grapt_store::{OsRandomIds, SystemClock};
 use grapt_types::{
     AgentId, EventId, IdAuthority, IdError, MessageId, PermissionId, SessionId, ToolCallId,
+    TurnOwner,
 };
 
 use super::{
@@ -208,7 +209,7 @@ impl ToolStore {
 #[derive(Clone, Debug)]
 pub(in crate::tools) struct TurnAttribution {
     pub(in crate::tools) message: MessageId,
-    pub(in crate::tools) owner_input: Option<MessageId>,
+    pub(in crate::tools) owner: TurnOwner,
 }
 
 /// Permission policy, HTTP decision state, tool authorization authority,
@@ -227,17 +228,14 @@ impl ApprovalGovernance {
     pub(in crate::tools) fn new(
         location: grapt_types::LocationRef,
         message: MessageId,
-        owner_input: Option<MessageId>,
+        owner: TurnOwner,
         permissions: Arc<Mutex<PermissionHttpState>>,
         authority: Arc<ToolPermissionAuthority>,
         policy: crate::permission_preset::ResolvedPolicy,
     ) -> Self {
         Self {
             location,
-            attribution: Arc::new(Mutex::new(TurnAttribution {
-                message,
-                owner_input,
-            })),
+            attribution: Arc::new(Mutex::new(TurnAttribution { message, owner })),
             permissions,
             authority,
             policy,

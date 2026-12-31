@@ -55,6 +55,7 @@ fn approver(principal: &SealedPrincipal, session: Option<&SessionId>) -> Approve
         principal: principal.clone(),
         session: session.cloned(),
         input: None,
+        woken: false,
         automated: false,
         questions_wait: false,
     }
@@ -65,6 +66,7 @@ fn input_approver(principal: &SealedPrincipal, session: &SessionId, input: &Mess
         principal: principal.clone(),
         session: Some(session.clone()),
         input: Some(input.clone()),
+        woken: false,
         automated: false,
         questions_wait: false,
     }
@@ -445,13 +447,14 @@ fn renamed_approver_headers_preserve_old_clients_and_refuse_disagreement() -> Te
                     .append(name, HeaderValue::from_str(value)?);
             }
             let parsed = Approver::from_request(&request);
+            let nobody = TurnOwner::default();
             if accepted {
                 let role = parsed
                     .map_err(|()| "valid approver refused")?
                     .ok_or("approver absent")?;
-                assert!(role.matches(&owner, &"ses_approval_owned".parse()?, None));
+                assert!(role.matches(&owner, &"ses_approval_owned".parse()?, &nobody));
                 assert_eq!(
-                    role.matches(&owner, &"ses_other".parse()?, None),
+                    role.matches(&owner, &"ses_other".parse()?, &nobody),
                     value == "*"
                 );
             } else {
@@ -485,9 +488,9 @@ fn approver_input_header_requires_one_valid_message_id_on_a_session_approver() -
     let scoped = Approver::from_request(&request)
         .map_err(|()| "valid scoped approver refused")?
         .ok_or("scoped approver absent")?;
-    assert!(scoped.matches(&owner, &session, Some(&input_a)));
-    assert!(!scoped.matches(&owner, &session, Some(&input_b)));
-    assert!(!scoped.matches(&owner, &session, None));
+    assert!(scoped.matches(&owner, &session, &Some(input_a).into()));
+    assert!(!scoped.matches(&owner, &session, &Some(input_b).into()));
+    assert!(!scoped.matches(&owner, &session, &TurnOwner::default()));
 
     for bad_headers in [
         vec![(APPROVER_INPUT_HEADER, "msg_turn_a")],
@@ -513,6 +516,16 @@ fn approver_input_header_requires_one_valid_message_id_on_a_session_approver() -
             (APPROVER_HEADER, "ses_approval_owned"),
             (APPROVER_QUESTIONS_HEADER, "wait"),
             (APPROVER_QUESTIONS_HEADER, "wait"),
+        ],
+        vec![(APPROVER_WOKEN_HEADER, "*")],
+        vec![
+            (APPROVER_HEADER, "ses_approval_owned"),
+            (APPROVER_WOKEN_HEADER, "ses_approval_owned"),
+        ],
+        vec![
+            (APPROVER_HEADER, "ses_approval_owned"),
+            (APPROVER_INPUT_HEADER, "msg_turn_a"),
+            (APPROVER_WOKEN_HEADER, "ses_other"),
         ],
     ] {
         let mut bad = Request::new(Body::empty());
@@ -628,5 +641,53 @@ async fn queued_prompt_approver_does_not_hold_an_earlier_turns_orphaned_permissi
     let watch_with_tui =
         hub.watch_approvals(&owner, &session, &permission, Some(input_a), location)?;
     assert!(watch_with_tui.available()?);
+    Ok(())
+}
+
+/// An idle window approves for the turns its Session was woken for, whoever
+/// prompted last, and never holds a prompt's own turn open.
+#[tokio::test]
+async fn an_idle_window_approves_woken_turns_and_no_prompts_turn() -> TestResult {
+    let hub = hub(8, 8)?;
+    let owner = principal("approval-owner", "approval-client")?;
+    let session: SessionId = "ses_approval_owned".parse()?;
+    let prompt: MessageId = "msg_turn_a".parse()?;
+    let location = LocationRef::new("/work/owned", None)?;
+    let mut request = Request::new(Body::empty());
+    request.extensions_mut().insert(owner.clone());
+    for (name, value) in [
+        (APPROVER_WOKEN_HEADER, "ses_approval_owned"),
+        (APPROVER_QUESTIONS_HEADER, "wait"),
+    ] {
+        request
+            .headers_mut()
+            .insert(name, HeaderValue::from_static(value));
+    }
+    let idle = Approver::from_request(&request).map_err(|()| "valid approver refused")?;
+    let open = |approver| hub.subscribe_approver_at(query::EventLocationQuery::Absent, approver);
+    let watch = |permission: &str, woken| {
+        let owned = TurnOwner {
+            input: Some(prompt.clone()),
+            woken,
+        };
+        let permission = permission.parse().map_err(|_| "permission")?;
+        hub.watch_approvals(&owner, &session, &permission, owned, location.clone())
+            .map_err(|_| "watch")
+    };
+    let idle = open(idle)?;
+    let prompting = open(Some(input_approver(&owner, &session, &prompt)))?;
+    let mut prompted = watch("per_prompted", false)?;
+    assert!(prompted.available()? && !prompted.questions_wait()?);
+    drop(prompting);
+    tokio::time::timeout(std::time::Duration::from_secs(1), prompted.unavailable()).await??;
+
+    let mut woken = watch("per_woken", true)?;
+    assert!(woken.available()? && woken.questions_wait()?);
+    assert!(
+        !hub.has_session_form_recipient(&location, &session)?,
+        "an idle window presents no forms"
+    );
+    drop(idle);
+    tokio::time::timeout(std::time::Duration::from_secs(1), woken.unavailable()).await??;
     Ok(())
 }

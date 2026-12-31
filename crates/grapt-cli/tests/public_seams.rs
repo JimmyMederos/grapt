@@ -19,6 +19,8 @@ mod acp_close;
 mod acp_gap;
 #[path = "public_seams/acp_replay.rs"]
 mod acp_replay;
+#[path = "public_seams/acp_woken.rs"]
+mod acp_woken;
 #[path = "public_seams/background.rs"]
 mod background;
 #[path = "public_seams/command_failures.rs"]

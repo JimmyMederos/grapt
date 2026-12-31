@@ -23,7 +23,7 @@ pub(crate) struct ToolRunnerContext {
     pub root: PathBuf,
     pub session: SessionId,
     pub message: MessageId,
-    pub approval_input: Option<MessageId>,
+    pub approval_owner: TurnOwner,
     pub agent: AgentId,
     pub principal: SealedPrincipal,
     pub project: ProjectId,
@@ -105,18 +105,15 @@ impl ToolRunner for PermissionToolRunner {
     ) -> Result<(), grapt_runtime::supervisor::ToolPromotionError> {
         let session = self.scope.session.clone();
         let promoted = input.clone();
-        let (owner_input, promoted_metadata) =
-            crate::application::read_projection::blocking(|| {
-                self.store.gateway.exclusive_blocking(move |inbox| {
-                    let owner = inbox.approval_owner_input(&session, &promoted)?;
-                    let metadata = inbox.promoted_input(&session, &promoted)?.metadata;
-                    Ok::<_, grapt_session::inbox::InboxError>((owner, metadata))
-                })
+        let (owner, promoted_metadata) = crate::application::read_projection::blocking(|| {
+            self.store.gateway.exclusive_blocking(move |inbox| {
+                let owner = inbox.approval_owner(&session, &promoted)?;
+                let metadata = inbox.promoted_input(&session, &promoted)?.metadata;
+                Ok::<_, grapt_session::inbox::InboxError>((owner, metadata))
             })
-            .map_err(|error| grapt_runtime::supervisor::ToolPromotionError::new(error.to_string()))?
-            .map_err(|error| {
-                grapt_runtime::supervisor::ToolPromotionError::new(error.to_string())
-            })?;
+        })
+        .map_err(|error| grapt_runtime::supervisor::ToolPromotionError::new(error.to_string()))?
+        .map_err(|error| grapt_runtime::supervisor::ToolPromotionError::new(error.to_string()))?;
         let override_timeout = grapt_session::inbox::admission::options::background_timeout(
             promoted_metadata.as_ref(),
         )
@@ -127,7 +124,7 @@ impl ToolRunner for PermissionToolRunner {
         self.approvals
             .set_attribution(runtime_context::TurnAttribution {
                 message: input.clone(),
-                owner_input,
+                owner,
             });
         Ok(())
     }
@@ -243,7 +240,7 @@ impl PermissionToolRunner {
             root,
             session,
             message,
-            approval_input,
+            approval_owner,
             agent,
             principal,
             project,
@@ -305,7 +302,7 @@ impl PermissionToolRunner {
             approvals: runtime_context::ApprovalGovernance::new(
                 approval_location,
                 message,
-                approval_input,
+                approval_owner,
                 permissions,
                 authority,
                 policy,

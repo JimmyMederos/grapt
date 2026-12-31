@@ -4,8 +4,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{json, Value};
 
+use live::Live;
+
 use super::content;
-use super::delivery::Delivery;
 use super::prompt_rows::PromptRows;
 use super::session_state::AttachedSession;
 use super::turns::{PromptIntent, Turn};
@@ -18,11 +19,13 @@ use grapt_client::contract::{Operation, SessionOperation};
 use grapt_client::wire::PermissionWireId;
 
 mod admission;
+mod live;
 mod permissions;
 mod records;
 mod retry;
 mod terminals;
 mod tools;
+mod woken;
 
 #[cfg(test)]
 use records::queued_notice;
@@ -30,12 +33,18 @@ use records::{
     execution_failure, failure_stop, finish_stop, mcp_notice, notice_update, queued_text,
     usage_value,
 };
-pub(super) use records::{newest_history, remote, settle_page, SettlePage, MAX_SETTLE_PAGES};
+pub(super) use records::{
+    newest_history, opens_turn, remote, settle_page, SettlePage, MAX_SETTLE_PAGES,
+};
 
 /// Stream rebinds allowed in a row without an event for the prompt's
 /// Session. A rebind that delivers nothing is either a silent turn (one idle
 /// allowance each) or a server that keeps ending streams at once.
 const MAX_QUIET_REBINDS: u8 = 32;
+
+/// How long a prompt waits on either stream for its own admission, which both
+/// already hold when it looks.
+const HAND_OVER_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// How long a cancelled turn still waits for the client's answer to its
 /// open permission request, which ACP requires the client to send.
@@ -54,7 +63,7 @@ fn is_compact(text: &str) -> bool {
     text == "/compact" || text.starts_with("/compact ")
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 struct ToolState {
     name: String,
     input: Value,
@@ -73,12 +82,12 @@ struct PromptEvents {
     turn: Turn,
     started: bool,
     adopted_execution: Option<Option<String>>,
-    assistant: Option<String>,
-    tools: BTreeMap<String, ToolState>,
     asked: BTreeSet<PermissionWireId>,
-    usage: Option<Value>,
     quiet_rebinds: u8,
-    delivery: Delivery,
+    /// Whether its stream was rebound, or read into another input's turn: what
+    /// it leaves the idle window then starts from durable truth.
+    strayed: bool,
+    live: Live,
 }
 
 impl PromptEvents {
@@ -87,16 +96,15 @@ impl PromptEvents {
             turn,
             started: false,
             adopted_execution: None,
-            assistant: None,
-            tools: BTreeMap::new(),
             asked: BTreeSet::new(),
-            usage: None,
             quiet_rebinds: 0,
-            delivery: Delivery::default(),
+            strayed: false,
+            live: Live::default(),
         }
     }
 
     fn begin_rebind(&mut self) -> Result<(), RpcFault> {
+        self.strayed = true;
         self.quiet_rebinds = self.quiet_rebinds.saturating_add(1);
         if self.quiet_rebinds > MAX_QUIET_REBINDS {
             return Err(RpcFault::internal(format!(
@@ -114,7 +122,7 @@ impl PromptEvents {
         events: &mut AdvisoryStream,
     ) -> Result<Option<Value>, RpcFault> {
         if self.started {
-            self.delivery.gap();
+            self.live.delivery.gap();
             if let Some(result) = self.recover_owned(service, state, input, events).await? {
                 return Ok(Some(result));
             }
@@ -125,7 +133,7 @@ impl PromptEvents {
             .await
             .map_err(remote)?
         {
-            self.delivery.gap();
+            self.live.delivery.gap();
             return self
                 .settle_idle(service, state, input, events)
                 .await
@@ -159,7 +167,7 @@ impl PromptEvents {
                 PromotionState::Superseded(next_user) => {
                     // This prompt already finished during the gap while a newer
                     // prompt is now running; settle our turn without hijacking.
-                    self.delivery.gap();
+                    self.live.delivery.gap();
                     self.witness_queued_superseded(state, next_user.as_deref(), events)
                         .await;
                     return self
@@ -181,59 +189,6 @@ impl PromptEvents {
         events: &mut AdvisoryStream,
     ) -> Result<Option<Value>, RpcFault> {
         match event.kind() {
-            "session.step.started" => {
-                self.assistant = event
-                    .data()
-                    .get("assistantMessageID")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned);
-            }
-            // Also after a gap: the service ends the stream when it discards
-            // an attempt, and its retry restarts the block on the new stream.
-            "session.text.started" | "session.reasoning.started" => {
-                service
-                    .slice_started(state, event, &mut self.delivery)
-                    .await?
-            }
-            "session.text.delta" | "session.reasoning.delta" => {
-                if !self.delivery.had_gap() {
-                    let kind = if event.kind() == "session.text.delta" {
-                        "agent_message_chunk"
-                    } else {
-                        "agent_thought_chunk"
-                    };
-                    let key = Delivery::live_key(event.data(), kind)?;
-                    self.delivery
-                        .send_text(
-                            key,
-                            field(event.data(), "delta")?,
-                            service.chunk(state, event.data(), kind),
-                        )
-                        .await?;
-                }
-            }
-            "session.tool.input.started" => {
-                service
-                    .tool_started(state, event.data(), &mut self.tools, &mut self.delivery)
-                    .await?
-            }
-            "session.tool.called" => {
-                service
-                    .tool_called(state, event.data(), &mut self.tools, &mut self.delivery)
-                    .await?
-            }
-            "session.tool.progress" => {}
-            "session.tool.success" => {
-                service
-                    .tool_succeeded(state, event.data(), &mut self.tools, &mut self.delivery)
-                    .await?
-            }
-            "session.tool.failed" => {
-                service
-                    .tool_failed(state, event.data(), &mut self.tools, &mut self.delivery)
-                    .await?
-            }
-            "session.usage.updated" => self.usage = usage_value(event.data()),
             // A later user input may own the run from here (see `joined`).
             "session.input.promoted" => {
                 return self.joined(service, state, input, event.data()).await
@@ -248,25 +203,29 @@ impl PromptEvents {
                     .await;
             }
             "session.execution.succeeded" => {
-                service.backfill(state, input, &mut self.delivery).await?;
+                service
+                    .backfill(state, input, &mut self.live.delivery)
+                    .await?;
                 return service
                     .terminal_response(
                         state,
-                        self.assistant.as_deref(),
-                        self.usage.take(),
+                        self.live.assistant.as_deref(),
+                        self.live.usage.take(),
                         "end_turn",
                     )
                     .await
                     .map(Some);
             }
             "session.execution.interrupted" => {
-                service.backfill(state, input, &mut self.delivery).await?;
+                service
+                    .backfill(state, input, &mut self.live.delivery)
+                    .await?;
                 return Ok(Some(json!({"stopReason": "cancelled", "_meta": {}})));
             }
             "session.execution.failed" => {
                 return self.failed(service, state, input, event.data()).await
             }
-            _ => {}
+            _ => self.live.show(service, state, event).await?,
         }
         Ok(None)
     }
@@ -370,6 +329,11 @@ impl AcpService {
         let mut events = match open().await {
             Ok(stream) => stream,
             Err(error) if capacity(&error) => {
+                // A woken turn's stream may hold the last permit: that turn is
+                // then shown from history rather than keep this prompt out.
+                if lending.take_stream().is_some() {
+                    lending.missed();
+                }
                 // Local socket disposal can precede the service returning its permit.
                 let retry = async {
                     let mut delay = Duration::from_millis(25);
@@ -408,6 +372,8 @@ impl AcpService {
         Ok(Some(events))
     }
 
+    /// Follow `input` to its outcome, then leave the stream to the idle
+    /// window: whatever the Session runs next is on it, with none of it lost.
     async fn stream_prompt(
         &self,
         state: &AttachedSession,
@@ -416,7 +382,34 @@ impl AcpService {
         turn: Turn,
         lending: &mut Lending,
     ) -> Result<Value, RpcFault> {
+        if let Some(woken) = lending.take_stream() {
+            hand_over(woken, &mut events, input, lending).await;
+        }
         let mut prompt = PromptEvents::new(turn);
+        let (result, events) = self
+            .follow_prompt(&mut prompt, state, input, events, lending)
+            .await?;
+        if let Some(follower) = lending.follower().filter(|_| prompt.started) {
+            follower.prompted(input);
+        }
+        if prompt.strayed {
+            lending.missed();
+        }
+        if let Some(events) = events {
+            lending.hand_back(events);
+        }
+        Ok(result)
+    }
+
+    /// The prompt's outcome, and its stream unless that is gone.
+    async fn follow_prompt(
+        &self,
+        prompt: &mut PromptEvents,
+        state: &AttachedSession,
+        input: &str,
+        mut events: AdvisoryStream,
+        lending: &mut Lending,
+    ) -> Result<(Value, Option<AdvisoryStream>), RpcFault> {
         loop {
             let next = tokio::select! {
                 biased;
@@ -431,7 +424,7 @@ impl AcpService {
                 // Durable truth says what it achieved; a promoted input's run
                 // is followed to its own terminal through a rebind.
                 Err(outcome) => match self.cancel_before_start(state, input, outcome).await? {
-                    Some(result) => return Ok(result),
+                    Some(result) => return Ok((result, Some(events))),
                     None => Err(ApiClientError::EventClosed),
                 },
             };
@@ -454,22 +447,25 @@ impl AcpService {
                         if let Some(result) =
                             self.cancel_before_start(state, input, outcome).await?
                         {
-                            return Ok(result);
+                            return Ok((result, None));
                         }
                     }
                     lending.mark_disconnected();
                     self.registered_mcp.forget(&state.id).await;
                     drop(events);
                     prompt.begin_rebind()?;
+                    if !prompt.started {
+                        lending.missed();
+                    }
                     let Some(replacement) = self.subscribe(state, input, lending).await? else {
-                        return Ok(cancelled());
+                        return Ok((cancelled(), None));
                     };
                     events = replacement;
                     if let Some(result) = prompt
                         .recover_after_rebind(self, state, input, &mut events)
                         .await?
                     {
-                        return Ok(result);
+                        return Ok((result, Some(events)));
                     }
                     continue;
                 }
@@ -484,6 +480,7 @@ impl AcpService {
                     if event.data().get("inputID").and_then(Value::as_str) == Some(input) =>
                 {
                     if !prompt.started {
+                        lending.settle().await;
                         self.mcp_notices(state, input).await?;
                     }
                     prompt.started = true;
@@ -492,11 +489,15 @@ impl AcpService {
                 }
                 // A queued prompt waits for its own promotion before reacting
                 // to permissions, forms, or retry status from an earlier turn.
-                _ if !prompt.started => continue,
+                // One the Session was woken for is shown meanwhile.
+                _ if !prompt.started => {
+                    lending.see(&event).await;
+                    continue;
+                }
                 "permission.asked" => {
                     let asked = prompt.asked_live(self, state, input, event.data(), &mut events);
                     if let Some(result) = asked.await? {
-                        return Ok(result);
+                        return Ok((result, Some(events)));
                     }
                     continue;
                 }
@@ -504,18 +505,12 @@ impl AcpService {
                     self.cancel_form(state, event.data()).await;
                     continue;
                 }
-                "session.status" => {
-                    if retry::is_attempt_retry(event.data()) {
-                        prompt.delivery.witness_retry();
-                    }
-                    continue;
-                }
                 _ => {
                     if let Some(result) = prompt
                         .project(self, state, input, &event, &mut events)
                         .await?
                     {
-                        return Ok(result);
+                        return Ok((result, Some(events)));
                     }
                 }
             }
@@ -587,27 +582,6 @@ impl AcpService {
         Ok(())
     }
 
-    /// A text or reasoning block that starts again under a key already
-    /// delivered belongs to a retried attempt, which writes it afresh. The
-    /// client is told the answer restarts, and only the retry's text is owed.
-    async fn slice_started(
-        &self,
-        state: &AttachedSession,
-        event: &crate::AdvisoryEvent,
-        delivery: &mut Delivery,
-    ) -> Result<(), RpcFault> {
-        let kind = if event.kind() == "session.text.started" {
-            "agent_message_chunk"
-        } else {
-            "agent_thought_chunk"
-        };
-        let key = Delivery::live_key(event.data(), kind)?;
-        if !delivery.restart_text(&key) {
-            return Ok(());
-        }
-        self.restarted(state, kind, &key.0).await
-    }
-
     /// Tell the client that `message`'s `kind` text restarts here.
     pub(super) async fn restarted(
         &self,
@@ -621,23 +595,6 @@ impl AcpService {
                 "sessionUpdate": kind,
                 "messageId": message,
                 "content": {"type": "text", "text": RESTARTED_NOTICE},
-            }),
-        )
-        .await
-    }
-
-    async fn chunk(
-        &self,
-        state: &AttachedSession,
-        data: &BTreeMap<String, Value>,
-        kind: &'static str,
-    ) -> Result<(), RpcFault> {
-        self.update(
-            state,
-            json!({
-                "sessionUpdate": kind,
-                "messageId": field(data, "assistantMessageID")?,
-                "content": {"type": "text", "text": field(data, "delta")?},
             }),
         )
         .await
@@ -704,6 +661,36 @@ impl AcpService {
     }
 }
 
+/// Go from the woken turn's stream to the prompt's own without losing or
+/// repeating an event. `input` was admitted while both were open, so its
+/// admission is on each: `woken` is shown up to there, and `events` is read
+/// from there on.
+async fn hand_over(
+    mut woken: AdvisoryStream,
+    events: &mut AdvisoryStream,
+    input: &str,
+    lending: &mut Lending,
+) {
+    let admission = |event: &crate::AdvisoryEvent| {
+        event.kind() == "session.input.admitted"
+            && event.data().get("inputID").and_then(Value::as_str) == Some(input)
+    };
+    loop {
+        match tokio::time::timeout(HAND_OVER_WAIT, woken.next()).await {
+            Ok(Ok(event)) if admission(&event) => break,
+            Ok(Ok(event)) => lending.see(&event).await,
+            Ok(Err(_)) | Err(_) => return lending.missed(),
+        }
+    }
+    loop {
+        match tokio::time::timeout(HAND_OVER_WAIT, events.next()).await {
+            Ok(Ok(event)) if admission(&event) => return,
+            Ok(Ok(_)) => {}
+            Ok(Err(_)) | Err(_) => return lending.missed(),
+        }
+    }
+}
+
 /// The pending permission `data` names, parsed before it is deduplicated or
 /// shown to the editor, so a malformed id never reaches a prompt.
 fn permission_id(data: &BTreeMap<String, Value>) -> Result<PermissionWireId, RpcFault> {
@@ -757,10 +744,9 @@ fn classify_promotion_page(
     seen_later_user: &mut Option<Option<String>>,
     notices: &mut Vec<(String, String)>,
 ) -> Option<PromotionState> {
-    let oldest_user = |rows: &[Value]| {
+    let oldest_opener = |rows: &[Value]| {
         rows.iter().rev().find_map(|row| {
-            (row.get("type").and_then(Value::as_str) == Some("user"))
-                .then(|| row.get("id").and_then(Value::as_str).map(str::to_owned))
+            opens_turn(row).then(|| row.get("id").and_then(Value::as_str).map(str::to_owned))
         })
     };
     let collect_notices = |rows: &[Value], out: &mut Vec<(String, String)>| {
@@ -774,7 +760,7 @@ fn classify_promotion_page(
     match settle_page(page, input) {
         SettlePage::Prompt(position) => {
             if let Some(next_user) =
-                oldest_user(&page[..position]).or_else(|| seen_later_user.take())
+                oldest_opener(&page[..position]).or_else(|| seen_later_user.take())
             {
                 return Some(PromotionState::Superseded(next_user));
             }
@@ -784,7 +770,7 @@ fn classify_promotion_page(
         }
         SettlePage::Queued(_, _) => Some(PromotionState::Queued),
         SettlePage::Older => {
-            if let Some(next_user) = oldest_user(page) {
+            if let Some(next_user) = oldest_opener(page) {
                 *seen_later_user = Some(next_user);
             } else if seen_later_user.is_none() {
                 collect_notices(page, notices);

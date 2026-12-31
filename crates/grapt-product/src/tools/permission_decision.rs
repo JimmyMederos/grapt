@@ -62,7 +62,7 @@ impl PermissionToolRunner {
             message_id: self.scope.message.as_str().to_owned(),
             call_id: call.as_str().to_owned(),
         };
-        let owner_input = self.approvals.attribution().owner_input;
+        let owner_input = self.approvals.attribution().owner.input;
         let action = prepared.action.clone();
         let capability = prepared.capability.clone();
         let runner = self.clone();

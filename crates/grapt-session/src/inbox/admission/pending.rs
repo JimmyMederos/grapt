@@ -1,6 +1,7 @@
 //! Read pending user inputs through the owning projection and exact admission event.
 //! A pending compaction is not an input; [`Inbox::pending_compaction`] reads it.
 use super::*;
+use grapt_types::inbox::{is_result_record, is_wake_input};
 
 const MAX_PENDING_ROWS: u32 = 128;
 const MAX_PENDING_ID_BYTES: i64 = 512;
@@ -187,6 +188,7 @@ impl<S: InboxStore> Inbox<S> {
     }
 
     /// Withdraw one queued user input its sender cancelled before promotion.
+    /// A background result whose turn runs is answered as a promoted input is.
     ///
     /// Promotion runs on this same writer, so a promotion and a withdrawal
     /// can never both claim the input. An id no Session has admitted yet is
@@ -204,9 +206,20 @@ impl<S: InboxStore> Inbox<S> {
         if input.as_str().len() > MAX_PENDING_ID_BYTES as usize {
             return Err(InboxError::PendingBound("pending input id bytes"));
         }
-        super::question_identity::refuse_reserved(input)?;
         let held = self.store.held_writers();
         let tx = self.store.governed_transaction()?;
+        // A background result is never its client's to withdraw, only the
+        // turn it opened to stop.
+        if is_wake_input(input.as_str()) || is_result_record(input.as_str()) {
+            let settled = settled_input(&tx, session, input)?;
+            if matches!(
+                settled,
+                Withdrawal::Promoted { .. } | Withdrawal::Superseded
+            ) {
+                return Ok(settled);
+            }
+        }
+        super::question_identity::refuse_reserved(input)?;
         let pending: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM session_pending
                  WHERE id = ?1 AND session_id = ?2 AND input_type = 'user')",
@@ -276,15 +289,22 @@ fn settled_input(
         return Ok(Withdrawal::AlreadyWithdrawn);
     }
     use rusqlite::OptionalExtension as _;
-    let promoted: Option<i64> = tx
+    let promoted: Option<(i64, String)> = tx
         .query_row(
-            "SELECT seq FROM session_message
-             WHERE id = ?1 AND session_id = ?2 AND type = 'user'",
+            "SELECT seq, type FROM session_message
+             WHERE id = ?1 AND session_id = ?2 AND type IN ('user', 'synthetic')",
             rusqlite::params![input.as_str(), session.as_str()],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()?;
-    Ok(match promoted.map(u64::try_from) {
+    // Mail, and a result a prompt's turn reads, join a turn without owning
+    // it: naming one stops nothing.
+    let owning = match promoted {
+        Some((seq, kind)) if kind == "user" => Some(seq),
+        Some((seq, _)) => super::woken_turn::woken_turn(tx, session, seq, "TRUE")?.then_some(seq),
+        None => None,
+    };
+    Ok(match owning.map(u64::try_from) {
         Some(Ok(seq)) if answered_since(tx, session, seq)? => Withdrawal::Superseded,
         Some(Ok(seq)) => Withdrawal::Promoted { seq },
         Some(Err(_)) => {

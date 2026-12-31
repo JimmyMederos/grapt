@@ -5,8 +5,7 @@
 use super::InboxError;
 use grapt_types::{FormId, MessageId};
 
-pub(super) const RECORD: &str = "msg_question_result_";
-pub(super) const WAKE: &str = "msg_question_wake_";
+pub(super) use grapt_types::inbox::{QUESTION_RESULT as RECORD, QUESTION_WAKE as WAKE};
 
 /// Whether `input` is the identity of a question's record or wake, which only
 /// their owner here admits.

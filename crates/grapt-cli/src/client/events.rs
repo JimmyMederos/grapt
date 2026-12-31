@@ -33,8 +33,9 @@ impl ApiClient {
 
     /// Subscribe as `session`'s approver for `input` on a stream that also
     /// holds a window on `session`, so a queued prompt never keeps an earlier
-    /// turn's orphaned approval alive while ignoring its events. The stream is
-    /// read only until the turn ends, so its questions must be settled by then.
+    /// prompt's orphaned approval alive while ignoring its events. The turns
+    /// the service woke `session` for are its reader's to approve as well. No
+    /// question is followed after its turn, so each must be settled by then.
     pub(crate) async fn prompt_events(
         &self,
         session: &SessionId,
@@ -47,6 +48,7 @@ impl ApiClient {
             Some(session),
             &[
                 ("x-grapt-approver-input", input.to_owned()),
+                ("x-grapt-approver-woken", session.as_str().to_owned()),
                 ("x-grapt-approver-questions", "wait".to_owned()),
             ],
         )
@@ -55,13 +57,23 @@ impl ApiClient {
 
     /// Hold a window on `session` for as long as the returned stream lives:
     /// once its last window is gone, the service stops what still runs there.
+    /// It approves for the turns the service woke `session` for, and never
+    /// for a prompt's, whoever sent it.
     pub async fn session_window(
         &self,
         session: &SessionId,
     ) -> Result<AdvisoryStream, ApiClientError> {
         let request =
             route::to(Operation::EventSubscribe, None)?.with_query("session", session.as_str());
-        self.subscribe(&request, None, &[]).await
+        self.subscribe(
+            &request,
+            None,
+            &[
+                ("x-grapt-approver-woken", session.as_str().to_owned()),
+                ("x-grapt-approver-questions", "wait".to_owned()),
+            ],
+        )
+        .await
     }
 
     /// Open `request`'s event stream and decode it as advisories under this

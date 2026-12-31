@@ -74,5 +74,6 @@ where
     E: AsyncWrite + Unpin + Send + 'static,
 {
     let service = AcpService::new(client, limits.values().acp_inflight, reconnect);
+    service.follow_woken_turns();
     transport::run_connection(service, input, output, diagnostics, limits).await
 }

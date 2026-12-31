@@ -10,7 +10,9 @@
 use serde_json::{json, Value};
 
 use super::delivery::Delivery;
-use super::events::{newest_history, remote, settle_page, SettlePage, MAX_SETTLE_PAGES};
+use super::events::{
+    newest_history, opens_turn, remote, settle_page, SettlePage, MAX_SETTLE_PAGES,
+};
 use super::prompt_rows::PromptRows;
 use super::session_state::AttachedSession;
 use super::{AcpService, RpcFault};
@@ -165,11 +167,9 @@ impl AcpService {
 const OWED_CHUNK_BYTES: usize = 128 * 1_024;
 
 /// The rows of this prompt's own turn, newest first: those older than any
-/// later user input, whose turn a later prompt owns; and whether one did.
+/// later input that opened a turn of its own; and whether one did.
 fn own_turn(mut rows: Vec<Value>) -> (Vec<Value>, Option<Option<String>>) {
-    let later = rows
-        .iter()
-        .rposition(|row| row.get("type").and_then(Value::as_str) == Some("user"));
+    let later = rows.iter().rposition(opens_turn);
     let superseded = later.map(|idx| {
         rows[idx]
             .get("id")

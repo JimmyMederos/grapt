@@ -1,8 +1,9 @@
 use grapt_session::inbox::{
-    AdmitOutcome, Inbox, InboxEvent, PromoteScope, PromotedInputKind, SyntheticAdmitRequest,
+    AdmitOutcome, AdmitRequest, Inbox, InboxEvent, PromoteScope, PromotedInputKind,
+    SyntheticAdmitRequest, Withdrawal,
 };
-use grapt_store::{AggregateId, EventStore};
-use grapt_types::{DeliveryMode, EventId, MessageId, SessionId};
+use grapt_store::{AggregateId, AppendInput, EventStore};
+use grapt_types::{DeliveryMode, EventId, EventVersion, MessageId, SessionId, TurnOwner};
 use serde_json::json;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -102,5 +103,93 @@ fn authorized_synthetic_is_durable_exact_and_distinct_from_legacy_imports() -> T
     )?
     .ok_or("legacy synthetic event")?;
     assert!(matches!(legacy, InboxEvent::LegacySyntheticAdmitted { .. }));
+    Ok(())
+}
+
+/// Mail and records join the turn a background result opened; a user's input
+/// takes it. A record opens a turn itself once the last run has ended.
+#[test]
+fn a_background_result_owns_and_stops_only_the_turn_it_opened() -> TestResult {
+    const ENDED: &str = "ended";
+    let session: SessionId = "ses_woken".parse()?;
+    let stream = AggregateId::Session(session.clone());
+    let mut store = EventStore::open_in_memory()?;
+    store.elect_writer(&stream)?;
+    let mut inbox = Inbox::new(store)?;
+    let (user, wake) = ("msg_user", "msg_shell_wake_1");
+    // Each input a run takes, who then owns its approvals, and which of the
+    // background results so far still names a turn to stop.
+    let steps: [(&str, &str, bool, &[&str]); 9] = [
+        ("msg_user", user, false, &[]),
+        ("msg_shell_result_0", user, false, &[]),
+        (ENDED, "", false, &[]),
+        (wake, user, true, &[wake]),
+        ("msg_mail", user, true, &[wake]),
+        (ENDED, "", false, &[]),
+        (
+            "msg_shell_result_1",
+            user,
+            true,
+            &[wake, "msg_shell_result_1"],
+        ),
+        ("msg_mail_2", user, true, &[wake, "msg_shell_result_1"]),
+        ("msg_second", "msg_second", false, &[]),
+    ];
+    let metadata = json!({});
+    let mut results: Vec<&str> = Vec::new();
+    for (n, (name, owner, woken, stoppable)) in steps.into_iter().enumerate() {
+        let event: EventId = format!("evt_{n}").parse()?;
+        if name == ENDED {
+            let held = inbox.store().held_writers();
+            let tx = inbox.store_mut().governed_transaction()?;
+            EventStore::append_within(
+                &tx,
+                AppendInput {
+                    id: &event,
+                    aggregate: stream.clone(),
+                    writer: held.token(&stream)?,
+                    kind_name: "session.execution.succeeded",
+                    version: EventVersion::new(1).ok_or("version")?,
+                    created_ms: 3,
+                    data: &json!({"sessionID":session.as_str(),"executionID":"exe_1"}),
+                },
+                &mut [],
+            )?;
+            tx.commit()?.discard();
+            continue;
+        }
+        let input: MessageId = name.parse()?;
+        if name == user || name == "msg_second" {
+            inbox.admit(AdmitRequest {
+                event_id: &event,
+                session: &session,
+                input: &input,
+                text: "asked",
+                delivery: DeliveryMode::Queue,
+                resume: false,
+                created_ms: 1,
+            })?;
+        } else {
+            inbox.admit_synthetic(request(&event, &session, &input, "done", &metadata))?;
+            let queued = inbox.withdraw_pending_user(&session, &input, 2);
+            assert!(!matches!(queued, Ok(Withdrawal::Withdrawn)), "{queued:?}");
+            assert_eq!(inbox.pending_inputs(&session)?.len(), 1);
+        }
+        if name == wake || name.starts_with("msg_shell_result") {
+            results.push(name);
+        }
+        let mint: EventId = format!("evt_promoted_{n}").parse()?;
+        inbox.promote(&session, PromoteScope::InputAtIdle, &mut || mint.clone(), 3)?;
+        let owned = TurnOwner {
+            input: Some(owner.parse()?),
+            woken,
+        };
+        assert_eq!(inbox.approval_owner(&session, &input)?, owned, "{name}");
+        for result in &results {
+            let stop = inbox.withdraw_pending_user(&session, &result.parse()?, 4);
+            let names = matches!(stop, Ok(Withdrawal::Promoted { .. }));
+            assert_eq!(names, stoppable.contains(result), "{result} after {name}");
+        }
+    }
     Ok(())
 }
