@@ -314,7 +314,8 @@ async fn a_run_a_result_record_opens_is_followed_unless_another_prompt_joins() -
         + &runs(3)
         + &text(4, "msg_1", "theirs")
         + &event("session.execution.succeeded", 6, json!({}));
-    let ours = reads(7, record) + &runs(8) + &text(9, "msg_2", "ours") + &asking(11, "msg_2", "x");
+    let mail = "msg_mail_1";
+    let ours = reads(7, record) + &runs(8) + &text(9, "msg_2", "ours") + &asking(11, "msg_2", mail);
     let stopped = Arc::new(Notify::new());
     let ended = event(
         "session.execution.interrupted",
@@ -326,7 +327,13 @@ async fn a_run_a_result_record_opens_is_followed_unless_another_prompt_joins() -
         kind("msg_other", "user"),
         kind(record, "synthetic"),
         history(json!([])),
-        // The input this approval is for was not seen joining the turn.
+        // The input this approval is for was not seen joining the turn, and
+        // did.
+        history(json!([
+            {"type":"assistant","id":"msg_2"},
+            {"type":"synthetic","id":mail},
+            {"type":"synthetic","id":record},
+        ])),
         running(Some(record)),
         Script::status("POST", "/api/session/ses_1/interrupt", 204)
             .expect_json(json!({"resumePending":true,"inputID":record}))

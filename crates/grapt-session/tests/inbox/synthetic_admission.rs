@@ -119,7 +119,7 @@ fn a_background_result_owns_and_stops_only_the_turn_it_opened() -> TestResult {
     let (user, wake) = ("msg_user", "msg_shell_wake_1");
     // Each input a run takes, who then owns its approvals, and which of the
     // background results so far still names a turn to stop.
-    let steps: [(&str, &str, bool, &[&str]); 11] = [
+    let steps: [(&str, &str, bool, &[&str]); 12] = [
         ("msg_user", user, false, &[]),
         ("msg_shell_result_0", user, false, &[]),
         (ENDED, "", false, &[]),
@@ -136,6 +136,13 @@ fn a_background_result_owns_and_stops_only_the_turn_it_opened() -> TestResult {
             &[wake, "msg_shell_result_1"],
         ),
         ("msg_mail_2", user, true, &[wake, "msg_shell_result_1"]),
+        // Not even a wake takes the turn from the record that opened it.
+        (
+            "msg_shell_wake_late",
+            user,
+            true,
+            &[wake, "msg_shell_result_1"],
+        ),
         ("msg_second", "msg_second", false, &[]),
     ];
     let metadata = json!({});

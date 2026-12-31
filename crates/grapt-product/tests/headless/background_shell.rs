@@ -544,9 +544,41 @@ fn a_woken_turn_is_active_under_the_result_that_opened_it() {
     let _ = woken[0].wait();
     let row = active();
     let opener = row["wokenBy"].as_str().unwrap_or_default();
-    assert!(opener.starts_with("msg_shell_wake_"), "{row}");
+    // The turn reads the command's record first: the wake after it only joins.
+    assert!(opener.starts_with("msg_shell_result_"), "{row}");
     let (_, plain) = request(journey.address, "GET", "/api/session/active", "");
     assert!(!String::from_utf8_lossy(&plain).contains("wokenBy"));
+    // An opener that cannot be read is an error, never a turn without one.
+    let database = journey.layout.service.join("database.sqlite3");
+    let rename = |from: &str, to: &str| {
+        rusqlite::Connection::open(&database)
+            .and_then(|db| {
+                db.busy_timeout(Duration::from_secs(10))?;
+                let sql = "UPDATE session_message SET id = ?2 WHERE id = ?1";
+                db.execute(sql, [from, to])
+            })
+            .unwrap_or_else(|error| panic!("rename: {error}"))
+    };
+    let unreadable = "msg_shell_result_!";
+    assert_eq!(rename(opener, unreadable), 1);
+    let asked = "X-Grapt-Active-Capabilities: woken-by\r\n";
+    let refused = http_request::answer_with_headers(
+        journey.address,
+        "GET",
+        "/api/session/active",
+        "",
+        Duration::from_secs(8),
+        Some(AUTHORIZATION),
+        asked,
+    );
+    assert_ne!(
+        refused.status,
+        200,
+        "{}",
+        String::from_utf8_lossy(&refused.body)
+    );
+    assert_eq!(rename(unreadable, opener), 1);
+    assert_eq!(active()["wokenBy"], opener);
     let named = serde_json::json!({"resumePending":true,"inputID":opener});
     stop(journey.address, &session, &named.to_string());
     assert_idle(journey.address, &session);

@@ -11,7 +11,7 @@ use super::delivery::{Delivery, TextKey};
 use super::prompt_rows::PromptRows;
 use super::session_state::AttachedSession;
 use super::turns::{PromptIntent, StopOutcome, Turn};
-use super::window::Lending;
+use super::window::{Again, Lending};
 use super::{AcpService, RpcFault};
 use crate::client::AdvisoryStream;
 use crate::ApiClientError;
@@ -83,6 +83,8 @@ struct PromptEvents {
     /// Whether its stream cannot be told apart from the turn before it, and
     /// is to be replaced before anything more of it is read.
     lost: bool,
+    /// When the turn it waits behind is looked for again, if that failed.
+    again: Again,
     live: Live,
 }
 
@@ -96,38 +98,52 @@ impl PromptEvents {
             quiet_rebinds: 0,
             strayed: false,
             lost: false,
+            again: Again::default(),
             live: Live::default(),
         }
     }
 
     /// The stream's next event, or how a stop of this prompt's input settled
-    /// before its turn began.
+    /// before its turn began. Until then the turn it waits behind may itself
+    /// wait for an approval nobody was asked for yet: what could not be read
+    /// of it is read again meanwhile.
     async fn next(
         &mut self,
         events: &mut AdvisoryStream,
+        lending: &mut Lending,
     ) -> Result<Result<crate::AdvisoryEvent, ApiClientError>, StopOutcome> {
         if std::mem::take(&mut self.lost) {
             return Ok(Err(ApiClientError::EventClosed));
         }
-        tokio::select! {
-            biased;
-            // Checked first: a busy stream from another client's run
-            // must not keep this queued turn from learning its stop.
-            outcome = self.turn.stopped(), if !self.started => Err(outcome),
-            next = events.next() => Ok(next),
+        loop {
+            let owes = !self.started && lending.owes();
+            tokio::select! {
+                biased;
+                // Checked first: a busy stream from another client's run
+                // must not keep this queued turn from learning its stop.
+                outcome = self.turn.stopped(), if !self.started => return Err(outcome),
+                next = events.next() => return Ok(next),
+                () = self.again.due(owes) => {}
+            }
+            tokio::select! {
+                biased;
+                outcome = self.turn.stopped() => return Err(outcome),
+                () = lending.reconcile() => {}
+            }
         }
     }
 
-    /// Leave the woken turns behind once this prompt's own turn began, or
-    /// place them again on the stream that replaced a lost one.
+    /// After a rebind, leave the woken turns behind if this prompt's own turn
+    /// began or it has its `outcome`, or place them again on the new stream.
     async fn rejoin(
         &mut self,
         service: &AcpService,
         state: &AttachedSession,
         input: &str,
         lending: &mut Lending,
+        outcome: bool,
     ) {
-        if !self.started {
+        if !(self.started || outcome) {
             lending.reconcile().await;
         } else if lending.owes() {
             let rows = service.newest_rows(state).await;
@@ -387,7 +403,7 @@ impl AcpService {
         lending: &mut Lending,
     ) -> Result<(Value, Option<AdvisoryStream>), RpcFault> {
         loop {
-            let next = match prompt.next(&mut events).await {
+            let next = match prompt.next(&mut events, lending).await {
                 Ok(next) => next,
                 // A stop of this turn's input settled before its turn began.
                 // Durable truth says what it achieved; a promoted input's run
@@ -430,13 +446,15 @@ impl AcpService {
                         return Ok((cancelled(), None));
                     };
                     events = replacement;
-                    if let Some(result) = prompt
+                    let outcome = prompt
                         .recover_after_rebind(self, state, input, &mut events)
-                        .await?
-                    {
+                        .await?;
+                    prompt
+                        .rejoin(self, state, input, lending, outcome.is_some())
+                        .await;
+                    if let Some(result) = outcome {
                         return Ok((result, Some(events)));
                     }
-                    prompt.rejoin(self, state, input, lending).await;
                     continue;
                 }
                 Err(error) => return Err(remote(error)),

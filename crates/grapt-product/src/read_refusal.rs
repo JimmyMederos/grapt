@@ -135,6 +135,8 @@ pub(crate) enum SessionInfoError {
     #[error("{0}")]
     HistoryFold(#[from] grapt_session::history::HistoryError),
     #[error("{0}")]
+    Opener(#[from] Box<grapt_session::inbox::InboxError>),
+    #[error("{0}")]
     Json(#[from] serde_json::Error),
     #[error("session projection is not an object")]
     NotObject,

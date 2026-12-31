@@ -91,13 +91,26 @@ async fn a_cold_attach_asks_what_a_running_background_turn_waits_for() -> TestRe
     let approved = Arc::new(Notify::new());
     let busy = event("session.status", 1, json!({"status":{"type":"busy"}}));
     let done = Arc::new(Notify::new());
+    let rows = json!([
+        synthetic("msg_shell_result_2"),
+        synthetic(RECORD),
+        synthetic(WAKE),
+    ]);
     let after = vec![
         window(busy).defer_sse(approved.clone(), succeeded(9)),
         running(Some(RECORD)),
-        pending(&[("per_0", None), ("per_1", Some("msg_shell_result_2"))]),
+        pending(&[
+            ("per_0", None),
+            ("per_1", Some("msg_shell_result_2")),
+            ("per_2", Some(WAKE)),
+        ]),
+        // One that names what joined the turn is its own; an earlier turn's
+        // is not.
+        history(rows.clone()),
+        history(rows.clone()),
         running(Some(RECORD)),
         replied("per_1").signal_response(approved),
-        history(json!([synthetic("msg_shell_result_2"), synthetic(RECORD)])),
+        history(rows),
         idle().signal_response(done.clone()),
     ];
     let mut acp = start(&root, after).await?;
@@ -205,14 +218,15 @@ async fn an_approval_that_may_be_another_clients_is_not_asked_here() -> TestResu
         + &event("permission.asked", 5, sourceless)
         + &asking(6, "msg_2", "msg_other");
     let placed = Arc::new(Notify::new());
+    let taken =
+        json!([{"type":"user","id":"msg_other"}, answer("msg_1", "working"), synthetic(WAKE)]);
     let after = vec![
         window(woken),
         kind(WAKE, "synthetic"),
         history(json!([])),
+        history(taken.clone()),
         running(None),
-        history(
-            json!([{"type":"user","id":"msg_other"}, answer("msg_1", "working"), synthetic(WAKE)]),
-        ),
+        history(taken),
         running(None).signal_response(placed.clone()),
     ];
     let mut acp = start(&root, after).await?;
@@ -455,5 +469,224 @@ async fn text_a_slow_client_has_yet_to_read_is_not_sent_again() -> TestResult {
         ["working", " still", "hello back"],
         "{seen:?}"
     );
+    close(acp).await
+}
+
+/// An earlier turn's approval is still to be read from the stream when the
+/// turn that runs now is followed. The service confirms that this turn runs,
+/// but the approval is not its own: it is not asked, and the turn goes on.
+#[tokio::test]
+async fn an_earlier_turns_approval_is_not_asked_for_the_one_that_runs() -> TestResult {
+    let root = Scratch::new("acp-woken-earlier")?;
+    let events = promoted(1, WAKE)
+        + &text(3, "msg_1", "working")
+        + &asking(5, "msg_0", "msg_shell_wake_0")
+        + &text(7, "msg_2", "goes on");
+    let after = vec![
+        window(events),
+        kind(WAKE, "synthetic"),
+        history(json!([])),
+        history(json!([
+            answer("msg_1", "working"),
+            synthetic(WAKE),
+            answer("msg_0", "earlier"),
+            synthetic("msg_shell_wake_0"),
+        ])),
+        running(Some(WAKE)),
+    ];
+    let mut acp = start(&root, after).await?;
+    let mut seen = Vec::new();
+    while !texts(&seen).contains(&"goes on") {
+        seen.push(frame(&mut acp).await?);
+    }
+    seen.extend(so_far(&mut acp).await?);
+    let asked = |f: &&Value| f["method"] == "session/request_permission";
+    assert_eq!(seen.iter().filter(asked).count(), 0, "{seen:?}");
+    close(acp).await
+}
+
+/// A wake that follows a result's record into the turn that record opened
+/// joins it, before the run says that it started or after: a cancel names the
+/// record, and an approval for the wake's part of the turn is asked.
+#[tokio::test]
+async fn a_wake_never_takes_the_turn_a_record_opened() -> TestResult {
+    for early in [true, false] {
+        let root = Scratch::new("acp-woken-record-first")?;
+        let started = event(
+            "session.execution.started",
+            3,
+            json!({"executionID":"exe_1"}),
+        );
+        let opened = if early {
+            read(1, RECORD) + &read(2, WAKE) + &started
+        } else {
+            read(1, RECORD) + &started + &read(4, WAKE)
+        };
+        let stopped = Arc::new(Notify::new());
+        let after = vec![
+            window(opened + &text(5, "msg_1", "working") + &asking(7, "msg_1", WAKE)),
+            kind(RECORD, "synthetic"),
+            kind(WAKE, "synthetic"),
+            history(json!([])),
+            Script::status("POST", "/api/session/ses_1/interrupt", 204)
+                .expect_json(json!({"resumePending":true,"inputID":RECORD}))
+                .signal_response(stopped.clone()),
+        ];
+        let mut acp = start(&root, after).await?;
+        let seen = frames(&mut acp, "session/request_permission".into()).await?;
+        assert_eq!(texts(&seen), ["working"], "{seen:?}");
+        cancel(&mut acp).await?;
+        answered(&stopped).await?;
+        close(acp).await?;
+    }
+    Ok(())
+}
+
+/// The turn ends while the window is gone, and a result's record opens the
+/// next one, which has written something by the time the window is back. That
+/// is the next turn's to show, whether it still runs or has ended by then:
+/// nothing is shown twice, also when its own events are read afterwards.
+#[tokio::test]
+async fn an_ended_turn_is_not_shown_with_the_output_of_the_next() -> TestResult {
+    for runs in [true, false] {
+        let root = Scratch::new("acp-woken-successor")?;
+        let rows = json!([
+            answer("msg_2", "next"),
+            synthetic(RECORD),
+            answer("msg_1", "working, done"),
+            synthetic(WAKE),
+        ]);
+        let placed = Arc::new(Notify::new());
+        let settled = Arc::new(Notify::new());
+        let late = promoted(6, RECORD) + &text(8, "msg_2", "next") + &succeeded(10);
+        let mut after = vec![
+            ending_window(promoted(1, WAKE) + &text(3, "msg_1", "working")),
+            kind(WAKE, "synthetic"),
+            history(json!([])),
+            window(String::new()).defer_sse(placed.clone(), late),
+            history(rows.clone()),
+        ];
+        if runs {
+            after.extend([
+                running(Some(RECORD)),
+                history(rows.clone()),
+                history(json!([])),
+                pending(&[]).signal_response(placed),
+                // It ends, and what it is owed is read.
+                history(rows.clone()),
+                idle(),
+                history(rows).signal_response(settled.clone()),
+            ]);
+        } else {
+            after.extend([idle(), history(rows).signal_response(placed.clone())]);
+        }
+        let mut acp = start(&root, after).await?;
+        let mut seen = Vec::new();
+        for _ in 0..3 {
+            seen.push(frame(&mut acp).await?);
+        }
+        assert_eq!(texts(&seen), ["working", ", done", "next"], "{seen:?}");
+        if runs {
+            answered(&settled).await?;
+        } else {
+            tokio::time::sleep(SETTLED).await;
+        }
+        cancel(&mut acp).await?;
+        assert_eq!(so_far(&mut acp).await?, Vec::<Value>::new());
+        close(acp).await?;
+    }
+    Ok(())
+}
+
+/// A prompt waits behind a turn whose events were lost, and the service
+/// cannot say at first what runs. Nothing more comes on either stream, as the
+/// turn waits for an approval: it is looked for again until it can be asked.
+#[tokio::test]
+async fn a_queued_prompt_looks_again_for_the_turn_it_waits_behind() -> TestResult {
+    let root = Scratch::new("acp-woken-behind")?;
+    let (prompted, approved) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+    let broken = "event: message\r\ndata: {broken\r\n\r\n".to_owned();
+    let rows = json!([answer("msg_1", "working"), synthetic(WAKE)]);
+    let taken = json!([{"type":"user","id":"msg_inp_1"},
+        answer("msg_1", "working"), synthetic(WAKE)]);
+    let unread = || {
+        let refused = r#"{"error":"unreadable"}"#;
+        Script::json("GET", "/api/session/active", 400, refused)
+    };
+    let after = vec![
+        window(promoted(1, WAKE) + &text(3, "msg_1", "working"))
+            .defer_sse(prompted.clone(), broken),
+        kind(WAKE, "synthetic"),
+        history(json!([])),
+        Script::sse_chunks_open("/api/event", vec![connected() + &admitted(12)])
+            .defer_sse(approved.clone(), own_turn()),
+        Script::json("POST", PROMPT, 200, ADMITTED).signal_response(prompted),
+        history(rows.clone()),
+        unread(),
+        history(rows.clone()),
+        unread(),
+        history(rows),
+        running(Some(WAKE)),
+        pending(&[("per_1", Some(WAKE))]),
+        running(Some(WAKE)),
+        replied("per_1").signal_response(approved),
+        history(taken.clone()),
+        history(taken),
+        finished(),
+    ];
+    let mut acp = start(&root, after).await?;
+    assert_eq!(texts(&[frame(&mut acp).await?]), ["working"]);
+    write_rpc(&mut acp.input, hello()).await?;
+    let ask = frame(&mut acp).await?;
+    assert_eq!(ask["method"], "session/request_permission", "{ask}");
+    allow(&mut acp, &ask).await?;
+    let seen = frames(&mut acp, 3.into()).await?;
+    assert_eq!(texts(&seen), ["hello back"], "{seen:?}");
+    close(acp).await
+}
+
+/// The prompt's stream is replaced after its own turn already ran, behind a
+/// background turn that was being followed. The prompt has its outcome at
+/// once, and the turn before it is left as well: shown to its end, and no
+/// longer what a cancel stops.
+#[tokio::test]
+async fn a_prompt_found_finished_leaves_the_turn_before_it() -> TestResult {
+    let root = Scratch::new("acp-woken-left")?;
+    let (prompted, breaks) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+    let settled = Arc::new(Notify::new());
+    let broken = "event: message\r\ndata: {broken\r\n\r\n".to_owned();
+    let mut reply = answer("msg_3", "hello back");
+    reply["finish"] = "stop".into();
+    let rows = json!([reply, {"type":"user","id":"msg_inp_1"},
+        answer("msg_1", "working, done"), synthetic(WAKE)]);
+    let after = vec![
+        window(promoted(1, WAKE) + &text(3, "msg_1", "working"))
+            .defer_sse(prompted.clone(), broken.clone()),
+        kind(WAKE, "synthetic"),
+        history(json!([])),
+        Script::json("POST", PROMPT, 200, ADMITTED).signal_response(prompted),
+        Script::sse_chunks_open("/api/event", vec![connected()]).defer_sse(breaks.clone(), broken),
+        Script::sse_chunks_open("/api/event", vec![connected()]),
+        idle(),
+        // The prompt's answer, then the end of the turn before it.
+        history(rows.clone()),
+        history(rows.clone()),
+        history(rows.clone()),
+        // What the replaced stream may have missed.
+        history(rows),
+        idle().signal_response(settled.clone()),
+    ];
+    let mut acp = start(&root, after).await?;
+    assert_eq!(texts(&[frame(&mut acp).await?]), ["working"]);
+    write_rpc(&mut acp.input, hello()).await?;
+    tokio::time::sleep(SETTLED).await;
+    breaks.notify_one();
+    let seen = frames(&mut acp, 3.into()).await?;
+    let mut shown = texts(&seen);
+    shown.sort_unstable();
+    assert_eq!(shown, [", done", "hello back"], "{seen:?}");
+    cancel(&mut acp).await?;
+    answered(&settled).await?;
+    assert_eq!(so_far(&mut acp).await?, Vec::<Value>::new());
     close(acp).await
 }

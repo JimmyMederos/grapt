@@ -63,17 +63,19 @@ impl ApplicationRead<'_, '_> {
                     execution,
                     fields.provider_waiting,
                 );
-                // An unreadable history says of its own Session only that no
-                // result is known to have opened its turn.
-                let woken = fields
-                    .woken_by
-                    .then(|| grapt_session::inbox::Inbox::woken_by_within(connection, session));
-                if let Some(Ok(Some(input))) = woken {
-                    row["wokenBy"] = json!(input.as_str());
+                // An absent opener says that no result opened the turn, so one
+                // that could not be read refuses the whole answer: its reader
+                // asks again rather than leave the turn.
+                if fields.woken_by {
+                    let opener = grapt_session::inbox::Inbox::woken_by_within(connection, session)
+                        .map_err(Box::new)?;
+                    if let Some(input) = opener {
+                        row["wokenBy"] = json!(input.as_str());
+                    }
                 }
-                (session.as_str().to_owned(), row)
+                Ok((session.as_str().to_owned(), row))
             })
-            .collect();
+            .collect::<Result<_, SessionInfoError>>()?;
         for session in &parked {
             // No turn runs, so the row names no execution.
             data.entry(session.as_str().to_owned()).or_insert_with(|| {

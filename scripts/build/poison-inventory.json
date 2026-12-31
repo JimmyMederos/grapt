@@ -454,7 +454,7 @@
   },
   {
    "file": "crates/grapt-cli/src/acp/window.rs",
-   "line": 436,
+   "line": 469,
    "function": "lock",
    "guard": "self.holders",
    "kind": "std-lock",

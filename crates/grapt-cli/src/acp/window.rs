@@ -27,6 +27,7 @@ use grapt_types::SessionId;
 use serde_json::Value;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
+use tokio::time::Instant;
 
 use super::client_slot::ClientSlot;
 use super::peer::Peer;
@@ -45,6 +46,38 @@ const LEND_WAIT: Duration = Duration::from_secs(2);
 /// How long a borrowed window finishes the event it is showing; what it cuts
 /// off then is recovered from history. Well inside [`LEND_WAIT`].
 const YIELD_WAIT: Duration = Duration::from_secs(1);
+
+/// When durable truth that is still owed is looked for again: at once after a
+/// failure it would fail the same way.
+#[derive(Debug)]
+pub(super) struct Again {
+    wait: Duration,
+    at: Option<Instant>,
+}
+
+impl Default for Again {
+    fn default() -> Self {
+        Self {
+            wait: FIRST_REOPEN_WAIT,
+            at: None,
+        }
+    }
+}
+
+impl Again {
+    /// Resolves once the next look is due, and never while nothing is owed.
+    /// Dropped before that, it goes on from where it was when next called.
+    pub(super) async fn due(&mut self, owes: bool) {
+        if !owes {
+            *self = Self::default();
+            return std::future::pending().await;
+        }
+        let wait = self.wait;
+        tokio::time::sleep_until(*self.at.get_or_insert_with(|| Instant::now() + wait)).await;
+        self.at = None;
+        self.wait = (wait * 2).min(MAX_REOPEN_WAIT);
+    }
+}
 
 pub(super) type Seen<'a> = Pin<Box<dyn Future<Output = ()> + Send + 'a>>;
 
@@ -667,14 +700,14 @@ impl Keeper {
                 return self.yielded(held, stream);
             }
         }
-        let mut again = FIRST_REOPEN_WAIT;
+        let mut again = Again::default();
         loop {
             let owes = self.carry.follower.as_ref().is_some_and(|f| f.owes());
             let next = tokio::select! {
                 biased;
                 changed = self.lent.changed() => return self.yielded(changed.is_ok(), stream),
                 next = stream.next() => next.map(Some),
-                () = tokio::time::sleep(again), if owes => Ok(None),
+                () = again.due(owes) => Ok(None),
             };
             let event = match next {
                 Ok(event) => event,
@@ -689,11 +722,6 @@ impl Keeper {
                 *wait = FIRST_REOPEN_WAIT;
                 *reported = false;
             }
-            again = if owes {
-                (again * 2).min(MAX_REOPEN_WAIT)
-            } else {
-                FIRST_REOPEN_WAIT
-            };
             if let Some(held) = self.attend(event.as_ref()).await {
                 return self.yielded(held, stream);
             }

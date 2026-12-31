@@ -8,6 +8,7 @@
 use grapt_client::api::route;
 use grapt_client::api::SessionActivity;
 use grapt_client::wire::Spelled as _;
+use grapt_types::inbox::{is_result_record, is_wake_input};
 use serde_json::Value;
 
 use super::{asking_input, First, Follower};
@@ -20,35 +21,102 @@ use crate::acp::session_state::AttachedSession;
 use crate::acp::window::Follow as _;
 use crate::acp::{AcpService, RpcFault};
 
-/// What opened turns after the last one accounted for.
+/// History's rows after the last turn accounted for, newest first.
 #[derive(Default)]
-struct Since {
-    /// Its wakes, newest first.
-    wakes: Vec<String>,
-    /// Whether a user's input came as well: the wakes are those after it.
+pub(super) struct Since {
+    /// Each row's id, and whether it is a synthetic input.
+    rows: Vec<(String, bool)>,
+    /// Whether a user's input came as well: the rows are those after it.
     user: bool,
+    /// Whether the row they were to be read back to was found.
+    met: bool,
 }
 
 impl Since {
     /// Take `rows`, newest first; whether nothing older matters. With no
-    /// `last` to look for, only the newest opener does.
+    /// `last` to look for, only the newest wake does.
     fn read(&mut self, rows: &[Value], last: Option<&str>) -> bool {
-        for row in rows.iter().filter(|row| opens_turn(row)) {
-            let id = row.get("id").and_then(Value::as_str);
-            if id.is_some() && id == last {
+        for row in rows {
+            let Some(id) = row.get("id").and_then(Value::as_str) else {
+                continue;
+            };
+            if Some(id) == last {
+                self.met = true;
                 return true;
             }
-            if row.get("type").and_then(Value::as_str) == Some("user") {
+            let kind = row.get("type").and_then(Value::as_str);
+            if kind == Some("user") {
                 self.user = true;
                 return true;
             }
-            self.wakes.extend(id.map(str::to_owned));
-            if last.is_none() {
+            self.rows.push((id.to_owned(), kind == Some("synthetic")));
+            if last.is_none() && opens_turn(row) {
                 return true;
             }
         }
         false
     }
+
+    fn holds(&self, id: &str) -> bool {
+        self.rows.iter().any(|(row, _)| row == id)
+    }
+
+    /// Its synthetic inputs, newest first.
+    fn inputs(&self) -> impl DoubleEndedIterator<Item = &String> {
+        let inputs = self.rows.iter().filter(|(_, input)| *input);
+        inputs.map(|(id, _)| id)
+    }
+
+    fn wakes(&self) -> impl DoubleEndedIterator<Item = &String> {
+        self.inputs().filter(|input| is_wake_input(input))
+    }
+
+    /// Whether nothing in it opened a turn, as far as it can tell.
+    fn opened_none(&self) -> bool {
+        !self.user && self.wakes().next().is_none()
+    }
+
+    /// Its synthetic inputs newer than `input`, if that is one of its own.
+    fn newer(&self, input: &str) -> Option<Vec<String>> {
+        let position = self.inputs().position(|newer| newer == input)?;
+        Some(self.inputs().take(position).cloned().collect())
+    }
+}
+
+/// Where an ended turn's rows stop when no user's input or wake follows them.
+/// A result's record that opened the next turn looks like one that joined.
+pub(super) struct Bounds<'a> {
+    /// The result that opened the turn that runs now, if another one.
+    next: Option<&'a str>,
+    /// What history held before the service said what runs. A record newer
+    /// than that may be a turn's that has started since.
+    since: &'a Since,
+}
+
+impl Bounds<'_> {
+    /// Leave of `rows`, newest first, those before the next turn; `inputs`
+    /// are the ones the ended turn is known to have read.
+    pub(super) fn cut(&self, rows: &mut Vec<Value>, inputs: &[String]) {
+        let next = rows.iter().rposition(|row| {
+            let id = row.get("id").and_then(Value::as_str);
+            id.is_some_and(|id| {
+                Some(id) == self.next
+                    || (is_result_record(id)
+                        && !self.since.holds(id)
+                        && !inputs.iter().any(|input| input == id))
+            })
+        });
+        if let Some(next) = next {
+            rows.drain(..=next);
+        }
+    }
+}
+
+/// The synthetic inputs among `rows`.
+pub(super) fn inputs(rows: &[Value]) -> impl Iterator<Item = String> + '_ {
+    let synthetic = |row: &&Value| row.get("type").and_then(Value::as_str) == Some("synthetic");
+    let id = |row: &Value| row.get("id").and_then(Value::as_str).map(str::to_owned);
+    rows.iter().filter(synthetic).filter_map(id)
 }
 
 impl AcpService {
@@ -102,9 +170,28 @@ impl Follower {
             None if turn.woken || running.is_none() => Ok(false),
             None => {
                 let since = service.turns_since(&turn.state, Some(&turn.input)).await?;
-                Ok(!since.user && since.wakes.is_empty())
+                Ok(since.opened_none())
             }
         }
+    }
+
+    /// Whether an approval for `input` is one the followed turn asks. One it
+    /// was not seen to read must lie in history after the turn's opener, with
+    /// no user's input in between: an earlier turn's never does.
+    pub(super) async fn asks_for(
+        &self,
+        service: &AcpService,
+        input: &str,
+    ) -> Result<bool, RpcFault> {
+        let Some(turn) = &self.turn else {
+            return Ok(false);
+        };
+        if turn.read(input) {
+            return Ok(true);
+        }
+        let opener = turn.inputs.first().map(String::as_str);
+        let since = service.turns_since(&turn.state, opener).await?;
+        Ok(since.met && since.holds(input))
     }
 
     /// Ask the client what the followed turn already waits for. False when
@@ -113,19 +200,24 @@ impl Follower {
         let Some(turn) = &self.turn else {
             return Ok(true);
         };
-        let pending: Vec<_> = service
-            .pending_requests(&turn.state)
-            .await?
-            .into_iter()
-            .filter(|(id, data)| !turn.asked.contains(id) && asking_input(data).is_some())
-            .collect();
-        if pending.is_empty() {
+        let mut owed = Vec::new();
+        for (request, data) in service.pending_requests(&turn.state).await? {
+            if turn.asked.contains(&request) {
+                continue;
+            }
+            if let Some(input) = asking_input(&data) {
+                if self.asks_for(service, input).await? {
+                    owed.push((request, data));
+                }
+            }
+        }
+        if owed.is_empty() {
             return Ok(true);
         }
         if !self.still_followed(service).await? {
             return Ok(false);
         }
-        for (request, data) in pending {
+        for (request, data) in owed {
             if let Some(turn) = &mut self.turn {
                 turn.ask(service, request, data).await?;
             }
@@ -162,13 +254,13 @@ impl Follower {
         }
         if self.own || !self.known {
             let since = service.turns_since(&state, self.last.as_deref()).await?;
-            let nothing = !since.user && since.wakes.is_empty();
-            if let Some(last) = self.last.clone().filter(|_| self.own && nothing) {
+            let goes_on = self.own && since.opened_none();
+            if let Some(last) = self.last.clone().filter(|_| goes_on) {
                 self.open(service, state, last, false, false).await;
                 self.missed = !self.ask_pending(service).await?;
                 return Ok(());
             }
-            self.last = since.wakes.into_iter().next().or(self.last.take());
+            self.last = since.wakes().next().cloned().or(self.last.take());
             self.own = false;
             self.known = true;
         }
@@ -194,32 +286,46 @@ impl Follower {
             return Ok(());
         };
         let seen = self.following();
+        let opened = self.turn.as_ref().and_then(|turn| turn.inputs.first());
+        let last = opened.or(self.last.as_ref()).cloned();
         // History first: a wake in it that no longer runs has ended.
-        let since = service.turns_since(&state, self.last.as_deref()).await?;
+        let since = service.turns_since(&state, last.as_deref()).await?;
         let running = self.running(service).await?;
         let by = opener(running.as_ref()).map(str::to_owned);
+        // What the turn that runs has read since it was opened.
+        let read = match &by {
+            None => Vec::new(),
+            Some(by) if last.as_ref() == Some(by) => since.inputs().cloned().collect(),
+            Some(by) => match since.newer(by) {
+                Some(newer) => newer,
+                None => {
+                    let run = service.turns_since(&state, Some(by)).await?;
+                    run.inputs().filter(|_| run.met).cloned().collect()
+                }
+            },
+        };
         let goes_on = match (&self.turn, &by) {
-            (Some(turn), Some(by)) => turn.woken && turn.read(by),
-            (Some(turn), None) => {
-                !turn.woken && running.is_some() && !since.user && since.wakes.is_empty()
+            (Some(turn), Some(by)) => {
+                turn.woken && (turn.read(by) || read.iter().any(|input| turn.read(input)))
             }
+            (Some(turn), None) => !turn.woken && running.is_some() && since.opened_none(),
             (None, _) => false,
         };
+        let bounds = Bounds {
+            next: by.as_deref().filter(|_| !goes_on),
+            since: &since,
+        };
         if !goes_on {
-            self.close(service).await;
+            self.close(service, Some(&bounds)).await;
         }
-        // Wakes newer than the one that opened the turn joined it.
-        let wakes = since.wakes;
-        let opened = by
-            .as_ref()
-            .and_then(|by| wakes.iter().position(|wake| wake == by));
-        let (joined, ended) = wakes.split_at(opened.unwrap_or(0));
-        let ended = ended.iter().skip(usize::from(opened.is_some()));
-        self.recover(service, &state, ended).await?;
-        if let (None, Some(by)) = (&self.turn, by) {
+        let ended = since
+            .wakes()
+            .filter(|wake| by.as_ref() != Some(wake) && !read.contains(wake));
+        self.recover(service, &state, ended, Some(&bounds)).await?;
+        if let (None, Some(by)) = (&self.turn, &by) {
             // Its start is owed only if it was not there before this window.
             let whole = self.known || seen;
-            self.open(service, state, by, true, whole).await;
+            self.open(service, state, by.clone(), true, whole).await;
             if let Some(turn) = &mut self.turn {
                 turn.placed = true;
                 if whole {
@@ -227,11 +333,17 @@ impl Follower {
                 }
             }
         }
-        if let Some(turn) = &mut self.turn {
-            for wake in joined.iter().rev() {
-                if !turn.read(wake) {
-                    turn.inputs.push(wake.clone());
+        if let (Some(turn), Some(by)) = (&mut self.turn, by) {
+            for input in std::iter::once(&by).chain(read.iter().rev()) {
+                if !turn.read(input) {
+                    turn.inputs.push(input.clone());
                 }
+            }
+            if turn.input != by {
+                // It was opened by an earlier result than the one seen first.
+                let gate = service.prompt_gates.get(&self.session).await;
+                gate.follow(Some(by.clone()));
+                turn.input = by;
             }
         }
         self.own &= !since.user;
@@ -260,7 +372,7 @@ impl Follower {
         if let Some(turn) = self.turn.as_mut().filter(|_| self.missed) {
             turn.live.delivery.gap();
         }
-        self.close(service).await;
+        self.close(service, None).await;
         if !(self.missed || self.unseen) {
             return Ok(());
         }
@@ -271,10 +383,8 @@ impl Follower {
         let mut since = Since::default();
         since.read(&rows[position..][1..], self.last.as_deref());
         match self.attached(service).await {
-            Some(state) if !since.wakes.is_empty() => {
-                self.recover(service, &state, since.wakes.iter()).await
-            }
-            Some(_) | None => Ok(()),
+            Some(state) => self.recover(service, &state, since.wakes(), None).await,
+            None => Ok(()),
         }
     }
 
@@ -286,6 +396,7 @@ impl Follower {
         service: &AcpService,
         state: &AttachedSession,
         wakes: impl DoubleEndedIterator<Item = &'a String>,
+        bounds: Option<&Bounds<'_>>,
     ) -> Result<(), RpcFault> {
         // Those shown as they ran end with the last one accounted for.
         let mut owed: Vec<_> = wakes.rev().collect();
@@ -297,7 +408,7 @@ impl Follower {
         }
         for wake in owed {
             if self.known {
-                self.show_ended(service, state, wake).await?;
+                self.show_ended(service, state, wake, bounds).await?;
             }
             self.last = Some(wake.clone());
         }
@@ -309,15 +420,19 @@ impl Follower {
         service: &AcpService,
         state: &AttachedSession,
         wake: &str,
+        bounds: Option<&Bounds<'_>>,
     ) -> Result<(), RpcFault> {
         // Kept until all is sent, so that nothing already sent is repeated
         // when a prompt cuts this off.
         if self.recovering.as_ref().is_none_or(|(of, _)| of != wake) {
             self.recovering = Some((wake.to_owned(), Delivery::default()));
         }
-        let PromptRows::Rows(rows, _) = service.prompt_rows(state, wake).await? else {
+        let PromptRows::Rows(mut rows, _) = service.prompt_rows(state, wake).await? else {
             return Ok(());
         };
+        if let Some(bounds) = bounds {
+            bounds.cut(&mut rows, &[]);
+        }
         let Some((_, delivery)) = &mut self.recovering else {
             return Ok(());
         };
@@ -330,6 +445,7 @@ impl Follower {
         }
         let sent = service.send_owed(state, &rows, delivery).await;
         self.recovering = None;
+        self.shown.extend(inputs(&rows));
         if let Err(fault) = sent {
             self.report(service, &fault);
         }

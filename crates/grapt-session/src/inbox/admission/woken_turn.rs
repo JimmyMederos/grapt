@@ -5,9 +5,11 @@ use grapt_types::{MessageId, SessionId};
 use super::InboxError;
 
 /// The background result that opened the turn which took the input promoted at
-/// `through`, unless a `visible` user input has joined it up to there. A wake
-/// always opens a turn. A result's record does when it is the first input
-/// since a run last ended; mail and other synthetic inputs never do.
+/// `through`, unless a `visible` user input has joined it up to there. A
+/// result's record opens the turn when it is the first input since a run last
+/// ended, and a wake when no such record came before it. Whatever comes later
+/// joins the turn: its opener never changes. Mail and other synthetic inputs
+/// open none.
 pub(super) fn turn_opener(
     connection: &rusqlite::Connection,
     session: &SessionId,
@@ -38,7 +40,7 @@ pub(super) fn turn_opener(
         }
         first = Some(id);
     }
-    let opener = wake.or(first.filter(|id| is_result_record(id)));
+    let opener = first.filter(|id| is_result_record(id)).or(wake);
     opener
         .map(|id| id.parse())
         .transpose()
