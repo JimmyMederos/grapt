@@ -187,6 +187,7 @@ impl<S: InboxStore> Inbox<S> {
     }
 
     /// Withdraw one queued user input its sender cancelled before promotion.
+    /// A background result whose turn runs is answered as a promoted input is.
     ///
     /// Promotion runs on this same writer, so a promotion and a withdrawal
     /// can never both claim the input. An id no Session has admitted yet is
@@ -204,9 +205,14 @@ impl<S: InboxStore> Inbox<S> {
         if input.as_str().len() > MAX_PENDING_ID_BYTES as usize {
             return Err(InboxError::PendingBound("pending input id bytes"));
         }
-        super::question_identity::refuse_reserved(input)?;
         let held = self.store.held_writers();
         let tx = self.store.governed_transaction()?;
+        // A background result is never its client's to withdraw, only the
+        // turn it opened to stop. A stop that comes before it bars nothing,
+        // so that turn can still be stopped once it runs.
+        if super::question_identity::is_background(input) {
+            return settled_input(&tx, session, input);
+        }
         let pending: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM session_pending
                  WHERE id = ?1 AND session_id = ?2 AND input_type = 'user')",
@@ -276,15 +282,24 @@ fn settled_input(
         return Ok(Withdrawal::AlreadyWithdrawn);
     }
     use rusqlite::OptionalExtension as _;
-    let promoted: Option<i64> = tx
+    let promoted: Option<(i64, String)> = tx
         .query_row(
-            "SELECT seq FROM session_message
-             WHERE id = ?1 AND session_id = ?2 AND type = 'user'",
+            "SELECT seq, type FROM session_message
+             WHERE id = ?1 AND session_id = ?2 AND type IN ('user', 'synthetic')",
             rusqlite::params![input.as_str(), session.as_str()],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()?;
-    Ok(match promoted.map(u64::try_from) {
+    // Mail, and a result read by a turn already open, join that turn without
+    // owning it: naming one stops nothing.
+    let owning = match promoted {
+        Some((seq, kind)) if kind == "user" => Some(seq),
+        Some((seq, _)) => super::woken_turn::turn_opener(tx, session, seq, "TRUE")?
+            .filter(|opener| opener == input)
+            .map(|_| seq),
+        None => None,
+    };
+    Ok(match owning.map(u64::try_from) {
         Some(Ok(seq)) if answered_since(tx, session, seq)? => Withdrawal::Superseded,
         Some(Ok(seq)) => Withdrawal::Promoted { seq },
         Some(Err(_)) => {

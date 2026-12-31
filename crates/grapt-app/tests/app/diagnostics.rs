@@ -13,10 +13,8 @@ fn doctor_reports_read_only_health_and_keeps_credentials_private() -> TestResult
     assert_eq!(rep["providers"], json!(["openai"]));
     assert_eq!(rep["store"]["status"], "absent");
     assert_eq!(rep["version"], "0.1.6");
-    assert!(rep["build"]
-        .as_str()
-        .unwrap_or_default()
-        .starts_with("build "));
+    let build = rep["build"].as_str().unwrap_or_default();
+    assert!(build.starts_with("build "));
     assert!(rep["healthy"] == st.success() && rep["healthy"] == rep["sandbox"]["ready"]);
     assert!(!out.contains("provider-placeholder") && !err.contains("provider-placeholder"));
     let db = profile.join("database.sqlite3");
@@ -42,10 +40,8 @@ fn completions_register_each_shell_and_list_actual_commands() -> TestResult {
         ("powershell", POWERSHELL),
     ] {
         let (st, script, err) = s.run(&["completions", sh])?;
-        assert!(
-            st.success() && script.contains(reg) && script.contains("bidi-stdio"),
-            "{sh}: {err}"
-        );
+        let ok = st.success() && script.contains(reg) && script.contains("bidi-stdio");
+        assert!(ok, "{sh}: {err}");
         let words: Vec<_> = script.split(|c: char| !c.is_ascii_alphanumeric()).collect();
         for name in "bash zsh fish powershell doctor documents session status tui".split(' ') {
             assert!(words.contains(&name), "{sh} missing {name}");
@@ -76,9 +72,7 @@ fn doctor_distinguishes_backend_availability_from_unsafe_scratch() -> TestResult
     let report: Value = serde_json::from_str(&out)?;
     assert_eq!(status.code(), Some(4));
     assert_eq!(report["sandbox"]["ready"], false);
-    assert!(
-        err.contains("backend available") && err.contains("private temp"),
-        "{err}"
-    );
+    let ok = err.contains("backend available") && err.contains("private temp");
+    assert!(ok, "{err}");
     Ok(())
 }

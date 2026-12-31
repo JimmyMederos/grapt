@@ -353,7 +353,7 @@ pub use event::{EventFencing, EventId, EventSeq, EventVersion, WriterEpoch};
 pub use form::{FormAnswer, FormId, FormOwner, FormSuspensionReason, McpElicitationId};
 pub use hook::HookId;
 pub use id::IdError;
-pub use inbox::{AdmissionSeq, DeliveryMode, InboxInputClass, PendingInputId};
+pub use inbox::{AdmissionSeq, DeliveryMode, InboxInputClass, PendingInputId, TurnOwner};
 pub use instruction::{
     InstructionEpoch, InstructionHash, InstructionHashParseError, InstructionKey,
 };

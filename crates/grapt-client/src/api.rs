@@ -53,7 +53,7 @@ use crate::http::{
 use crate::http::{RemoteTls, TlsBuildError, TlsReply};
 use crate::local::{AsyncLocal, LocalEvents};
 use crate::transport::WireRequest;
-use crate::wire::PermissionWireId;
+use crate::wire::{MessageWireId, PermissionWireId};
 
 pub const REQUEST_ALLOWANCE: Duration = Duration::from_secs(30);
 /// The longest an open event stream may stay silent before the client treats
@@ -160,7 +160,7 @@ pub enum ServiceEnd {
 }
 
 /// What keeps a Session from being idle.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionActivity {
     /// No turn runs: the Session waits for a command it left running, whose
     /// end starts its next turn.
@@ -169,6 +169,9 @@ pub struct SessionActivity {
     pub command_running: bool,
     /// Provider I/O or retry backoff under the server's timeout policy.
     pub provider_waiting: bool,
+    /// The background result that opened the turn, while no user input has
+    /// joined it.
+    pub woken_by: Option<MessageWireId>,
 }
 
 #[derive(Clone)]
@@ -412,6 +415,7 @@ impl ApiClient {
             parked: row.execution_id().is_null(),
             command_running: row.command_running().as_present() == Some(&true),
             provider_waiting: row.provider_waiting().as_present() == Some(&true),
+            woken_by: row.woken_by().as_present().cloned(),
         }))
     }
 

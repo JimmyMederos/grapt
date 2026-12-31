@@ -18,20 +18,13 @@ pub(super) async fn promoted_turn(
     gateway: &InboxGateway,
     session: &SessionId,
     promotion: &Promotion,
-) -> Result<
-    (
-        String,
-        Option<MessageId>,
-        Option<grapt_types::BackgroundTimeout>,
-    ),
-    InputReadError,
-> {
+) -> Result<(String, TurnOwner, Option<grapt_types::BackgroundTimeout>), InputReadError> {
     let session = session.clone();
     let input = promotion.input.message().clone();
     let (promoted, approval_owner) = gateway
         .exclusive(move |inbox| {
             let promoted = inbox.promoted_input(&session, &input)?;
-            let approval_owner = inbox.approval_owner_input(&session, &input)?;
+            let approval_owner = inbox.approval_owner(&session, &input)?;
             Ok((promoted, approval_owner))
         })
         .await?

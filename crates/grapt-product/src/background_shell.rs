@@ -54,7 +54,7 @@ pub(crate) struct BackgroundShell {
 
 /// The input that records the end of `task` for its Session.
 pub(crate) fn record_id(task: &OperationId) -> String {
-    format!("msg_shell_result_{}", task.as_str())
+    format!("{}{}", grapt_types::inbox::SHELL_RESULT, task.as_str())
 }
 
 impl ShellEnd {

@@ -5,8 +5,8 @@
 use super::InboxError;
 use grapt_types::{FormId, MessageId};
 
-pub(super) const RECORD: &str = "msg_question_result_";
-pub(super) const WAKE: &str = "msg_question_wake_";
+use grapt_types::inbox::{is_result_record, is_wake_input};
+pub(super) use grapt_types::inbox::{QUESTION_RESULT as RECORD, QUESTION_WAKE as WAKE};
 
 /// Whether `input` is the identity of a question's record or wake, which only
 /// their owner here admits.
@@ -21,6 +21,23 @@ pub(super) fn is_record(input: &MessageId) -> bool {
 /// Refuse an input of anyone else's that would take a question's identity.
 pub(super) fn refuse_reserved(input: &MessageId) -> Result<(), InboxError> {
     if is_question_input(input.as_str()) {
+        return Err(InboxError::ReservedInput {
+            input: input.clone(),
+        });
+    }
+    Ok(())
+}
+
+/// Whether `input` is one of the identities the service gives a background
+/// result's wake or record.
+pub(super) fn is_background(input: &MessageId) -> bool {
+    is_wake_input(input.as_str()) || is_result_record(input.as_str())
+}
+
+/// Refuse a client's input that would take a background result's identity:
+/// the turn it opens must never pass for one the service woke itself for.
+pub(super) fn refuse_background(input: &MessageId) -> Result<(), InboxError> {
+    if is_background(input) {
         return Err(InboxError::ReservedInput {
             input: input.clone(),
         });

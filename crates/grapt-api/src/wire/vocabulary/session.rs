@@ -154,6 +154,9 @@ closed_object! {
         optional command_running: bool => "commandRunning",
         // The execution is awaiting provider I/O or a bounded retry delay.
         optional provider_waiting: bool => "providerWaiting",
+        // The background result that opened the turn, while no user input has
+        // joined it.
+        optional woken_by: WireId<grapt_types::MessageId> => "wokenBy",
     }
 }
 

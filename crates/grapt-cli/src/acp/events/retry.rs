@@ -40,7 +40,7 @@ pub(super) fn is_attempt_retry(data: &BTreeMap<String, Value>) -> bool {
 impl PromptEvents {
     /// Whether the block `data` starts is one the client already holds text of.
     fn holds(&self, data: &BTreeMap<String, Value>, kind: &'static str) -> bool {
-        Delivery::live_key(data, kind).is_ok_and(|key| self.delivery.holds_text(&key))
+        Delivery::live_key(data, kind).is_ok_and(|key| self.live.delivery.holds_text(&key))
     }
 
     /// Before settling from history, read the frames the new stream already
@@ -64,13 +64,13 @@ impl PromptEvents {
                 | "session.execution.interrupted"
                 | "session.execution.failed" => return,
                 "session.status" if is_attempt_retry(event.data()) => {
-                    self.delivery.witness_retry();
+                    self.live.delivery.witness_retry();
                 }
                 "session.text.started" if self.holds(event.data(), "agent_message_chunk") => {
-                    self.delivery.witness_retry();
+                    self.live.delivery.witness_retry();
                 }
                 "session.reasoning.started" if self.holds(event.data(), "agent_thought_chunk") => {
-                    self.delivery.witness_retry();
+                    self.live.delivery.witness_retry();
                 }
                 _ => {}
             }
@@ -102,7 +102,7 @@ impl PromptEvents {
                         && event.data().get("inputID").and_then(Value::as_str) == next_user =>
                 {
                     if pending_status_retry {
-                        self.delivery.witness_retry();
+                        self.live.delivery.witness_retry();
                     }
                     return;
                 }
@@ -117,10 +117,10 @@ impl PromptEvents {
                     pending_status_retry = true;
                 }
                 "session.text.started" if self.holds(event.data(), "agent_message_chunk") => {
-                    self.delivery.witness_retry();
+                    self.live.delivery.witness_retry();
                 }
                 "session.reasoning.started" if self.holds(event.data(), "agent_thought_chunk") => {
-                    self.delivery.witness_retry();
+                    self.live.delivery.witness_retry();
                 }
                 _ => {}
             }

@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use grapt_client::api::route;
 use grapt_client::contract::{Operation, PermissionOperation};
 use grapt_client::wire::{PermissionWireId, Spelled};
+use grapt_types::SessionId;
 use http::StatusCode;
 use serde_json::{json, Value};
 
@@ -12,6 +13,8 @@ use super::{
     permission_id, remote, tool_kind, PromotionState, PromptEvents, ToolState,
     CANCELLED_PERMISSION_GRACE,
 };
+use crate::acp::client_slot::ClientSlot;
+use crate::acp::peer::Peer;
 use crate::acp::session_state::AttachedSession;
 use crate::acp::turns::Turn;
 use crate::acp::{AcpService, RpcFault};
@@ -53,7 +56,7 @@ impl PromptEvents {
         for (id, data) in pending {
             self.asked.insert(id.clone());
             service
-                .permission(state, &id, &data, &self.tools, &mut self.turn)
+                .permission(state, &id, &data, &self.live.tools, &mut self.turn)
                 .await?;
         }
         Ok(None)
@@ -79,7 +82,7 @@ impl PromptEvents {
             if let PromotionState::Superseded(next_user) =
                 service.promotion_state(state, input).await?
             {
-                self.delivery.gap();
+                self.live.delivery.gap();
                 self.witness_queued_superseded(state, next_user.as_deref(), events)
                     .await;
                 return self
@@ -90,7 +93,7 @@ impl PromptEvents {
         }
         self.asked.insert(request.clone());
         service
-            .permission(state, &request, data, &self.tools, &mut self.turn)
+            .permission(state, &request, data, &self.live.tools, &mut self.turn)
             .await?;
         Ok(None)
     }
@@ -105,7 +108,7 @@ fn foreign_source(data: &BTreeMap<String, Value>, input: &str) -> bool {
 
 impl AcpService {
     /// The Session's pending permission requests, by id.
-    async fn pending_requests(
+    pub(super) async fn pending_requests(
         &self,
         state: &AttachedSession,
     ) -> Result<Vec<(PermissionWireId, BTreeMap<String, Value>)>, RpcFault> {
@@ -146,20 +149,93 @@ impl AcpService {
         tools: &BTreeMap<String, ToolState>,
         turn: &mut Turn,
     ) -> Result<(), RpcFault> {
-        let call = data
-            .get("source")
-            .and_then(|value| value.get("callID"))
-            .and_then(Value::as_str)
-            .unwrap_or(request.spelled());
+        let ask = Ask {
+            peer: self.peer()?,
+            client: self.client(),
+            session: &state.id,
+        };
+        let tool = tools.get(asking_call(data, request));
+        ask.put(request, data, tool, turn.cancelled()).await
+    }
+
+    /// Cancel a form its turn waits for. False when the service did not
+    /// confirm it is settled, so its turn still waits.
+    pub(super) async fn settle_form(
+        &self,
+        state: &AttachedSession,
+        data: &BTreeMap<String, Value>,
+    ) -> bool {
+        let Some(form) = data.get("form") else {
+            return true;
+        };
+        // One its turn does not wait for is another window's to answer.
+        if form.pointer("/metadata/delivery").and_then(Value::as_str) == Some("async") {
+            return true;
+        }
+        let Some(form) = form.get("id").and_then(Value::as_str) else {
+            return true;
+        };
+        let request = route::form(form)
+            .and_then(|form| route::form_cancel(&state.id, &form))
+            .and_then(|request| route::json(request, &json!({})));
+        match request {
+            Ok(request) => match self.client().send_wire_empty(&request).await {
+                Ok(()) => true,
+                // Another window settled it first.
+                Err(error) => error.refused_status() == Some(StatusCode::CONFLICT),
+            },
+            Err(_) => false,
+        }
+    }
+
+    pub(super) async fn cancel_form(
+        &self,
+        state: &AttachedSession,
+        data: &BTreeMap<String, Value>,
+    ) {
+        if !self.settle_form(state, data).await {
+            let _interrupt = self.client().interrupt(&state.id).await;
+        }
+    }
+}
+
+/// The tool call a permission request is about, or the request itself.
+pub(super) fn asking_call<'a>(
+    data: &'a BTreeMap<String, Value>,
+    request: &'a PermissionWireId,
+) -> &'a str {
+    data.get("source")
+        .and_then(|value| value.get("callID"))
+        .and_then(Value::as_str)
+        .unwrap_or(request.spelled())
+}
+
+/// Where a permission request is put, and its answer sent.
+pub(super) struct Ask<'a> {
+    pub(super) peer: &'a Peer,
+    pub(super) client: &'a ClientSlot,
+    pub(super) session: &'a SessionId,
+}
+
+impl Ask<'_> {
+    /// Put `request` to the client and reply as it decides. Once `cancelled`
+    /// resolves, the client has [`CANCELLED_PERMISSION_GRACE`] left to answer.
+    pub(super) async fn put(
+        self,
+        request: &PermissionWireId,
+        data: &BTreeMap<String, Value>,
+        tool: Option<&ToolState>,
+        cancelled: impl std::future::Future<Output = ()>,
+    ) -> Result<(), RpcFault> {
+        let call = asking_call(data, request);
         let action = data.get("action").and_then(Value::as_str).unwrap_or("tool");
-        let tool = tools.get(call);
         let name = tool.map(|value| value.name.as_str()).unwrap_or(action);
         let result = self
-            .peer()?
+            .peer
             .request_until(
                 "session/request_permission",
                 json!({
-                    "sessionId": state.id.as_str(),
+                    "sessionId": self.session.as_str(),
                     "toolCall": {
                         "toolCallId": call,
                         "title": name,
@@ -175,7 +251,7 @@ impl AcpService {
                     ],
                 }),
                 async {
-                    turn.cancelled().await;
+                    cancelled.await;
                     tokio::time::sleep(CANCELLED_PERMISSION_GRACE).await;
                 },
             )
@@ -196,42 +272,16 @@ impl AcpService {
             .unwrap_or("reject")
             .to_owned();
         let request = route::json(
-            route::permission_reply(&state.id, request).map_err(remote)?,
+            route::permission_reply(self.session, request).map_err(remote)?,
             &json!({"reply": reply}),
         )
         .map_err(remote)?;
-        match self.client().send_wire_empty(&request).await {
+        match self.client.send_wire_empty(&request).await {
             Ok(()) => Ok(()),
             // Settled elsewhere first (a cancel's interrupt, another
             // approver): the reply has nothing left to decide.
             Err(error) if error.refused_status() == Some(StatusCode::CONFLICT) => Ok(()),
             Err(error) => Err(remote(error)),
-        }
-    }
-
-    pub(super) async fn cancel_form(
-        &self,
-        state: &AttachedSession,
-        data: &BTreeMap<String, Value>,
-    ) {
-        let Some(form) = data.get("form") else {
-            return;
-        };
-        // One its turn does not wait for is another window's to answer.
-        if form.pointer("/metadata/delivery").and_then(Value::as_str) == Some("async") {
-            return;
-        }
-        if let Some(form) = form.get("id").and_then(Value::as_str) {
-            let result = match route::form(form)
-                .and_then(|form| route::form_cancel(&state.id, &form))
-                .and_then(|request| route::json(request, &json!({})))
-            {
-                Ok(request) => self.client().send_wire_empty(&request).await,
-                Err(error) => Err(error),
-            };
-            if result.is_err() {
-                let _interrupt = self.client().interrupt(&state.id).await;
-            }
         }
     }
 }

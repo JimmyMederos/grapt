@@ -143,6 +143,19 @@ pub(super) fn failure_stop(error_type: Option<&str>) -> Option<&'static str> {
     }
 }
 
+/// Whether `row` opens a turn: a user's input, or a wake. Mail and other
+/// synthetic inputs continue the turn they join.
+pub(in crate::acp) fn opens_turn(row: &Value) -> bool {
+    match row.get("type").and_then(Value::as_str) {
+        Some("user") => true,
+        Some("synthetic") => row
+            .get("id")
+            .and_then(Value::as_str)
+            .is_some_and(grapt_types::inbox::is_wake_input),
+        Some(_) | None => false,
+    }
+}
+
 /// The newest page of `state`'s durable history, newest first.
 pub(in crate::acp) fn newest_history(state: &AttachedSession) -> Result<WireRequest, RpcFault> {
     Ok(route::history(&state.id)

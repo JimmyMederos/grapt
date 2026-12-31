@@ -15,6 +15,7 @@ use tokio::time::Instant;
 
 use crate::client::AdvisoryStream;
 use crate::{ApiClient, ApiClientError, CliLimits, CommandFailure};
+use grapt_client::api::SessionActivity;
 
 /// Minimum interval between repeated failed reconnect attempts so a down or
 /// misconfigured service cannot be relaunched back-to-back in a tight loop.
@@ -280,11 +281,19 @@ impl ClientSlot {
             .await
     }
 
-    /// Whether `session` runs a turn. One parked on a background command does
-    /// not: its prompt was answered. Pure read-only status probe: also
+    /// Whether `session` runs a turn.
+    pub(crate) async fn session_active(&self, session: &SessionId) -> Result<bool, ApiClientError> {
+        Ok(self.running_turn(session).await?.is_some())
+    }
+
+    /// The turn `session` runs. One parked on a background command runs none:
+    /// its prompt was answered. Pure read-only status probe: also
     /// reconnects when `send_wire_resilient` reports `TransportStalled` against
     /// a departed service.
-    pub(crate) async fn session_active(&self, session: &SessionId) -> Result<bool, ApiClientError> {
+    pub(crate) async fn running_turn(
+        &self,
+        session: &SessionId,
+    ) -> Result<Option<SessionActivity>, ApiClientError> {
         let activity = self
             .call_with(
                 ReconnectMode::EnsureRunning,
@@ -292,7 +301,7 @@ impl ClientSlot {
                 |client| async move { client.session_activity(session).await },
             )
             .await?;
-        Ok(activity.is_some_and(|activity| !activity.parked))
+        Ok(activity.filter(|activity| !activity.parked))
     }
 }
 

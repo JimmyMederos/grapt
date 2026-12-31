@@ -7,23 +7,23 @@ use serde_json::{json, Value};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, DuplexStream};
 
-const WINDOW: &str = "GET /api/event?session=ses_1";
+pub(super) const WINDOW: &str = "GET /api/event?session=ses_1";
 /// A request the test sends itself once the client should hold no window.
 const SENTINEL: &str = "/fixture/windows-released";
-const BOUND: Duration = Duration::from_secs(10);
+pub(super) const BOUND: Duration = Duration::from_secs(10);
 
 /// A served ACP connection; `created` is its `session/new` reply.
-struct Acp {
-    endpoint: String,
-    server: tokio::task::JoinHandle<TestResult<Vec<String>>>,
+pub(super) struct Acp {
+    pub(super) endpoint: String,
+    pub(super) server: tokio::task::JoinHandle<TestResult<Vec<String>>>,
     task: tokio::task::JoinHandle<Result<(), AcpConnectionError>>,
-    input: DuplexStream,
-    output: BufReader<DuplexStream>,
+    pub(super) input: DuplexStream,
+    pub(super) output: BufReader<DuplexStream>,
     created: Value,
 }
 
 impl Acp {
-    async fn call(&mut self, id: i64, method: &str, params: Value) -> TestResult<Value> {
+    pub(super) async fn call(&mut self, id: i64, method: &str, params: Value) -> TestResult<Value> {
         let request = json!({"jsonrpc":"2.0","id":id,"method":method,"params":params});
         write_rpc(&mut self.input, request).await?;
         tokio::time::timeout(BOUND, read_rpc_response(&mut self.output, id)).await?
@@ -90,7 +90,7 @@ async fn acp_refuses_to_attach_a_session_whose_window_is_refused() -> TestResult
 
 /// Ask the server, after everything the client did, to confirm that every
 /// window it opened has closed; then return what it served.
-async fn released(
+pub(super) async fn released(
     endpoint: &str,
     server: tokio::task::JoinHandle<TestResult<Vec<String>>>,
 ) -> TestResult<Vec<String>> {
@@ -119,22 +119,31 @@ async fn every_request(
 
 /// Serve ACP, initialize it and ask for `ses_1`, scripting `after` for what
 /// the test does next.
-async fn start(root: &Scratch, after: Vec<Script>) -> TestResult<Acp> {
+pub(super) async fn start(root: &Scratch, after: Vec<Script>) -> TestResult<Acp> {
+    start_buffered(root, after, 65_536).await
+}
+
+/// [`start`] for a client that takes in `buffer` bytes before it reads.
+pub(super) async fn start_buffered(
+    root: &Scratch,
+    after: Vec<Script>,
+    buffer: usize,
+) -> TestResult<Acp> {
     let cwd = root.path().to_string_lossy().replace('\\', "/");
     let mut scripts = session_scripts(&cwd);
     scripts.extend(after);
-    let mut acp = connect(scripts).await?;
+    let mut acp = connect(scripts, buffer).await?;
     acp.created = acp
         .call(2, "session/new", json!({"cwd":cwd,"mcpServers":[]}))
         .await?;
     Ok(acp)
 }
 
-async fn connect(mut scripts: Vec<Script>) -> TestResult<Acp> {
+async fn connect(mut scripts: Vec<Script>, buffer: usize) -> TestResult<Acp> {
     scripts.push(Script::status("GET", SENTINEL, 204).require_windows_closed());
     let (endpoint, server) = spawn_server(scripts).await?;
     let (stdin, input) = tokio::io::duplex(65_536);
-    let (stdout, client_output) = tokio::io::duplex(65_536);
+    let (stdout, client_output) = tokio::io::duplex(buffer);
     let (client, stderr) = (client(&endpoint)?, tokio::io::sink());
     let limits = CliLimits::production();
     let serving = serve_acp(client, stdin, stdout, stderr, limits);
@@ -277,7 +286,7 @@ async fn fork_failures_roll_back_only_the_child_and_release_its_claim() -> TestR
             Script::status("DELETE", "/api/session/ses_child?if_unmodified=1", 204)
                 .require_windows_closed(),
         );
-        let mut acp = connect(scripts).await?;
+        let mut acp = connect(scripts, 65_536).await?;
         let reply = acp
             .call(
                 2,
@@ -346,7 +355,7 @@ async fn a_prompt_after_a_lost_window_restores_its_mcp_servers_first() -> TestRe
         replaced_mcp("ses_1", servers),
         Script::json("POST", prompts, 400, r#"{"error":"refused"}"#),
     ]);
-    let mut acp = connect(scripts).await?;
+    let mut acp = connect(scripts, 65_536).await?;
     let tools = json!([{"name":"tools","command":"runner","args":[],"env":[]}]);
     let created = acp
         .call(2, "session/new", json!({"cwd":cwd,"mcpServers":tools}))

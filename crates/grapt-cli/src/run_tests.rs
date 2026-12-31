@@ -238,6 +238,7 @@ fn retry_context_requires_a_provider_failure_and_ends_on_progress(
             parked: false,
             command_running: false,
             provider_waiting: true,
+            woken_by: None,
         };
         assert!(bound.observe_activity(&wait, false));
         let detail = bound.last_provider_retry.as_deref().unwrap_or_default();

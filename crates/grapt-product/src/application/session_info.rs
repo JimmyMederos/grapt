@@ -45,7 +45,7 @@ pub(crate) fn lookup(
 impl ApplicationRead<'_, '_> {
     pub(crate) fn active_session_response(
         &self,
-        include_provider_waiting: bool,
+        fields: grapt_api::wire::ActiveFields,
     ) -> Result<grapt_api::wire::SessionActiveResponseDto, SessionInfoError> {
         let (app, inbox) = (self.app(), self.inbox());
         let connection = inbox.store().connection();
@@ -57,15 +57,25 @@ impl ApplicationRead<'_, '_> {
             .active_executions()
             .iter()
             .map(|(session, execution)| {
-                let row = app.executor.active_state_row(
+                let mut row = app.executor.active_state_row(
                     connection,
                     session,
                     execution,
-                    include_provider_waiting,
+                    fields.provider_waiting,
                 );
-                (session.as_str().to_owned(), row)
+                // An absent opener says that no result opened the turn, so one
+                // that could not be read refuses the whole answer: its reader
+                // asks again rather than leave the turn.
+                if fields.woken_by {
+                    let opener = grapt_session::inbox::Inbox::woken_by_within(connection, session)
+                        .map_err(Box::new)?;
+                    if let Some(input) = opener {
+                        row["wokenBy"] = json!(input.as_str());
+                    }
+                }
+                Ok((session.as_str().to_owned(), row))
             })
-            .collect();
+            .collect::<Result<_, SessionInfoError>>()?;
         for session in &parked {
             // No turn runs, so the row names no execution.
             data.entry(session.as_str().to_owned()).or_insert_with(|| {

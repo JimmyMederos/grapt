@@ -2245,7 +2245,7 @@ fn duplex_tool_opening() -> [serde_json::Value; 3] {
     ]
 }
 
-fn duplex_durable(
+pub(super) fn duplex_durable(
     kind: &str,
     id: &str,
     session_id: &str,

@@ -56,6 +56,7 @@ mod schema;
 mod seat_mail;
 mod shell_delivery;
 mod synthetic;
+mod woken_turn;
 
 pub use acceptance::InputAcceptance;
 pub use compaction::{
@@ -438,7 +439,7 @@ impl<S: InboxStore> Inbox<S> {
         request: AdmitRequest<'_>,
         options: UserInputOptions<'_>,
     ) -> Result<AdmitOutcome, InboxError> {
-        question_identity::refuse_reserved(request.input)?;
+        question_identity::refuse_background(request.input)?;
         let metadata = options.metadata()?;
         let wake = if request.resume {
             WakeDisposition::WakeAdvised

@@ -23,14 +23,13 @@ fn assert_wire(ep: &Endpoint, count: usize, prov: &str, tier: Option<&str>) -> V
     let auth = format!("Bearer {acct}-placeholder");
     let reqs: Vec<_> = ep.requests.try_iter().collect();
     assert_eq!(reqs.len(), count, "{reqs:?}");
-    let cache = reqs
-        .first()
-        .map_or(Value::Null, |(_, b)| b["prompt_cache_key"].clone());
+    let key = |b: &Value| b["prompt_cache_key"].clone();
+    let cache = reqs.first().map_or(Value::Null, |(_, b)| key(b));
     for (head, body) in reqs {
         assert_eq!(head.uri.path(), path);
         assert_eq!(head.headers["authorization"], auth.as_str());
         assert_eq!(body["model"], model);
-        assert_eq!(body["prompt_cache_key"], cache);
+        assert_eq!(key(&body), cache);
         assert_eq!(body.get("service_tier"), tier.map(Value::from).as_ref());
     }
     cache
@@ -93,9 +92,7 @@ fn provider_fallback_respects_attempt_budget_model_compaction_and_partial_output
         let mut rows = Vec::new();
         for line in out.lines() {
             let v: Value = serde_json::from_str(line)?;
-            if let Some(arr) = v["data"].as_array() {
-                rows.extend(arr.iter().cloned());
-            }
+            rows.extend(v["data"].as_array().into_iter().flatten().cloned());
         }
         let ans = rows.iter().rfind(|r| r["type"] == "assistant");
         if partial {

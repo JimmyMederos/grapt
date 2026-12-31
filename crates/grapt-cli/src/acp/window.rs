@@ -10,18 +10,30 @@
 //! idle window is lent to it and closed. An attached Session costs one event
 //! stream whether it is idle or prompting: idle windows that fill the
 //! service's stream capacity cannot leave an attached Session unpromptable.
+//!
+//! The service may wake an idle Session for a background result, so the idle
+//! window's events are read by a [`Follow`]er, which shows such a turn to the
+//! client. While one runs, a prompt that borrows the window is handed its open
+//! stream as well: the turn's approver never leaves it, and none of its events
+//! are lost. A prompt hands its own stream back the same way.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
 use grapt_types::SessionId;
+use serde_json::Value;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
+use tokio::time::Instant;
 
 use super::client_slot::ClientSlot;
 use super::peer::Peer;
 use super::session_state::RegisteredMcp;
+use crate::client::AdvisoryStream;
+use crate::AdvisoryEvent;
 
 /// The first wait before reopening a window that ended, doubled after each
 /// failed reopen up to [`MAX_REOPEN_WAIT`]: well inside the service's grace,
@@ -30,6 +42,118 @@ const FIRST_REOPEN_WAIT: Duration = Duration::from_millis(250);
 const MAX_REOPEN_WAIT: Duration = Duration::from_secs(5);
 /// How long a prompt waits for the idle window it borrows to close.
 const LEND_WAIT: Duration = Duration::from_secs(2);
+
+/// How long a borrowed window finishes the event it is showing; what it cuts
+/// off then is recovered from history. Well inside [`LEND_WAIT`].
+const YIELD_WAIT: Duration = Duration::from_secs(1);
+
+/// When durable truth that is still owed is looked for again: at once after a
+/// failure it would fail the same way.
+#[derive(Debug)]
+pub(super) struct Again {
+    wait: Duration,
+    at: Option<Instant>,
+}
+
+impl Default for Again {
+    fn default() -> Self {
+        Self {
+            wait: FIRST_REOPEN_WAIT,
+            at: None,
+        }
+    }
+}
+
+impl Again {
+    /// Resolves once the next look is due, and never while nothing is owed.
+    /// Dropped before that, it goes on from where it was when next called.
+    pub(super) async fn due(&mut self, owes: bool) {
+        if !owes {
+            *self = Self::default();
+            return std::future::pending().await;
+        }
+        let wait = self.wait;
+        tokio::time::sleep_until(*self.at.get_or_insert_with(|| Instant::now() + wait)).await;
+        self.at = None;
+        self.wait = (wait * 2).min(MAX_REOPEN_WAIT);
+    }
+}
+
+pub(super) type Seen<'a> = Pin<Box<dyn Future<Output = ()> + Send + 'a>>;
+
+/// Shows the client the turns a Session was woken for, from the events of
+/// whichever stream holds its window.
+pub(super) trait Follow: Send + Sync {
+    fn see<'a>(&'a mut self, event: &'a AdvisoryEvent) -> Seen<'a>;
+    /// Whether a woken turn is running or may be about to, as far as the
+    /// events seen tell: none that follow may be missed.
+    fn following(&self) -> bool;
+    /// Events were lost: durable truth is read before the next one is shown.
+    fn missed(&mut self);
+    /// A window with nothing to follow closed. What runs until the next one
+    /// opens is looked for only once something shows that a turn did.
+    fn window_closed(&mut self);
+    /// Read the durable truth still owed for events that were missed, if any.
+    /// An `idle` window, with no prompt about to run, looks for all of them.
+    fn reconcile(&mut self, idle: bool) -> Seen<'_>;
+    /// Whether that truth is still owed.
+    fn owes(&self) -> bool;
+    /// This client's prompt `input` takes the run: show what the turns before
+    /// it are still owed and leave them. `rows` is history's newest page.
+    fn settle<'a>(&'a mut self, input: &'a str, rows: &'a [Value]) -> Seen<'a>;
+    /// This client's own prompt `input` ended, so what the Session runs next
+    /// without another prompt goes on from it.
+    fn prompted(&mut self, input: &str);
+}
+
+/// Makes the follower of one Session's window.
+pub(super) type Followers = Arc<dyn Fn(&SessionId) -> Box<dyn Follow> + Send + Sync>;
+
+/// What a window's holders hand each other: who follows its woken turns, and
+/// the open stream while its events must not be missed.
+#[derive(Default)]
+struct Carry {
+    stream: Option<AdvisoryStream>,
+    follower: Option<Box<dyn Follow>>,
+}
+
+/// Where a [`Carry`] waits between holders. Closed for good with its holder,
+/// so a stream handed over late cannot outlive the window it holds.
+struct Baton(watch::Sender<(bool, Carry)>);
+
+impl Default for Baton {
+    fn default() -> Self {
+        Self(watch::Sender::new((false, Carry::default())))
+    }
+}
+
+impl Baton {
+    /// A holder that was handed no follower leaves whatever waits here.
+    fn put(&self, carry: Carry) {
+        self.0.send_modify(|(closed, waiting)| {
+            if !*closed && carry.follower.is_some() {
+                *waiting = carry;
+            }
+        });
+    }
+
+    fn take(&self) -> Carry {
+        let mut taken = Carry::default();
+        self.0
+            .send_modify(|(_, waiting)| std::mem::swap(waiting, &mut taken));
+        taken
+    }
+
+    fn close(&self) {
+        self.0.send_replace((true, Carry::default()));
+    }
+}
+
+impl std::fmt::Debug for Baton {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("Baton").finish_non_exhaustive()
+    }
+}
 
 /// Where one Session's window stands.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -69,10 +193,11 @@ struct Holder {
     revoked: watch::Sender<bool>,
 }
 
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Default, Clone)]
 struct Loans {
     lent: usize,
     connected: usize,
+    baton: Arc<Baton>,
 }
 
 impl Claim {
@@ -94,6 +219,7 @@ impl Claim {
 impl Holder {
     fn stop(self) -> JoinHandle<()> {
         self.revoked.send_replace(true);
+        self.loans.borrow().baton.close();
         self.task.abort();
         self.task
     }
@@ -103,7 +229,7 @@ impl Holder {
     }
 
     fn lease_live(&self) -> bool {
-        let loans = *self.loans.borrow();
+        let loans = self.loans.borrow();
         match *self.lease.borrow() {
             Lease::Held => loans.lent == 0,
             Lease::Borrowed => loans.connected > 0,
@@ -122,10 +248,28 @@ struct Holders {
 }
 
 /// One held window per attached Session; dropping it releases them all.
-#[derive(Debug, Default)]
-pub(super) struct Windows(Mutex<Holders>);
+#[derive(Default)]
+pub(super) struct Windows {
+    holders: Mutex<Holders>,
+    followers: OnceLock<Followers>,
+}
+
+impl std::fmt::Debug for Windows {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Windows")
+            .field("holders", &self.holders)
+            .finish_non_exhaustive()
+    }
+}
 
 impl Windows {
+    /// Show what idle windows read through `followers`. Without one, idle
+    /// windows discard their events.
+    pub(super) fn follow_with(&self, followers: Followers) {
+        let _first = self.followers.set(followers);
+    }
+
     /// Claim a window on `session`. A window this connection already keeps
     /// for it is shared, never replaced, so a second attach cannot drop a
     /// healthy lease.
@@ -137,8 +281,19 @@ impl Windows {
         session: &SessionId,
     ) -> Claim {
         self.hold_with(session, |lease, lent| {
-            let session = session.clone();
-            tokio::spawn(keep(clients, peer, registered, session, lease, lent))
+            let keeper = Keeper {
+                clients,
+                peer,
+                registered,
+                session: session.clone(),
+                lease,
+                lent,
+                carry: Carry {
+                    stream: None,
+                    follower: self.followers.get().map(|follower| follower(session)),
+                },
+            };
+            tokio::spawn(keeper.keep())
         })
     }
 
@@ -263,7 +418,7 @@ impl Windows {
         &self,
         session: &SessionId,
     ) -> Result<Option<Lending>, super::RpcFault> {
-        let (lending, mut lease) = {
+        let (mut lending, mut lease) = {
             let holders = self.lock();
             let Some(holder) = holders
                 .by_session
@@ -278,6 +433,7 @@ impl Windows {
                     loans: holder.loans.clone(),
                     revoked: holder.revoked.subscribe(),
                     connected: false,
+                    carry: Carry::default(),
                 },
                 holder.lease.clone(),
             )
@@ -287,7 +443,10 @@ impl Windows {
             biased;
             () = lending.wait_revoked() => Ok(None),
             result = tokio::time::timeout(LEND_WAIT, closed) => match result {
-                Ok(Ok(_)) => Ok(Some(lending)),
+                Ok(Ok(_)) => {
+                    lending.receive();
+                    Ok(Some(lending))
+                }
                 Ok(Err(_)) => Ok(None),
                 Err(_) => Err(super::RpcFault::internal("idle session window did not yield within 2s")),
             },
@@ -307,7 +466,7 @@ impl Windows {
     }
 
     fn lock(&self) -> MutexGuard<'_, Holders> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.holders.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -318,14 +477,78 @@ impl Drop for Windows {
 }
 
 /// One prompt's loan of a Session's window; dropping it returns the window.
-#[derive(Debug)]
 pub(super) struct Lending {
     loans: watch::Sender<Loans>,
     revoked: watch::Receiver<bool>,
     connected: bool,
+    carry: Carry,
 }
 
 impl Lending {
+    /// Take what the idle window left: its stream only while a woken turn
+    /// needs it, so any other prompt still runs on one stream.
+    fn receive(&mut self) {
+        self.carry = self.loans.borrow().baton.take();
+        if let Some(follower) = &mut self.carry.follower {
+            if self.carry.stream.is_none() || !follower.following() {
+                self.carry.stream = None;
+                follower.window_closed();
+            }
+        }
+    }
+
+    /// Who follows the Session's woken turns, once the idle window has let go
+    /// of them: one still opening may be a moment behind the loan.
+    pub(super) fn follower(&mut self) -> Option<&mut (dyn Follow + 'static)> {
+        if self.carry.follower.is_none() {
+            self.receive();
+        }
+        self.carry.follower.as_deref_mut()
+    }
+
+    /// [`Follow::see`] while the prompt's stream holds the window.
+    pub(super) async fn see(&mut self, event: &AdvisoryEvent) {
+        if let Some(follower) = self.follower() {
+            follower.see(event).await;
+        }
+    }
+
+    /// [`Follow::missed`] while the prompt's stream holds the window.
+    pub(super) fn missed(&mut self) {
+        if let Some(follower) = self.follower() {
+            follower.missed();
+        }
+    }
+
+    /// [`Follow::reconcile`] while the prompt's stream holds the window.
+    pub(super) async fn reconcile(&mut self) {
+        if let Some(follower) = self.follower() {
+            follower.reconcile(false).await;
+        }
+    }
+
+    /// [`Follow::owes`] while the prompt's stream holds the window.
+    pub(super) fn owes(&mut self) -> bool {
+        self.follower().is_some_and(|follower| follower.owes())
+    }
+
+    /// [`Follow::settle`] while the prompt's stream holds the window.
+    pub(super) async fn settle(&mut self, input: &str, rows: &[Value]) {
+        if let Some(follower) = self.follower() {
+            follower.settle(input, rows).await;
+        }
+    }
+
+    /// The idle window's open stream, if a woken turn was running on it.
+    pub(super) fn take_stream(&mut self) -> Option<AdvisoryStream> {
+        self.carry.stream.take()
+    }
+
+    /// Leave `stream` to the idle window that takes over from here.
+    pub(super) fn hand_back(&mut self, stream: AdvisoryStream) {
+        self.carry.stream = Some(stream);
+    }
+
     pub(super) fn confirm_connected(&mut self) {
         if !self.connected && !self.is_revoked() {
             self.connected = true;
@@ -354,88 +577,195 @@ impl Lending {
 impl Drop for Lending {
     fn drop(&mut self) {
         self.mark_disconnected();
-        self.loans.send_modify(|loans| loans.lent -= 1);
+        let mut carry = std::mem::take(&mut self.carry);
+        if let (None, Some(follower)) = (&carry.stream, &mut carry.follower) {
+            follower.missed();
+        }
+        self.loans.send_modify(|loans| {
+            loans.baton.put(carry);
+            loans.lent -= 1;
+        });
     }
 }
 
-/// Keep `session`'s window open, reading and discarding its events so the
-/// service never drops it as a stalled subscriber, and reopen it whenever it
-/// ends, publishing each change on `lease`. Each loss and each refused reopen
-/// is named once per outage. No idle window is kept while a prompt borrows it.
-async fn keep(
+/// Why one hold of the window ended.
+enum Ended {
+    /// A prompt borrowed the window, or gave it back meanwhile.
+    Lent,
+    Lost(String),
+    /// Nobody holds the Session any more.
+    Released,
+}
+
+/// Keeps `session`'s window open while no prompt borrows it.
+struct Keeper {
     clients: Arc<ClientSlot>,
     peer: Peer,
     registered: Arc<RegisteredMcp>,
     session: SessionId,
     lease: watch::Sender<Lease>,
-    mut lent: watch::Receiver<Loans>,
-) {
-    let mut wait = FIRST_REOPEN_WAIT;
-    let mut reported = false;
-    loop {
-        let loans = *lent.borrow_and_update();
-        if loans.lent > 0 {
-            lease.send_replace(if loans.connected > 0 {
-                Lease::Borrowed
-            } else {
-                Lease::Lending
-            });
-            if lent.changed().await.is_err() {
-                return;
-            }
-            continue;
-        }
-        if matches!(*lease.borrow(), Lease::Borrowed | Lease::Held) {
-            lease.send_replace(Lease::Lending);
-        }
-        let lost = tokio::select! {
-            changed = lent.changed() => {
-                if changed.is_err() {
+    lent: watch::Receiver<Loans>,
+    carry: Carry,
+}
+
+impl Keeper {
+    /// Read the window's events so the service never drops it as a stalled
+    /// subscriber, and reopen it whenever it ends, publishing each change on
+    /// `lease`. Each loss and each refused reopen is named once per outage. No
+    /// idle window is kept while a prompt borrows it.
+    async fn keep(mut self) {
+        let mut wait = FIRST_REOPEN_WAIT;
+        let mut reported = false;
+        loop {
+            let loans = self.lent.borrow_and_update().clone();
+            if loans.lent > 0 {
+                if self.carry.follower.is_some() {
+                    loans.baton.put(std::mem::take(&mut self.carry));
+                }
+                self.lease.send_replace(if loans.connected > 0 {
+                    Lease::Borrowed
+                } else {
+                    Lease::Lending
+                });
+                if self.lent.changed().await.is_err() {
                     return;
                 }
                 continue;
             }
-            lost = hold_once(&clients, &session, &lease, &mut wait, &mut reported) => lost,
-        };
-        if !reported {
-            reported = true;
-            peer.diagnostic(format!("ACP window on session {session} {lost}; retrying"));
+            if self.carry.follower.is_none() {
+                self.carry = loans.baton.take();
+            }
+            if self.carry.stream.is_none()
+                && matches!(*self.lease.borrow(), Lease::Borrowed | Lease::Held)
+            {
+                self.lease.send_replace(Lease::Lending);
+            }
+            let lost = match self.hold_once(&mut wait, &mut reported).await {
+                Ended::Lost(lost) => lost,
+                Ended::Lent => continue,
+                Ended::Released => return,
+            };
+            let first = !std::mem::replace(&mut reported, true);
+            if first {
+                self.peer.diagnostic(format!(
+                    "ACP window on session {} {lost}; retrying",
+                    self.session
+                ));
+            }
+            self.registered.forget(&self.session).await;
+            self.lease.send_replace(Lease::Lost(lost));
+            // A woken turn has no approver until the window is back.
+            if first && self.following() {
+                continue;
+            }
+            tokio::select! {
+                changed = self.lent.changed() => {
+                    if changed.is_err() {
+                        return;
+                    }
+                }
+                () = tokio::time::sleep(wait) => wait = (wait * 2).min(MAX_REOPEN_WAIT),
+            }
         }
-        registered.forget(&session).await;
-        lease.send_replace(Lease::Lost(lost));
-        tokio::select! {
-            changed = lent.changed() => {
-                if changed.is_err() {
-                    return;
+    }
+
+    fn following(&self) -> bool {
+        let follower = self.carry.follower.as_ref();
+        follower.is_some_and(|follower| follower.following())
+    }
+
+    /// Open the window, unless a prompt handed its stream back, and read it
+    /// until it ends or a prompt borrows it.
+    async fn hold_once(&mut self, wait: &mut Duration, reported: &mut bool) -> Ended {
+        let handed = self.carry.stream.take();
+        let connected = handed.is_none();
+        let mut stream = match handed {
+            Some(stream) => stream,
+            None => {
+                let opened = tokio::select! {
+                    changed = self.lent.changed() => return moved(changed.is_ok()),
+                    opened = self.clients.session_window(&self.session) => opened,
+                };
+                match opened {
+                    Ok(stream) => stream,
+                    Err(error) => return Ended::Lost(format!("could not open ({error})")),
                 }
             }
-            () = tokio::time::sleep(wait) => wait = (wait * 2).min(MAX_REOPEN_WAIT),
+        };
+        self.lease.send_replace(Lease::Held);
+        // A new stream says that it is connected. One handed back may have
+        // nothing more to say of what its last holder missed.
+        if !connected {
+            if let Some(held) = self.attend(None).await {
+                return self.yielded(held, stream);
+            }
         }
+        let mut again = Again::default();
+        loop {
+            let owes = self.carry.follower.as_ref().is_some_and(|f| f.owes());
+            let next = tokio::select! {
+                biased;
+                changed = self.lent.changed() => return self.yielded(changed.is_ok(), stream),
+                next = stream.next() => next.map(Some),
+                () = again.due(owes) => Ok(None),
+            };
+            let event = match next {
+                Ok(event) => event,
+                Err(error) => {
+                    if let Some(follower) = &mut self.carry.follower {
+                        follower.missed();
+                    }
+                    return Ended::Lost(format!("ended ({error})"));
+                }
+            };
+            if event.is_some() {
+                *wait = FIRST_REOPEN_WAIT;
+                *reported = false;
+            }
+            if let Some(held) = self.attend(event.as_ref()).await {
+                return self.yielded(held, stream);
+            }
+        }
+    }
+
+    /// Let the follower see `event`, or without one read what it still owes.
+    /// Once the window is wanted it has [`YIELD_WAIT`] to finish, and then the
+    /// answer is whether anybody still holds the Session.
+    async fn attend(&mut self, event: Option<&AdvisoryEvent>) -> Option<bool> {
+        let follower = self.carry.follower.as_mut()?;
+        let (held, finished) = {
+            let mut seen = match event {
+                Some(event) => follower.see(event),
+                None => follower.reconcile(true),
+            };
+            tokio::select! {
+                biased;
+                () = &mut seen => return None,
+                changed = self.lent.changed() => (
+                    changed.is_ok(),
+                    tokio::time::timeout(YIELD_WAIT, seen).await.is_ok(),
+                ),
+            }
+        };
+        if !finished {
+            follower.missed();
+        }
+        Some(held)
+    }
+
+    /// The window is wanted: its stream goes along only while a woken turn
+    /// runs on it.
+    fn yielded(&mut self, held: bool, stream: AdvisoryStream) -> Ended {
+        self.carry.stream = self.following().then_some(stream);
+        moved(held)
     }
 }
 
-/// Open `session`'s window once and read it until it ends; returns why the
-/// window was lost.
-async fn hold_once(
-    clients: &ClientSlot,
-    session: &SessionId,
-    lease: &watch::Sender<Lease>,
-    wait: &mut Duration,
-    reported: &mut bool,
-) -> String {
-    match clients.session_window(session).await {
-        Ok(mut stream) => {
-            lease.send_replace(Lease::Held);
-            let ended = loop {
-                if let Err(error) = stream.next().await {
-                    break error;
-                }
-                *wait = FIRST_REOPEN_WAIT;
-                *reported = false;
-            };
-            format!("ended ({ended})")
-        }
-        Err(error) => format!("could not open ({error})"),
+fn moved(held: bool) -> Ended {
+    if held {
+        Ended::Lent
+    } else {
+        Ended::Released
     }
 }
 

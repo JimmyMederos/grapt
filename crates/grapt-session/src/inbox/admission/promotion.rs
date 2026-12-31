@@ -4,7 +4,7 @@
 use grapt_store::{
     AggregateId, AppendInput, Appended, EventStore, GovernedTransaction, HeldWriters,
 };
-use grapt_types::{DeliveryMode, EventId, EventVersion, MessageId, SessionId};
+use grapt_types::{DeliveryMode, EventId, EventVersion, MessageId, SessionId, TurnOwner};
 use rusqlite::OptionalExtension as _;
 use serde_json::json;
 
@@ -172,6 +172,17 @@ impl Inbox {
         }
         Ok(true)
     }
+
+    /// The background result that opened the turn `session` runs, while no
+    /// visible user input has joined it.
+    pub fn woken_by_within(
+        connection: &rusqlite::Connection,
+        session: &SessionId,
+    ) -> Result<Option<MessageId>, InboxError> {
+        let visibility =
+            grapt_store::history_visibility::HistoryVisibility::read(connection, session)?;
+        super::woken_turn::turn_opener(connection, session, i64::MAX, &visibility.sql("seq"))
+    }
 }
 
 impl<S: InboxStore> Inbox<S> {
@@ -268,14 +279,15 @@ impl<S: InboxStore> Inbox<S> {
         })
     }
 
-    /// The visible promoted user input that owns approvals during `input`'s
-    /// turn: `input` itself when it is a user input, or the latest visible
-    /// promoted user input before `input` when `input` is synthetic.
-    pub fn approval_owner_input(
+    /// Who owns approvals during `input`'s turn: `input` itself when it is a
+    /// user input, or the latest visible promoted user input before `input`
+    /// when `input` is synthetic, and then whether a background result opened
+    /// that turn.
+    pub fn approval_owner(
         &self,
         session: &SessionId,
         input: &MessageId,
-    ) -> Result<Option<MessageId>, InboxError> {
+    ) -> Result<TurnOwner, InboxError> {
         let (kind, seq): (String, i64) = self.store.connection().query_row(
             "SELECT type, seq
              FROM session_message
@@ -298,7 +310,7 @@ impl<S: InboxStore> Inbox<S> {
             });
         }
         if kind == "user" {
-            return Ok(Some(input.clone()));
+            return Ok(Some(input.clone()).into());
         }
         let visible = visibility.sql("seq");
         let sql = format!(
@@ -313,7 +325,7 @@ impl<S: InboxStore> Inbox<S> {
                 row.get(0)
             })
             .optional()?;
-        owner
+        let owner = owner
             .map(|raw| {
                 raw.parse::<MessageId>()
                     .map_err(|_| InboxError::Corruption {
@@ -321,7 +333,17 @@ impl<S: InboxStore> Inbox<S> {
                         reason: format!("owning user message id {raw:?} is invalid"),
                     })
             })
-            .transpose()
+            .transpose()?;
+        Ok(TurnOwner {
+            input: owner,
+            woken: super::woken_turn::turn_opener(
+                self.store.connection(),
+                session,
+                i64::MAX,
+                &visible,
+            )?
+            .is_some(),
+        })
     }
 
     /// Promote every eligible pending input at this boundary. Each iteration

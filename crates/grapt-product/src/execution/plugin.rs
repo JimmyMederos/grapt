@@ -1,6 +1,8 @@
 use grapt_api::SealedPrincipal;
 use grapt_runtime::BoundedToolInput;
-use grapt_types::{AgentId, IdAuthority, MessageId, SessionId, ToolCallId, ToolTerminalOutcome};
+use grapt_types::{
+    AgentId, IdAuthority, MessageId, SessionId, ToolCallId, ToolTerminalOutcome, TurnOwner,
+};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -167,7 +169,7 @@ impl LiveExecutor {
         root: std::path::PathBuf,
         record: grapt_session::SessionRecord,
         (session, message, agent, principal): OutsideTurnScope,
-        approval_input: Option<MessageId>,
+        approval_owner: TurnOwner,
     ) -> Result<crate::tools::PermissionToolRunner, PluginEffectError> {
         let hooks = self.plugin_hooks(&root, &message)?;
         let policy = self.plugin_policy(&record)?;
@@ -177,7 +179,7 @@ impl LiveExecutor {
             .permission_runner(ToolRunnerContext {
                 root,
                 session,
-                approval_input,
+                approval_owner,
                 message,
                 agent,
                 principal,
@@ -209,8 +211,8 @@ impl LiveExecutor {
         let input = BoundedToolInput::new(serde_json::to_vec(&payload)?)?;
         let call =
             ToolCallId::new(format!("call_{}", self.ids.mint().as_str())).ok_or(invalid_call_id)?;
-        let approval_input = self.approval_owner(&scope.0, &scope.1).await?;
-        let runner = self.outside_turn_runner(root, record, scope, approval_input)?;
+        let owner = self.approval_owner(&scope.0, &scope.1).await?;
+        let runner = self.outside_turn_runner(root, record, scope, owner)?;
         Ok(runner
             .run_plugin_host_effect(call, tool.to_owned(), input)
             .await)
@@ -326,17 +328,17 @@ impl LiveExecutor {
         &self,
         session: &SessionId,
         message: &MessageId,
-    ) -> Result<Option<MessageId>, PluginEffectError> {
+    ) -> Result<TurnOwner, PluginEffectError> {
         let (session_id, message_id) = (session.clone(), message.clone());
         Ok(self
             .location
             .access
             .read(
-                move |inbox| match inbox.approval_owner_input(&session_id, &message_id) {
+                move |inbox| match inbox.approval_owner(&session_id, &message_id) {
                     Ok(owner) => Ok(owner),
                     Err(grapt_session::inbox::InboxError::Sqlite(
                         rusqlite::Error::QueryReturnedNoRows,
-                    )) => Ok(Some(message_id)),
+                    )) => Ok(Some(message_id).into()),
                     Err(error) => Err(error),
                 },
             )

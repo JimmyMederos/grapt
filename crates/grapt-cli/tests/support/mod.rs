@@ -197,24 +197,24 @@ pub(super) async fn spawn_server(
         let mut held_streams: Vec<tokio::net::TcpStream> = Vec::new();
         // Session windows are held as the service holds them, unscripted.
         let mut windows: Vec<tokio::net::TcpStream> = Vec::new();
-        let mut deferred: Option<(usize, std::sync::Arc<tokio::sync::Notify>, String)> = None;
+        // Floods, each released in turn.
+        let mut deferred: std::collections::VecDeque<(usize, Arc<Notify>, String)> =
+            std::collections::VecDeque::new();
         let mut minted = None;
         while remaining.iter().any(|script| !script.optional) {
-            let (mut stream, _) = if let Some((index, signal, body)) = deferred.take() {
+            let mut stream = loop {
+                let Some((index, signal, body)) = deferred.front() else {
+                    break listener.accept().await?.0;
+                };
                 tokio::select! {
-                    accepted = listener.accept() => {
-                        deferred = Some((index, signal.clone(), body));
-                        accepted?
-                    }
-                    _ = signal.notified() => {
-                        held_streams[index].write_all(
+                    accepted = listener.accept() => break accepted?.0,
+                    () = signal.notified() => {
+                        held_streams[*index].write_all(
                             format!("{:x}\r\n{}\r\n", body.len(), body).as_bytes()
                         ).await?;
-                        listener.accept().await?
+                        deferred.pop_front();
                     }
                 }
-            } else {
-                listener.accept().await?
             };
             let request = read_request(&mut stream).await?;
             let Some((method, path)) = request_line(&request)? else {
@@ -267,10 +267,7 @@ pub(super) async fn spawn_server(
             }
             if script.open_sse_chunks.is_some() {
                 if let Some((signal, body)) = script.deferred_sse {
-                    if deferred.is_some() {
-                        return Err("fixture supports only one deferred flood".into());
-                    }
-                    deferred = Some((held_streams.len(), signal, body));
+                    deferred.push_back((held_streams.len(), signal, body));
                 }
                 held_streams.push(stream);
             }

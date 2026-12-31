@@ -34,15 +34,16 @@ impl AcpService {
         };
         let input = snapshot.get("input").cloned().unwrap_or_else(|| json!({}));
         if !delivery.call_sent(call) {
-            self.update(
-                state,
-                json!({
-                    "sessionUpdate":"tool_call", "toolCallId":call,
-                    "title":name, "kind":tool_kind(name), "status":"pending", "rawInput":input,
-                }),
-            )
-            .await?;
-            delivery.record_call(call)?;
+            let call_update = self
+                .ready(
+                    state,
+                    json!({
+                        "sessionUpdate":"tool_call", "toolCallId":call,
+                        "title":name, "kind":tool_kind(name), "status":"pending", "rawInput":input,
+                    }),
+                )
+                .await?;
+            delivery.send_call(call, call_update.send()).await?;
         }
         if status == "completed" && delivery.claim_sync(call)? {
             let data = std::collections::BTreeMap::from([(
@@ -62,19 +63,19 @@ impl AcpService {
                 .unwrap_or("Tool failed");
             content.push(json!({"type":"content", "content":{"type":"text", "text":error}}));
         }
-        self.update(
-            state,
-            json!({
-                "sessionUpdate":"tool_call_update", "toolCallId":call,
-                "title":name, "kind":tool_kind(name), "status":status,
-                "content":content, "rawInput":input,
-                "rawOutput":if status == "failed" {
-                    json!({"error":snapshot.pointer("/error/message")})
-                } else { json!({"metadata":snapshot.get("metadata")}) },
-            }),
-        )
-        .await?;
-        delivery.record_terminal(call)?;
-        Ok(())
+        let outcome = self
+            .ready(
+                state,
+                json!({
+                    "sessionUpdate":"tool_call_update", "toolCallId":call,
+                    "title":name, "kind":tool_kind(name), "status":status,
+                    "content":content, "rawInput":input,
+                    "rawOutput":if status == "failed" {
+                        json!({"error":snapshot.pointer("/error/message")})
+                    } else { json!({"metadata":snapshot.get("metadata")}) },
+                }),
+            )
+            .await?;
+        delivery.send_terminal(call, outcome.send()).await
     }
 }

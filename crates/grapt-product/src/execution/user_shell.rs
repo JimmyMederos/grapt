@@ -54,12 +54,12 @@ impl LiveExecutor {
         let input = BoundedToolInput::new(input).map_err(PluginEffectError::from)?;
         let call = ToolCallId::new(format!("call_{}", self.ids.mint().as_str()))
             .ok_or(UserShellError::CallId)?;
-        let approval_input = Some(message.clone());
+        let approval_owner = Some(message.clone()).into();
         let runner = self.outside_turn_runner(
             root,
             record,
             (session, message, agent, principal),
-            approval_input,
+            approval_owner,
         )?;
         match runner.run_user_shell(call, input, cancellation).await {
             ToolTerminalOutcome::Completed { output: None } => Ok(result(String::new())),

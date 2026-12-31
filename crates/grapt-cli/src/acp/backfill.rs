@@ -10,7 +10,9 @@
 use serde_json::{json, Value};
 
 use super::delivery::Delivery;
-use super::events::{newest_history, remote, settle_page, SettlePage, MAX_SETTLE_PAGES};
+use super::events::{
+    newest_history, opens_turn, remote, settle_page, SettlePage, MAX_SETTLE_PAGES,
+};
 use super::prompt_rows::PromptRows;
 use super::session_state::AttachedSession;
 use super::{AcpService, RpcFault};
@@ -74,24 +76,16 @@ impl AcpService {
                             // The retry started while the stream was rebinding,
                             // so its restart was never seen live.
                             Err(_) if delivery.retry_witnessed() => {
-                                delivery.restart_text(&key);
-                                self.restarted(state, kind, message).await?;
+                                self.restart_text(state, &key, delivery).await?;
                                 0
                             }
                             Err(fault) => return Err(fault),
                         };
                         for text in chunks(&text[sent..]) {
-                            delivery
-                                .send_text(
-                                    key.clone(),
-                                    &text,
-                                    self.update(
-                                        state,
-                                        json!({"sessionUpdate": kind, "messageId": message,
-                                    "content": {"type": "text", "text": text}}),
-                                    ),
-                                )
-                                .await?;
+                            let owed = json!({"sessionUpdate": kind, "messageId": message,
+                                "content": {"type": "text", "text": text}});
+                            let owed = self.ready(state, owed).await?;
+                            delivery.send_text(key.clone(), &text, owed.send()).await?;
                         }
                     }
                     Some("tool") => self.recover_tool(state, part, delivery).await?,
@@ -165,11 +159,9 @@ impl AcpService {
 const OWED_CHUNK_BYTES: usize = 128 * 1_024;
 
 /// The rows of this prompt's own turn, newest first: those older than any
-/// later user input, whose turn a later prompt owns; and whether one did.
+/// later input that opened a turn of its own; and whether one did.
 fn own_turn(mut rows: Vec<Value>) -> (Vec<Value>, Option<Option<String>>) {
-    let later = rows
-        .iter()
-        .rposition(|row| row.get("type").and_then(Value::as_str) == Some("user"));
+    let later = rows.iter().rposition(opens_turn);
     let superseded = later.map(|idx| {
         rows[idx]
             .get("id")

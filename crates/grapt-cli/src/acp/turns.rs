@@ -9,6 +9,11 @@
 //! Session, so a turn whose input is still queued behind that client's run
 //! withdraws its input instead of stopping the run, and a turn that never
 //! submitted has nothing to stop.
+//!
+//! Between prompts the Session may run a turn the service woke it for. That
+//! turn is nobody's prompt, so while this client follows one a cancel stops it
+//! too, by the wake's own input: once a prompt joins its run, that input owns
+//! nothing and the stop changes nothing.
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -32,6 +37,8 @@ pub(super) struct PromptGate {
     /// How the latest stop of the running turn's own input settled, so a
     /// turn waiting on its input learns whether the service confirmed it.
     stops: watch::Sender<Option<StopOutcome>>,
+    /// The wake whose turn this client is being shown.
+    woken: watch::Sender<Option<String>>,
 }
 
 /// How a stop of the running turn's own input settled.
@@ -53,6 +60,7 @@ impl Default for PromptGate {
             generation: watch::Sender::new(0),
             admitted: watch::Sender::new(None),
             stops: watch::Sender::new(None),
+            woken: watch::Sender::new(None),
         }
     }
 }
@@ -99,6 +107,21 @@ impl PromptIntent {
 
     fn is_cancelled(&self) -> bool {
         *self.cancel.borrow() != self.registered
+    }
+
+    /// Resolves once a cancel after this registration arrives.
+    pub(super) fn cancel_signal(&self) -> impl Future<Output = ()> + Send + 'static {
+        let mut cancel = self.cancel.clone();
+        let registered = self.registered;
+        async move {
+            if cancel
+                .wait_for(|generation| *generation != registered)
+                .await
+                .is_err()
+            {
+                std::future::pending::<()>().await;
+            }
+        }
     }
 }
 
@@ -150,16 +173,7 @@ impl Turn {
     /// Resolves once the client cancels this turn, and immediately on every
     /// later call: a turn cancelled once stays cancelled.
     pub(super) async fn cancelled(&mut self) {
-        let registered = self.intent.registered;
-        if self
-            .intent
-            .cancel
-            .wait_for(|generation| *generation != registered)
-            .await
-            .is_err()
-        {
-            std::future::pending::<()>().await;
-        }
+        self.cancel_signal().await;
     }
 
     /// Whether the client has cancelled this turn.
@@ -175,17 +189,7 @@ impl Turn {
     /// [`Self::cancelled`] without borrowing the turn mutably, so a
     /// submission in progress can stop waiting the moment a cancel lands.
     pub(super) fn cancel_signal(&self) -> impl Future<Output = ()> + Send + 'static {
-        let mut cancel = self.intent.cancel.clone();
-        let registered = self.intent.registered;
-        async move {
-            if cancel
-                .wait_for(|generation| *generation != registered)
-                .await
-                .is_err()
-            {
-                std::future::pending::<()>().await;
-            }
-        }
+        self.intent.cancel_signal()
     }
 
     /// What a detach that ends this turn may report about its prompt.
@@ -272,8 +276,19 @@ impl PromptGate {
             .send_modify(|value| *value = value.wrapping_add(1));
     }
 
+    /// Follow `wake`'s turn, or none: what a cancel stops between prompts.
+    pub(super) fn follow(&self, wake: Option<String>) {
+        self.woken.send_replace(wake);
+    }
+
+    /// The wake whose turn this client is being shown.
+    pub(super) fn woken(&self) -> Option<String> {
+        self.woken.borrow().clone()
+    }
+
     /// Mark every earlier intent at dispatch and reserve any interrupt before
-    /// returning its I/O to the caller.
+    /// returning its I/O to the caller. The running turn's own input is
+    /// stopped; without one, the woken turn followed when the cancel came.
     pub(super) fn cancel<E, F>(
         self: Arc<Self>,
         stop: impl FnOnce(String) -> F,
@@ -284,9 +299,10 @@ impl PromptGate {
         self.cancel_registered();
         let interrupt = Arc::clone(&self.interrupt).try_lock_owned().ok()?;
         let running = self.turn.try_lock().is_err();
-        running.then_some(async move {
+        let woken = self.woken();
+        (running || woken.is_some()).then_some(async move {
             let _interrupt = interrupt;
-            self.stop_own_input(stop).await.map(|_| ())
+            self.stop_own_or(woken, stop).await.map(|_| ())
         })
     }
 
@@ -312,9 +328,25 @@ impl PromptGate {
     where
         F: Future<Output = Result<(), E>>,
     {
+        self.stop_own_or(None, stop).await
+    }
+
+    /// [`Self::stop_own_input`], or the turn `woken` opened when no turn of
+    /// this client's holds an input.
+    async fn stop_own_or<E, F>(
+        &self,
+        woken: Option<String>,
+        stop: impl FnOnce(String) -> F,
+    ) -> Result<bool, E>
+    where
+        F: Future<Output = Result<(), E>>,
+    {
         let _admission = self.reserve_admission().await;
         let Some(input) = self.admitted.send_replace(None) else {
-            return Ok(false);
+            let Some(woken) = woken else {
+                return Ok(false);
+            };
+            return stop(woken).await.map(|()| true);
         };
         if let Err(error) = stop(input.clone()).await {
             // Unanswered: a later cancel or close may still stop it.
@@ -570,6 +602,56 @@ mod tests {
         assert!(
             turn.submit(async {}).await.is_none(),
             "a cancelled turn submitted after observing its cancel"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_cancel_between_prompts_stops_the_woken_turn_it_found_and_no_later_prompt() {
+        let gate = Arc::new(PromptGate::default());
+        gate.follow(Some("msg_wake".to_owned()));
+        let waiting = Arc::clone(&gate).register().cancel_signal();
+        let (named, mut stopping) = tokio::sync::mpsc::unbounded_channel();
+        let release = Arc::new(tokio::sync::Notify::new());
+        let held = Arc::clone(&release);
+        let Some(interrupt) = Arc::clone(&gate).cancel(move |input| async move {
+            let _sent = named.send(input);
+            held.notified().await;
+            Ok::<(), ()>(())
+        }) else {
+            panic!("a woken turn must be interrupted");
+        };
+        assert!(
+            tokio::time::timeout(Duration::from_secs(1), waiting)
+                .await
+                .is_ok(),
+            "the woken turn's permission wait missed the cancel"
+        );
+        assert!(
+            Arc::clone(&gate).cancel(answered).is_none(),
+            "a second cancel shares the stop in flight"
+        );
+        let later = Arc::clone(&gate).register().begin();
+        tokio::pin!(later);
+        let interrupt = tokio::spawn(interrupt);
+        assert_eq!(stopping.recv().await.as_deref(), Some("msg_wake"));
+        assert!(poll_fn(|cx| Poll::Ready(later.as_mut().poll(cx).is_pending())).await);
+        release.notify_one();
+        assert!(matches!(interrupt.await, Ok(Ok(()))));
+        let Some(turn) = later.await else {
+            panic!("the cancel took a prompt sent after it");
+        };
+        let sent = turn.submit_input("msg_later".to_owned(), async {}, |()| None);
+        assert!(sent.await.is_some() && !turn.is_cancelled());
+        assert_eq!(stopping.recv().await, None, "nothing else was stopped");
+        gate.follow(None);
+        assert!(
+            matches!(gate.stop_own_input(answered).await, Ok(true)),
+            "the later prompt is still its own to stop"
+        );
+        drop(turn);
+        assert!(
+            Arc::clone(&gate).cancel(answered).is_none(),
+            "a Session running nothing of this client's has nothing to stop"
         );
     }
 

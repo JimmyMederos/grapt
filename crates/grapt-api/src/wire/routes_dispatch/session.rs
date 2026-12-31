@@ -29,12 +29,8 @@ pub(super) async fn execute_session_lifecycle(
             Endpoint::SessionList.success_status(),
             session_list_error_response,
         ),
-        SessionRequest::Active {
-            include_provider_waiting,
-        } => json_or(
-            application
-                .session_active(principal, include_provider_waiting)
-                .await,
+        SessionRequest::Active(fields) => json_or(
+            application.session_active(principal, fields).await,
             Endpoint::SessionActive.success_status(),
             session_active_error_response,
         ),

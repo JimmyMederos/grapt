@@ -405,7 +405,17 @@ impl AcpService {
         let session = session_id(&params)?;
         self.require_session(&session).await?;
         let gate = self.prompt_gates.get(&session).await;
-        Ok(gate.cancel(move |input| async move { self.send_interrupt(&session, input).await }))
+        let woken = gate.woken();
+        Ok(gate.cancel(move |input| async move {
+            // A prompt still queued behind a woken turn is withdrawn, and the
+            // turn its client is being shown stops with it.
+            let behind = woken.filter(|woken| *woken != input);
+            let stopped = self.send_interrupt(&session, input).await;
+            match behind {
+                Some(woken) => stopped.and(self.send_interrupt(&session, woken).await),
+                None => stopped,
+            }
+        }))
     }
 
     /// Stop this client's own `input`: the service withdraws it while it is

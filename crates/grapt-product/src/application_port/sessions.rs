@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use grapt_api::wire::{
-    ApplicationFuture, CompactRequestDto, CompactResponseDto, InstructionEntryKeyDto,
+    ActiveFields, ApplicationFuture, CompactRequestDto, CompactResponseDto, InstructionEntryKeyDto,
     InstructionEntryListDto, InstructionEntryPutDto, InstructionInspectionDto, InterruptRequestDto,
     MessageListQueryDto, MessageListView, NoContent, PromptRequestDto, PromptResponseDto,
     SandboxWorktreeConfigRequestDto, SandboxWorktreeConfigResponseDto,
@@ -182,14 +182,14 @@ pub(super) fn session_list(
 
 pub(super) fn session_active(
     application: &ServerApplication,
-    include_provider_waiting: bool,
+    fields: ActiveFields,
 ) -> ApplicationFuture<SessionActiveResponseDto, SessionActiveApplicationError> {
     application.read_projection(
         // Both the projection's own refusal and the reader wait go through one
         // classifier, so a busy wait cannot become a bad request on either path.
         move |application| {
             application
-                .active_session_response(include_provider_waiting)
+                .active_session_response(fields)
                 .map_err(|detail| active_read_failure(&detail.to_string()))
         },
         |detail| active_read_failure(&detail),

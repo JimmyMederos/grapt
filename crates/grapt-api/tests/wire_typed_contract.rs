@@ -390,6 +390,24 @@ fn provider_waiting_is_optional_and_non_nullable() -> Result<(), serde_json::Err
 }
 
 #[test]
+fn woken_by_is_optional_and_a_message_id() -> Result<(), serde_json::Error> {
+    use grapt_api::wire::SessionActiveDto;
+    let row = serde_json::json!({"type":"running","wokenBy":"msg_shell_wake_1"});
+    let dto: SessionActiveDto = serde_json::from_value(row.clone())?;
+    let opener = dto.woken_by().as_present();
+    assert_eq!(
+        opener,
+        WireId::parse("msg_shell_wake_1".to_owned()).as_ref()
+    );
+    assert_eq!(serde_json::to_value(dto)?, row);
+    for refused in [Value::Null, true.into(), "ses_1".into()] {
+        let row = serde_json::json!({"type":"running","wokenBy":refused});
+        assert!(serde_json::from_value::<SessionActiveDto>(row).is_err());
+    }
+    Ok(())
+}
+
+#[test]
 fn request_presence_round_trips_absent_null_and_value_without_defaults() {
     let limits = production_limits();
     let absent: SessionCreateRequestDto = must(decode_request(b"{}", limits), "decode absence");

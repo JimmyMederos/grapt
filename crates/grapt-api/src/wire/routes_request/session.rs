@@ -5,8 +5,8 @@ use axum::http::Request;
 use axum::response::Response;
 
 use crate::wire::application::{
-    ApplicationRequest, FormRequest, PermissionRequest, SessionConfigRequest, SessionEditRequest,
-    SessionRequest, SessionTurnRequest,
+    ActiveFields, ApplicationRequest, FormRequest, PermissionRequest, SessionConfigRequest,
+    SessionEditRequest, SessionRequest, SessionTurnRequest,
 };
 use crate::wire::query::{self, QueryError};
 use crate::wire::request_body::{body, fork_body, image_prompt_body};
@@ -46,16 +46,20 @@ pub(super) async fn decode_session_config(
         SessionConfigEndpoint::Active => no_query(raw_query)
             .map(|()| {
                 // Legacy clients reject unknown fields in this closed response.
-                let include_provider_waiting = request
-                    .headers()
-                    .get_all("x-grapt-active-capabilities")
+                let mut fields = ActiveFields::default();
+                let asked = request.headers().get_all("x-grapt-active-capabilities");
+                for token in asked
                     .iter()
                     .filter_map(|value| value.to_str().ok())
                     .flat_map(|value| value.split(','))
-                    .any(|token| token.trim() == "provider-waiting");
-                ApplicationRequest::Session(SessionRequest::Active {
-                    include_provider_waiting,
-                })
+                {
+                    match token.trim() {
+                        "provider-waiting" => fields.provider_waiting = true,
+                        "woken-by" => fields.woken_by = true,
+                        _ => {}
+                    }
+                }
+                ApplicationRequest::Session(SessionRequest::Active(fields))
             })
             .map_err(query_error_response),
         SessionConfigEndpoint::Create => {

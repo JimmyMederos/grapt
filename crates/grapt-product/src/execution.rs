@@ -22,7 +22,7 @@ use grapt_store::artifact::FilesystemArtifactStore;
 use grapt_store::{AttemptRecordCeiling, OsRandomIds, SystemClock};
 use grapt_types::{
     AgentId, ClockAuthority, ContentKind, EventId, ExecutionId, IdAuthority, LocationId, MessageId,
-    PhysicalAttemptId, ProviderId, ResolvedModelTarget, SessionId, StepNumber,
+    PhysicalAttemptId, ProviderId, ResolvedModelTarget, SessionId, StepNumber, TurnOwner,
 };
 
 #[cfg(test)]
