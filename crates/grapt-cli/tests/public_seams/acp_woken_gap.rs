@@ -598,6 +598,108 @@ async fn an_ended_turn_is_not_shown_with_the_output_of_the_next() -> TestResult 
     Ok(())
 }
 
+/// While the window is gone a result's record joins the followed turn, which
+/// then ends, and another client's prompt follows. That prompt hides the
+/// record from the first look at history, but the record is still this turn's:
+/// all of the turn is shown. In the second case a wake came after the prompt,
+/// and a record that opens yet another turn arrives during recovery: that
+/// turn's text is left for its own events to show.
+#[tokio::test]
+async fn a_later_prompt_does_not_hide_the_end_of_the_turn_before_it() -> TestResult {
+    let (wake, record) = ("msg_question_wake_2", "msg_shell_result_2");
+    for successor in [false, true] {
+        let root = Scratch::new("acp-woken-hidden")?;
+        let mut rows = vec![
+            json!({"type":"user","id":"msg_other"}),
+            answer("msg_2", "final"),
+            synthetic(RECORD),
+            answer("msg_1", "working, done"),
+            synthetic(WAKE),
+        ];
+        let (placed, settled) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+        let late = promoted(20, record) + &text(22, "msg_4", "next") + &succeeded(24);
+        let mut after = vec![
+            ending_window(promoted(1, WAKE) + &text(3, "msg_1", "working")),
+            kind(WAKE, "synthetic"),
+            history(json!([])),
+            window(String::new()).defer_sse(placed.clone(), late),
+        ];
+        let mut expected = vec!["working", ", done", "final"];
+        if successor {
+            rows.splice(0..0, [answer("msg_3", "later"), synthetic(wake)]);
+            after.extend([history(json!(rows)), idle()]);
+            rows.splice(0..0, [answer("msg_4", "ne"), synthetic(record)]);
+            after.extend([
+                history(json!(rows)),
+                history(json!(rows)).signal_response(placed),
+                kind(record, "synthetic"),
+                history(json!([])).signal_response(settled.clone()),
+            ]);
+            expected.extend(["later", "next"]);
+        } else {
+            after.extend([
+                history(json!(rows)),
+                running(None),
+                history(json!(rows)).signal_response(settled.clone()),
+            ]);
+        }
+        let mut acp = start(&root, after).await?;
+        let mut seen = Vec::new();
+        for _ in &expected {
+            seen.push(frame(&mut acp).await?);
+        }
+        assert_eq!(texts(&seen), expected, "{seen:?}");
+        answered(&settled).await?;
+        assert_eq!(so_far(&mut acp).await?, Vec::<Value>::new());
+        close(acp).await?;
+    }
+    Ok(())
+}
+
+/// Two turns nobody saw are shown from history, and only then do their own
+/// events arrive. Neither is opened again, the earlier one no more than the
+/// last: nothing is shown twice, and a cancel has nothing to stop.
+#[tokio::test]
+async fn late_events_of_recovered_turns_open_none_of_them_again() -> TestResult {
+    let root = Scratch::new("acp-woken-late")?;
+    let (second, third) = ("msg_question_wake_2", "msg_agent_result_wake_3");
+    let rows = json!([
+        answer("msg_3", "third"),
+        synthetic(third),
+        answer("msg_2", "second"),
+        synthetic(second),
+        answer("msg_1", "first"),
+        synthetic(WAKE),
+    ]);
+    let late = promoted(6, second)
+        + &text(8, "msg_2", "second")
+        + &succeeded(10)
+        + &promoted(11, third)
+        + &text(13, "msg_3", "third")
+        + &succeeded(15);
+    let placed = Arc::new(Notify::new());
+    let after = vec![
+        ending_window(promoted(1, WAKE) + &text(3, "msg_1", "first") + &succeeded(5)),
+        kind(WAKE, "synthetic"),
+        history(json!([])),
+        window(String::new()).defer_sse(placed.clone(), late),
+        history(rows.clone()),
+        idle(),
+        history(rows.clone()),
+        history(rows).signal_response(placed),
+    ];
+    let mut acp = start(&root, after).await?;
+    let mut seen = Vec::new();
+    for _ in 0..3 {
+        seen.push(frame(&mut acp).await?);
+    }
+    assert_eq!(texts(&seen), ["first", "second", "third"], "{seen:?}");
+    tokio::time::sleep(SETTLED).await;
+    cancel(&mut acp).await?;
+    assert_eq!(so_far(&mut acp).await?, Vec::<Value>::new());
+    close(acp).await
+}
+
 /// A prompt waits behind a turn whose events were lost, and the service
 /// cannot say at first what runs. Nothing more comes on either stream, as the
 /// turn waits for an approval: it is looked for again until it can be asked.

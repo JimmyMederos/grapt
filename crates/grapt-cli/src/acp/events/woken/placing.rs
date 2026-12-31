@@ -24,6 +24,8 @@ use crate::acp::{AcpService, RpcFault};
 /// History's rows after the last turn accounted for, newest first.
 #[derive(Default)]
 pub(super) struct Since {
+    /// The newest row there was, whether or not it is one of these.
+    newest: Option<String>,
     /// Each row's id, and whether it is a synthetic input.
     rows: Vec<(String, bool)>,
     /// Whether a user's input came as well: the rows are those after it.
@@ -40,6 +42,7 @@ impl Since {
             let Some(id) = row.get("id").and_then(Value::as_str) else {
                 continue;
             };
+            self.newest.get_or_insert_with(|| id.to_owned());
             if Some(id) == last {
                 self.met = true;
                 return true;
@@ -94,16 +97,22 @@ pub(super) struct Bounds<'a> {
 }
 
 impl Bounds<'_> {
-    /// Leave of `rows`, newest first, those before the next turn; `inputs`
-    /// are the ones the ended turn is known to have read.
-    pub(super) fn cut(&self, rows: &mut Vec<Value>, inputs: &[String]) {
-        let next = rows.iter().rposition(|row| {
-            let id = row.get("id").and_then(Value::as_str);
-            id.is_some_and(|id| {
-                Some(id) == self.next
-                    || (is_result_record(id)
-                        && !self.since.holds(id)
-                        && !inputs.iter().any(|input| input == id))
+    /// Leave of `rows`, those after `input` and newest first, the ones before
+    /// the next turn; `inputs` are what the ended turn is known to have read.
+    pub(super) fn cut(&self, rows: &mut Vec<Value>, input: &str, inputs: &[String]) {
+        let id = |row: &Value| row.get("id").and_then(Value::as_str).map(str::to_owned);
+        // How many of them came since. Without the newest row of then, which
+        // was a later turn's or a user's, they are all older than it.
+        let newest = self.since.newest.as_deref();
+        let came = match rows.iter().position(|row| id(row).as_deref() == newest) {
+            Some(position) => position,
+            None if newest.is_none_or(|newest| newest == input) => rows.len(),
+            None => 0,
+        };
+        let next = rows.iter().enumerate().rposition(|(position, row)| {
+            id(row).is_some_and(|id| {
+                Some(id.as_str()) == self.next
+                    || (position < came && is_result_record(&id) && !inputs.contains(&id))
             })
         });
         if let Some(next) = next {
@@ -431,7 +440,7 @@ impl Follower {
             return Ok(());
         };
         if let Some(bounds) = bounds {
-            bounds.cut(&mut rows, &[]);
+            bounds.cut(&mut rows, wake, &[]);
         }
         let Some((_, delivery)) = &mut self.recovering else {
             return Ok(());
@@ -445,6 +454,7 @@ impl Follower {
         }
         let sent = service.send_owed(state, &rows, delivery).await;
         self.recovering = None;
+        self.shown.insert(wake.to_owned());
         self.shown.extend(inputs(&rows));
         if let Err(fault) = sent {
             self.report(service, &fault);

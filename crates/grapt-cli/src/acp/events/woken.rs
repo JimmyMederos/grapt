@@ -229,7 +229,7 @@ impl Woken {
             }
             if let PromptRows::Rows(mut rows, _) = service.prompt_rows(&self.state, input).await? {
                 if let Some(bounds) = bounds {
-                    bounds.cut(&mut rows, &self.inputs);
+                    bounds.cut(&mut rows, input, &self.inputs);
                 }
                 service.send_owed(&self.state, &rows, delivery).await?;
                 shown.push(input.clone());
