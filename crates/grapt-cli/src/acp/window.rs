@@ -85,6 +85,12 @@ pub(super) type Seen<'a> = Pin<Box<dyn Future<Output = ()> + Send + 'a>>;
 /// whichever stream holds its window.
 pub(super) trait Follow: Send + Sync {
     fn see<'a>(&'a mut self, event: &'a AdvisoryEvent) -> Seen<'a>;
+    /// Background work `event` shows to have ended, which any stream that
+    /// holds the window tells of. [`Self::see`] does as much itself.
+    fn work<'a>(&'a mut self, event: &'a AdvisoryEvent) -> Seen<'a>;
+    /// Events were lost that only matter to background work: ask how that
+    /// stands. No woken turn is looked for.
+    fn recount(&mut self) -> Seen<'_>;
     /// Whether a woken turn is running or may be about to, as far as the
     /// events seen tell: none that follow may be missed.
     fn following(&self) -> bool;
@@ -96,7 +102,7 @@ pub(super) trait Follow: Send + Sync {
     /// Read the durable truth still owed for events that were missed, if any.
     /// An `idle` window, with no prompt about to run, looks for all of them.
     fn reconcile(&mut self, idle: bool) -> Seen<'_>;
-    /// Whether that truth is still owed.
+    /// Whether that truth is still owed, or something the client is to be told.
     fn owes(&self) -> bool;
     /// This client's prompt `input` takes the run: show what the turns before
     /// it are still owed and leave them. `rows` is history's newest page.
@@ -510,6 +516,20 @@ impl Lending {
     pub(super) async fn see(&mut self, event: &AdvisoryEvent) {
         if let Some(follower) = self.follower() {
             follower.see(event).await;
+        }
+    }
+
+    /// [`Follow::work`] while the prompt's stream holds the window.
+    pub(super) async fn work(&mut self, event: &AdvisoryEvent) {
+        if let Some(follower) = self.follower() {
+            follower.work(event).await;
+        }
+    }
+
+    /// [`Follow::recount`] while the prompt's stream holds the window.
+    pub(super) async fn recount(&mut self) {
+        if let Some(follower) = self.follower() {
+            follower.recount().await;
         }
     }
 

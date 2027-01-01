@@ -224,6 +224,11 @@ async fn acp_session_registration_is_live_and_deduplicated_per_session_config() 
             "_meta": {"grapt/mcpServers": {"scope": "session", "normalizedCwd": true}}
         })
     );
+    assert_eq!(
+        initialized["result"]["agentCapabilities"]["_meta"],
+        serde_json::json!({"grapt/backgroundEvents": {"version": 1, "notifications":
+            ["_grapt/background_turn_ended", "_grapt/background_work_ended"]}})
+    );
 
     let local = serde_json::json!({"name":"tools","command":"runner","args":["serve"],"env":[{"name":"TOKEN","value":"private"}]});
     let remote = serde_json::json!({"type":"http","name":"docs/api","url":"https://example.com/mcp","headers":[{"name":"Authorization","value":"Bearer private"}]});

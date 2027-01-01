@@ -12,6 +12,12 @@ const READ_CHUNK_BYTES: usize = 8_192;
 
 pub const ACP_PROTOCOL_VERSION: u64 = 1;
 
+/// The extension that tells of background turns and work: what it is called
+/// among either side's capabilities, and its notifications.
+pub(super) const BACKGROUND_EVENTS: &str = "grapt/backgroundEvents";
+pub(super) const BACKGROUND_TURN_ENDED: &str = "_grapt/background_turn_ended";
+pub(super) const BACKGROUND_WORK_ENDED: &str = "_grapt/background_work_ended";
+
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum RpcId {
     Signed(i64),

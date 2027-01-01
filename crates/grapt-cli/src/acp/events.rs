@@ -36,7 +36,7 @@ use records::{
     usage_value,
 };
 pub(super) use records::{
-    newest_history, opens_turn, remote, settle_page, SettlePage, MAX_SETTLE_PAGES,
+    newest_history, newest_of, opens_turn, remote, settle_page, SettlePage, MAX_SETTLE_PAGES,
 };
 
 /// Stream rebinds allowed in a row without an event for the prompt's
@@ -135,6 +135,8 @@ impl PromptEvents {
 
     /// After a rebind, leave the woken turns behind if this prompt's own turn
     /// began or it has its `outcome`, or place them again on the new stream.
+    /// Either way no helper's end is read from that stream before the service
+    /// was asked for them: the old one may have lost the end of its own run.
     async fn rejoin(
         &mut self,
         service: &AcpService,
@@ -145,7 +147,10 @@ impl PromptEvents {
     ) {
         if !(self.started || outcome) {
             lending.reconcile().await;
-        } else if lending.owes() {
+            return;
+        }
+        lending.recount().await;
+        if lending.owes() {
             let rows = service.newest_rows(state).await;
             lending.settle(input, &rows).await;
         }
@@ -459,7 +464,12 @@ impl AcpService {
                 }
                 Err(error) => return Err(remote(error)),
             };
-            if event.session_id() != Some(&state.id) {
+            // A turn this one waits behind is shown its own events below.
+            let own = event.session_id() == Some(&state.id);
+            if prompt.started || !own {
+                lending.work(&event).await;
+            }
+            if !own {
                 continue;
             }
             prompt.quiet_rebinds = 0;
@@ -681,11 +691,16 @@ impl AcpService {
         state: &AttachedSession,
         update: Value,
     ) -> Result<Ready<'_>, RpcFault> {
-        let peer = self.peer()?;
-        let update = super::tool_output::bounded(state.id.as_str(), update, peer.frame_limit())?;
+        let limit = self.peer()?.frame_limit();
+        let update = super::tool_output::bounded(state.id.as_str(), update, limit)?;
         let params = json!({"sessionId": state.id.as_str(), "update": update});
-        let slot = peer.reserve().await.map_err(undelivered)?;
+        let slot = self.room().await?;
         Ok(Ready { slot, params })
+    }
+
+    /// Room for one notification, once the writer has it.
+    async fn room(&self) -> Result<super::peer::Slot<'_>, RpcFault> {
+        self.peer()?.reserve().await.map_err(undelivered)
     }
 }
 

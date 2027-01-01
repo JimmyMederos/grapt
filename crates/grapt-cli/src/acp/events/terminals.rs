@@ -1,6 +1,8 @@
 //! Prompt completion from a live terminal or bounded durable history.
 use super::*;
+use grapt_types::attempt::ExecutionId;
 use grapt_types::inbox::is_wake_input;
+use grapt_types::SessionId;
 
 impl PromptEvents {
     /// Follow a `session.input.promoted` event for another input. Only a
@@ -60,7 +62,7 @@ impl PromptEvents {
         input: &str,
         events: &mut AdvisoryStream,
     ) -> Result<Value, RpcFault> {
-        let (rows, superseded) = match service.prompt_rows(state, input).await? {
+        let (rows, superseded) = match service.prompt_rows(&state.id, input).await? {
             PromptRows::Rows(rows, superseded) => (rows, superseded),
             PromptRows::Queued(id, text) => {
                 service.update(state, notice_update(&id, &text)).await?;
@@ -213,7 +215,7 @@ impl PromptEvents {
                     }
                     PromotionState::Active(_) | PromotionState::Queued => {
                         if let PromptRows::Rows(rows, superseded) =
-                            service.prompt_rows(state, input).await?
+                            service.prompt_rows(&state.id, input).await?
                         {
                             if rows_terminal(&rows) {
                                 self.adopted_execution = None;
@@ -332,6 +334,13 @@ impl AcpService {
         &self,
         state: &AttachedSession,
     ) -> Result<Option<Option<String>>, RpcFault> {
+        Ok(self.running_turns().await?.remove(state.id.as_str()))
+    }
+
+    /// The Sessions that run a turn, each with its execution id if reported.
+    /// An answer that is not wholly understood is none: what it leaves out may
+    /// run.
+    pub(super) async fn running_turns(&self) -> Result<BTreeMap<String, Option<String>>, RpcFault> {
         let response = self
             .client()
             .get_value(
@@ -339,23 +348,28 @@ impl AcpService {
             )
             .await
             .map_err(remote)?;
-        let Some(entry) = response
-            .get("data")
-            .and_then(|map| map.get(state.id.as_str()))
-        else {
-            return Ok(None);
-        };
-        if entry.get("executionID").is_some_and(Value::is_null) {
-            // Parked on a background command: no turn is running.
-            return Ok(None);
+        let malformed = || RpcFault::internal("active Sessions response is malformed");
+        let active = response.get("data").and_then(Value::as_object);
+        let mut running = BTreeMap::new();
+        for (session, entry) in active.ok_or_else(malformed)? {
+            let runs = entry.get("type").and_then(Value::as_str) == Some("running");
+            if !runs || session.parse::<SessionId>().is_err() {
+                return Err(malformed());
+            }
+            match entry.get("executionID") {
+                None => running.insert(session.clone(), None),
+                Some(Value::String(execution)) => {
+                    let execution = ExecutionId::new(execution.as_str()).ok_or_else(malformed)?;
+                    running.insert(session.clone(), Some(execution.as_str().to_owned()))
+                }
+                // Parked on a background command: no turn is running.
+                Some(Value::Null) => None,
+                Some(_) => return Err(malformed()),
+            };
         }
-        Ok(Some(
-            entry
-                .get("executionID")
-                .and_then(Value::as_str)
-                .map(str::to_owned),
-        ))
+        Ok(running)
     }
+
     pub(super) async fn terminal_response(
         &self,
         state: &AttachedSession,
@@ -400,7 +414,7 @@ impl AcpService {
         delivery: &mut crate::acp::delivery::Delivery,
         stopped: bool,
     ) -> Result<Value, RpcFault> {
-        let (rows, superseded) = match self.prompt_rows(state, input).await? {
+        let (rows, superseded) = match self.prompt_rows(&state.id, input).await? {
             PromptRows::Rows(rows, superseded) => (rows, superseded),
             PromptRows::Queued(id, text) => {
                 self.update(state, notice_update(&id, &text)).await?;

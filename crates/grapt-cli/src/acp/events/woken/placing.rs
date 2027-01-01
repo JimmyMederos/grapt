@@ -11,7 +11,8 @@ use grapt_client::wire::Spelled as _;
 use grapt_types::inbox::{is_result_record, is_wake_input};
 use serde_json::Value;
 
-use super::{asking_input, First, Follower};
+use super::notices::{End, Finished};
+use super::{asking_input, work, First, Follower};
 use crate::acp::delivery::Delivery;
 use crate::acp::events::records::{
     mcp_notice, newest_history, opens_turn, remote, MAX_SETTLE_PAGES,
@@ -32,6 +33,8 @@ pub(super) struct Since {
     user: bool,
     /// Whether the row they were to be read back to was found.
     met: bool,
+    /// The background work they say has ended, newest first.
+    finished: Vec<Finished>,
 }
 
 impl Since {
@@ -53,6 +56,7 @@ impl Since {
                 return true;
             }
             self.rows.push((id.to_owned(), kind == Some("synthetic")));
+            self.finished.extend(work::recorded(row));
             if last.is_none() && opens_turn(row) {
                 return true;
             }
@@ -65,13 +69,29 @@ impl Since {
     }
 
     /// Its synthetic inputs, newest first.
-    fn inputs(&self) -> impl DoubleEndedIterator<Item = &String> {
+    fn inputs(&self) -> impl DoubleEndedIterator<Item = &String> + Clone {
         let inputs = self.rows.iter().filter(|(_, input)| *input);
         inputs.map(|(id, _)| id)
     }
 
-    fn wakes(&self) -> impl DoubleEndedIterator<Item = &String> {
+    fn wakes(&self) -> impl DoubleEndedIterator<Item = &String> + Clone {
         self.inputs().filter(|input| is_wake_input(input))
+    }
+
+    /// What opened the turn that `wake` is in: the first of the results'
+    /// records right before it, if any. `last`, the row all of these follow,
+    /// may be that one.
+    fn opener<'a>(&'a self, wake: &'a str, last: Option<&'a str>) -> &'a str {
+        let mut opener = wake;
+        let from = self.rows.iter().skip_while(|(row, _)| row != wake);
+        for (row, input) in from.skip(1) {
+            if !(*input && is_result_record(row)) {
+                return opener;
+            }
+            opener = row;
+        }
+        last.filter(|last| self.met && is_result_record(last))
+            .unwrap_or(opener)
     }
 
     /// Whether nothing in it opened a turn, as far as it can tell.
@@ -118,6 +138,15 @@ impl Bounds<'_> {
         if let Some(next) = next {
             rows.drain(..=next);
         }
+    }
+}
+
+/// The end of a turn whose rows show none: `later` is the next input that
+/// opened one, and a user's took the turn over.
+pub(super) fn unanswered(later: Option<Option<String>>) -> End {
+    match later {
+        Some(input) if !input.as_deref().is_some_and(is_wake_input) => End::Answered,
+        Some(_) | None => End::Stopped,
     }
 }
 
@@ -278,6 +307,25 @@ impl Follower {
         Ok(())
     }
 
+    /// The input after which history is still to be accounted for: what the
+    /// followed turn read first, or the last one that was.
+    fn accounted(&self) -> Option<&String> {
+        let opened = self.turn.as_ref().and_then(|turn| turn.inputs.first());
+        opened.or(self.last.as_ref())
+    }
+
+    /// Settle which of two says that the followed turn is over. Its close
+    /// does, unless the oldest wake that `ended` with its opener is a part of
+    /// this turn that it was not seen to read: then showing that wake's turn
+    /// does. `opened` is what the followed turn read first.
+    fn share(&mut self, ended: Option<(&String, &str)>, opened: Option<&str>) {
+        let known = self.known;
+        if let Some(turn) = &mut self.turn {
+            turn.goes_on = known
+                && ended.is_some_and(|(wake, opener)| Some(opener) == opened && !turn.read(wake));
+        }
+    }
+
     /// Place the Session after events were lost.
     pub(super) async fn catch_up(&mut self, service: &AcpService) -> Result<(), RpcFault> {
         if let Some(turn) = &mut self.turn {
@@ -295,11 +343,12 @@ impl Follower {
             return Ok(());
         };
         let seen = self.following();
-        let opened = self.turn.as_ref().and_then(|turn| turn.inputs.first());
-        let last = opened.or(self.last.as_ref()).cloned();
+        let last = self.accounted().cloned();
         // History first: a wake in it that no longer runs has ended.
-        let since = service.turns_since(&state, last.as_deref()).await?;
+        let mut since = service.turns_since(&state, last.as_deref()).await?;
         let running = self.running(service).await?;
+        let owed = self.known || self.turn.as_ref().is_some_and(|turn| turn.whole);
+        self.recall(service, std::mem::take(&mut since.finished), owed);
         let by = opener(running.as_ref()).map(str::to_owned);
         // What the turn that runs has read since it was opened.
         let read = match &by {
@@ -324,12 +373,17 @@ impl Follower {
             next: by.as_deref().filter(|_| !goes_on),
             since: &since,
         };
-        if !goes_on {
-            self.close(service, Some(&bounds)).await;
-        }
         let ended = since
             .wakes()
-            .filter(|wake| by.as_ref() != Some(wake) && !read.contains(wake));
+            .filter(|wake| by.as_ref() != Some(wake) && !read.contains(wake))
+            .map(|wake| (wake, since.opener(wake, last.as_deref())));
+        if !goes_on {
+            self.share(ended.clone().next_back(), last.as_deref());
+            self.close(service, Some(&bounds)).await;
+        } else if let Some(turn) = &mut self.turn {
+            // A terminal read since was an earlier run's.
+            (turn.heard, turn.failure) = (None, None);
+        }
         self.recover(service, &state, ended, Some(&bounds)).await?;
         if let (None, Some(by)) = (&self.turn, &by) {
             // Its start is owed only if it was not there before this window.
@@ -381,45 +435,56 @@ impl Follower {
         if let Some(turn) = self.turn.as_mut().filter(|_| self.missed) {
             turn.live.delivery.gap();
         }
-        self.close(service, None).await;
-        if !(self.missed || self.unseen) {
-            return Ok(());
-        }
         let own = |row: &Value| row.get("id").and_then(Value::as_str) == Some(input);
-        let Some(position) = rows.iter().position(own) else {
+        let position = rows.iter().position(own);
+        let Some(position) = position.filter(|_| self.missed || self.unseen) else {
+            self.close(service, None).await;
             return Ok(());
         };
         let mut since = Since::default();
-        since.read(&rows[position..][1..], self.last.as_deref());
+        let last = self.accounted().cloned();
+        since.read(&rows[position..][1..], last.as_deref());
+        let finished = std::mem::take(&mut since.finished);
+        let ended = since
+            .wakes()
+            .map(|wake| (wake, since.opener(wake, last.as_deref())));
+        self.share(ended.clone().next_back(), last.as_deref());
+        self.close(service, None).await;
+        self.recall(service, finished, self.known);
         match self.attached(service).await {
-            Some(state) => self.recover(service, &state, since.wakes(), None).await,
+            Some(state) => self.recover(service, &state, ended, None).await,
             None => Ok(()),
         }
     }
 
-    /// Show the turns that `wakes`, newest first, opened and that ended while
-    /// nothing was seen. Without a turn before them to place them by, they may
-    /// have been shown before this window opened.
+    /// Show the turns of `wakes`, newest first and each with its opener, that
+    /// ended while nothing was seen. Without a turn before them to place them
+    /// by, they may have been shown before this window opened.
     async fn recover<'a>(
         &mut self,
         service: &AcpService,
         state: &AttachedSession,
-        wakes: impl DoubleEndedIterator<Item = &'a String>,
+        wakes: impl DoubleEndedIterator<Item = (&'a String, &'a str)>,
         bounds: Option<&Bounds<'_>>,
     ) -> Result<(), RpcFault> {
         // Those shown as they ran end with the last one accounted for.
         let mut owed: Vec<_> = wakes.rev().collect();
         if let Some(shown) = owed
             .iter()
-            .position(|wake| Some(*wake) == self.last.as_ref())
+            .position(|(wake, _)| Some(*wake) == self.last.as_ref())
         {
             owed.drain(..=shown);
         }
-        for wake in owed {
-            if self.known {
-                self.show_ended(service, state, wake, bounds).await?;
-            }
+        for (wake, opener) in owed {
+            let end = if self.known {
+                self.show_ended(service, state, wake, bounds).await?
+            } else {
+                None
+            };
             self.last = Some(wake.clone());
+            let end = end.filter(|_| service.tells_background());
+            self.notices.turn_ended(&self.session, opener, end, None);
+            self.tell(service).await;
         }
         Ok(())
     }
@@ -430,20 +495,20 @@ impl Follower {
         state: &AttachedSession,
         wake: &str,
         bounds: Option<&Bounds<'_>>,
-    ) -> Result<(), RpcFault> {
+    ) -> Result<Option<End>, RpcFault> {
         // Kept until all is sent, so that nothing already sent is repeated
         // when a prompt cuts this off.
         if self.recovering.as_ref().is_none_or(|(of, _)| of != wake) {
             self.recovering = Some((wake.to_owned(), Delivery::default()));
         }
-        let PromptRows::Rows(mut rows, _) = service.prompt_rows(state, wake).await? else {
-            return Ok(());
+        let PromptRows::Rows(mut rows, later) = service.prompt_rows(&state.id, wake).await? else {
+            return Ok(None);
         };
         if let Some(bounds) = bounds {
             bounds.cut(&mut rows, wake, &[]);
         }
         let Some((_, delivery)) = &mut self.recovering else {
-            return Ok(());
+            return Ok(None);
         };
         delivery.gap();
         for row in rows.iter().rev() {
@@ -459,6 +524,7 @@ impl Follower {
         if let Err(fault) = sent {
             self.report(service, &fault);
         }
-        Ok(())
+        let end = End::shown(&rows).unwrap_or_else(|| unanswered(later));
+        Ok(Some(end))
     }
 }

@@ -13,6 +13,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 #[path = "public_seams/acp.rs"]
 mod acp;
+#[path = "public_seams/acp_background.rs"]
+mod acp_background;
+#[path = "public_seams/acp_background_gap.rs"]
+mod acp_background_gap;
 #[path = "public_seams/acp_close.rs"]
 mod acp_close;
 #[path = "public_seams/acp_gap.rs"]

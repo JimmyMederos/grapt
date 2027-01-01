@@ -101,6 +101,57 @@ the conflict. A session keeps at most eight questions open.
 A turn followed only to its end, as ACP does, waits for its answers instead.
 See [Assistant questions](guides/COMPOSER.md#assistant-questions).
 
+## Background notices for ACP clients
+
+`grapt acp` shows a turn the session was woken for as `session/update`s, which
+do not say when it is over. A client that sets `"grapt/backgroundEvents": true`
+in the `_meta` of its `clientCapabilities` gets two more notifications. No other
+client is sent either; `initialize` only lists them, under
+`agentCapabilities._meta["grapt/backgroundEvents"]`.
+
+`_grapt/background_turn_ended` follows the last update of such a turn, once:
+
+```json
+{"sessionId": "ses_1", "inputId": "msg_shell_wake_1", "stopReason": "end_turn"}
+```
+
+`inputId` is the background result that opened the turn. `stopReason` is
+`end_turn`, `cancelled` or `failed`, the last with an `error` when there is a
+message. A turn that a user's prompt joins is over for the background there,
+with `end_turn`. A prompt's own end is its reply, and another client's prompt is
+not reported.
+
+`_grapt/background_work_ended` says that a helper or a command left running has
+ended, also while a prompt runs:
+
+```json
+{"sessionId": "ses_1", "kind": "command", "id": "op_1", "status": "exited", "exitCode": 0, "inputId": "msg_shell_result_op_1"}
+```
+
+- `kind` is `command` or `helper`, and `id` the command's task or the helper's
+  operation. `inputId` is the record of the result, which tells repeats apart.
+- A command's `status` is `exited`, `signalled`, `timed_out`, `stopped` or
+  `failed`; `exitCode` is there only if it exited.
+- A new helper's `status` is `completed`, `failed` or `cancelled`, as the run
+  that `spawn_agent` started ended, or `finished` when only its end is known.
+  That is so for one that was started before the client attached or inside
+  another tool, and for the work that `followup_task` gives a helper: the call
+  only queues it, before it has an operation to follow. Such work is reported
+  when it wakes the session, and not if a running turn reads its result first.
+
+When a turn failed, the update that says why always comes before its
+`_grapt/background_turn_ended`.
+
+After a lost connection to the service, both are made up for from the session's
+history, after the updates they follow. A turn's reason is then read from its
+last answer. A command is reported once its record is found there. A helper that
+was running before is asked for by its session: one that no longer runs and left
+its answer unfinished was `cancelled`. Only the run that `spawn_agent` started
+counts. If the helper has since run again and the two cannot be told apart, it
+is `finished`. While the service cannot say, it is asked again a few times, and
+after that the helper's wake still tells of its end. What another client's
+prompt has since covered in history may stay unreported.
+
 ## Managing checkouts in the native TUI
 
 Select the source session or project, then use:
