@@ -1014,10 +1014,10 @@ fn input_is_completed_into_json_only_when_nothing_is_missing() -> TestResult {
     Ok(())
 }
 
-#[test]
-fn google_repairs_coordinates_before_decoding_and_preserves_create_only() -> TestResult {
-    use crate::tool_lens::{CompiledLens, WireDecodeResult};
-    use grapt_types::tool_lens::{HostShell, LensId, LensPin, LensVersion};
+fn google_lens(
+    version: grapt_types::tool_lens::LensVersion,
+) -> TestResult<crate::tool_lens::CompiledLens> {
+    use grapt_types::tool_lens::{HostShell, LensId, LensPin};
     let caps = crate::tool_lens::wire_capabilities(
         grapt_provider::ProtocolFamily::GoogleGemini,
         true,
@@ -1026,14 +1026,25 @@ fn google_repairs_coordinates_before_decoding_and_preserves_create_only() -> Tes
         false,
         true,
     );
-    let pin = LensPin::new(LensId::Google, LensVersion::V2, HostShell::PosixSh);
+    let pin = LensPin::new(LensId::Google, version, HostShell::PosixSh);
     let definition = |name: &str| grapt_provider::ToolDefinition {
         name: name.to_owned(),
         description: None,
         input_schema: r#"{"type":"object","properties":{}}"#.to_owned(),
         input_format: grapt_provider::ToolInputFormat::Json,
     };
-    let lens = CompiledLens::compile(pin, &caps, vec![definition("read"), definition("write")])?;
+    Ok(crate::tool_lens::CompiledLens::compile(
+        pin,
+        &caps,
+        vec![definition("read"), definition("write")],
+    )?)
+}
+
+#[test]
+fn google_repairs_coordinates_before_decoding_and_preserves_create_only() -> TestResult {
+    use crate::tool_lens::WireDecodeResult;
+    use grapt_types::tool_lens::LensVersion;
+    let lens = google_lens(LensVersion::V2)?;
     let decoded = |tool: &str, raw: &str| -> TestResult<WireDecodeResult> {
         let input = BoundedToolInput::new(raw.as_bytes().to_vec())?;
         let (input, _) = extended_schemas().repair_wire(tool, input, lens.vocabulary());
@@ -1057,6 +1068,43 @@ fn google_repairs_coordinates_before_decoding_and_preserves_create_only() -> Tes
             WireDecodeResult::CreateOnly(_)
         ));
     }
+    let source = r#"{"z":1.00, "a":18446744073709551617}"#;
+    for (overwrite, create_only) in [
+        ("", true),
+        (r#","Overwrite":false"#, true),
+        (r#","Overwrite":true"#, false),
+    ] {
+        let raw = format!(r#"{{"Path":"a.json","Content":{source}{overwrite}}}"#);
+        let input = match decoded(WRITE_TOOL, &raw)? {
+            WireDecodeResult::CreateOnly(input) if create_only => input,
+            WireDecodeResult::Decoded(input) if !create_only => input,
+            _ => return Err("write intent changed".into()),
+        };
+        let (fixed, change) = extended_schemas().repair(WRITE_TOOL, input);
+        assert_eq!(change, Some(Repair::Coercion));
+        assert_eq!(
+            object(&fixed)?,
+            serde_json::json!({"path":"a.json","content":source})
+        );
+    }
+    assert!(matches!(
+        decoded(WRITE_TOOL, r#"{"Path":"a.json","Content":{},"content":{}}"#)?,
+        WireDecodeResult::Ambiguous(_)
+    ));
+    assert!(matches!(
+        decoded(
+            WRITE_TOOL,
+            r#"{"Path":"a.json","Content":{},"Overwrite":"true"}"#
+        )?,
+        WireDecodeResult::Invalid(_)
+    ));
+    let legacy = google_lens(LensVersion::V1)?;
+    let raw = format!(r#"{{"file_path":"a.json","content":{source}}}"#);
+    let input = BoundedToolInput::new(raw.into_bytes())?;
+    let input = legacy.vocabulary().decode_wire_input(WRITE_TOOL, input);
+    let (fixed, change) = extended_schemas().repair(WRITE_TOOL, input);
+    assert_eq!(change, Some(Repair::Coercion));
+    assert_eq!(object(&fixed)?["content"], source);
     Ok(())
 }
 
@@ -1092,5 +1140,178 @@ fn decimal_repair_uses_the_original_digits_and_only_integer_fields() -> TestResu
         assert_eq!(repair, None);
         assert_eq!(output.as_bytes(), raw.as_bytes());
     }
+    Ok(())
+}
+
+#[test]
+fn json_write_preserves_object_source_after_alias_resolution() -> TestResult {
+    let schemas = extended_schemas();
+    let source = r#"{"z":1, "a":[{"n":1.0,"big":184467440737095516170,"s":"☃\u2603\n\""}]}"#;
+    for (path_key, path, content_key, label) in [
+        ("path", "config.json", "content", Repair::Coercion),
+        ("path", "DIR/DATA.JSON", "content", Repair::Coercion),
+        ("file_path", "a.json", "content", Repair::AliasAndCoercion),
+        ("file", "a.Json", "text", Repair::AliasAndCoercion),
+    ] {
+        let raw = format!(r#"{{"{path_key}":"{path}","{content_key}": {source} }}"#);
+        let (fixed, change) = schemas.repair(WRITE_TOOL, BoundedToolInput::new(raw.into_bytes())?);
+        assert_eq!(change, Some(label));
+        assert_eq!(
+            object(&fixed)?,
+            serde_json::json!({"path":path,"content":source})
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn json_write_requires_a_builtin_object_and_a_file_extension() -> TestResult {
+    use serde_json::json;
+    let extended = extended_schemas();
+    let basic = schemas();
+    let untouched = |schemas: &ToolSchemas, tool, input: Value| -> TestResult {
+        let input = call(&input)?;
+        assert_eq!(schemas.repair(tool, input.clone()), (input, None), "{tool}");
+        Ok(())
+    };
+    for path in [
+        "a.txt",
+        "a.jsonl",
+        "a.jsonc",
+        "a.json5",
+        "a.yaml",
+        "noext",
+        ".json",
+        "/tmp/.json",
+        "dir\\.json",
+        "dir.json/.",
+        "dir.json/",
+        "dir.json\\",
+    ] {
+        untouched(&extended, WRITE_TOOL, json!({"path":path,"content":{}}))?;
+    }
+    for input in [
+        json!({"path":42,"content":{}}),
+        json!({"path":"a.json","file_path":"b.json","content":{}}),
+        json!({"path":"a.json","content":{},"text":{}}),
+        json!({"file":"a.json","file_path":"b.json","content":{}}),
+    ] {
+        untouched(&extended, WRITE_TOOL, input)?;
+    }
+    for content in [
+        json!([1, 2]),
+        json!(42),
+        json!(true),
+        json!(false),
+        Value::Null,
+        json!("{}"),
+    ] {
+        untouched(
+            &extended,
+            WRITE_TOOL,
+            json!({"path":"a.json","content":content}),
+        )?;
+    }
+    for tool in [
+        EDIT_TOOL,
+        READ_TOOL,
+        SHELL_TOOL,
+        "mcp_srv__write",
+        "plugin_write",
+        WRITE_TOOL,
+    ] {
+        untouched(&basic, tool, json!({"path":"a.json","content":{}}))?;
+    }
+    Ok(())
+}
+
+#[test]
+fn json_write_never_collapses_keys_or_exceeds_the_encoded_budget() -> TestResult {
+    let schemas = extended_schemas();
+    let oversized = format!(
+        r#"{{"path":"a.json","content":{{"v":"{}"}}}}"#,
+        r#"\""#.repeat(grapt_runtime::TOOL_INPUT_MAX_BYTES / 3)
+    );
+    for (raw, repeated) in [
+        (r#"{"path":"a.json","path":"b.json","content":{}}"#, true),
+        (
+            r#"{"path":"a.json","content":{"k":[{"a":0,"\u0061":1}]}}"#,
+            true,
+        ),
+        (r#"{"path":"a.json","content":{"x":}}"#, false),
+        (r#"{"path":"a.json","content":{"x":1}"#, false),
+        (oversized.as_str(), false),
+    ] {
+        let input = BoundedToolInput::new(raw.as_bytes().to_vec())?;
+        let (kept, change) = schemas.repair(WRITE_TOOL, input.clone());
+        assert_eq!(change, None);
+        assert_eq!(kept.as_bytes(), input.as_bytes());
+        assert_eq!(schemas.repeated(WRITE_TOOL, &kept).is_some(), repeated);
+    }
+    Ok(())
+}
+
+#[test]
+fn json_write_lenses_never_collapse_duplicates_even_after_invalid_values() -> TestResult {
+    use crate::tool_lens::{refusal, WireDecodeResult};
+    use grapt_types::tool_lens::LensVersion;
+    let v2 = google_lens(LensVersion::V2)?;
+    let v1 = google_lens(LensVersion::V1)?;
+    let schemas = extended_schemas();
+    let deep = format!("{}0{}", "[".repeat(130), "]".repeat(130));
+    for first in [r#""\ud800""#, "1e999", &deep, "false"] {
+        for (lens, path, content, guarded) in [
+            (&v2, "Path", "Content", true),
+            (&v1, "file_path", "content", false),
+        ] {
+            let vocab = lens.vocabulary();
+            for fields in [
+                format!(r#""{content}":{first},"{content}":"text""#),
+                format!(r#""{content}":"text","Overwrite":{first},"Overwrite":true"#),
+            ] {
+                let raw = format!(r#"{{"{path}":"a.txt",{fields}}}"#);
+                let input = BoundedToolInput::new(raw.as_bytes().to_vec())?;
+                let (wire, _) = schemas.repair_wire(WRITE_TOOL, input.clone(), vocab);
+                match vocab.decode_wire_input_checked(WRITE_TOOL, wire) {
+                    WireDecodeResult::Invalid(refusal::WRITE_OBJECT) if guarded => {}
+                    WireDecodeResult::Unchanged(kept) if !guarded => assert_eq!(kept, input),
+                    _ => return Err(format!("duplicate lost in {raw}").into()),
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn json_write_keeps_alias_repairs_when_content_cannot_be_coerced() -> TestResult {
+    use serde_json::json;
+    let schemas = extended_schemas();
+    for (path, content) in [("a.txt", json!({})), ("a.json", json!([1]))] {
+        let (fixed, change) = repair_call(
+            &schemas,
+            WRITE_TOOL,
+            json!({"file_path":path,"content":content}),
+        )?;
+        assert_eq!(change, Some(Repair::Alias));
+        assert_eq!(object(&fixed)?, json!({"path":path,"content":content}));
+    }
+    Ok(())
+}
+
+#[test]
+fn json_write_preserves_source_after_wire_syntax_repair() -> TestResult {
+    let schemas = extended_schemas();
+    let raw = br#"{"path":"a.json","content":{"z":1.00, "a":"\u2603",}}"#;
+    let input = BoundedToolInput::new(raw.to_vec())?;
+    let (wire, syntax) = schemas.repair_wire(
+        WRITE_TOOL,
+        input,
+        &crate::tool_lens::LensVocabulary::canonical(),
+    );
+    assert_eq!(syntax, Some(Repair::Syntax));
+    let (fixed, change) = schemas.repair(WRITE_TOOL, wire);
+    assert_eq!(change, Some(Repair::Coercion));
+    assert_eq!(object(&fixed)?["content"], r#"{"z":1.00, "a":"\u2603"}"#);
     Ok(())
 }

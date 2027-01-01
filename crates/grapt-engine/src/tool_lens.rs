@@ -483,29 +483,16 @@ impl LensVocabulary {
         let Some(renames) = self.param_wire_to_canonical.get(canonical_tool) else {
             return WireDecodeResult::Unchanged(input);
         };
-        let guarded_write = canonical_tool == WRITE_TOOL && renames.contains_key("Path");
+        if canonical_tool == WRITE_TOOL {
+            return self.decode_write_input(input, renames.contains_key("Path"));
+        }
         let Ok(serde_json::Value::Object(mut obj)) =
             serde_json::from_slice::<serde_json::Value>(input.as_bytes())
         else {
-            return if guarded_write {
-                WireDecodeResult::Invalid(refusal::WRITE_OBJECT)
-            } else {
-                WireDecodeResult::Unchanged(input)
-            };
+            return WireDecodeResult::Unchanged(input);
         };
-        let mut create_only = false;
         let mut changed = false;
         let mut inclusive = false;
-        if guarded_write {
-            create_only = match obj.remove("Overwrite") {
-                Some(serde_json::Value::Bool(value)) => {
-                    changed = true;
-                    !value
-                }
-                None => true,
-                Some(_) => return WireDecodeResult::Invalid(refusal::OVERWRITE),
-            };
-        }
         for (wire, canonical) in renames.iter().filter(|(wire, canonical)| wire != canonical) {
             if let Some(value) = obj.remove(wire) {
                 inclusive |= canonical_tool == READ_TOOL
@@ -542,13 +529,67 @@ impl LensVocabulary {
             return WireDecodeResult::Invalid(refusal::WAIT);
         }
         if !changed {
+            return WireDecodeResult::Unchanged(input);
+        }
+        Self::encoded_input(input, serde_json::to_vec(&obj), false)
+    }
+
+    /// Rename only the outer keys. Canonical repair needs the exact source
+    /// text of object content, even when the lens consumes Overwrite.
+    fn decode_write_input(
+        &self,
+        input: grapt_runtime::BoundedToolInput,
+        guarded: bool,
+    ) -> WireDecodeResult {
+        // RawValue skips some JSON checks. An invalid first occurrence must
+        // never disappear behind a later Content or Overwrite in the map.
+        let Some(mut raw): Option<BTreeMap<String, &serde_json::value::RawValue>> =
+            crate::tool_json::unique_value(input.as_bytes())
+        else {
+            return if guarded {
+                WireDecodeResult::Invalid(refusal::WRITE_OBJECT)
+            } else {
+                WireDecodeResult::Unchanged(input)
+            };
+        };
+        let mut changed = false;
+        let create_only = if guarded {
+            match raw.remove("Overwrite").map(|v| v.get()) {
+                Some(value @ ("true" | "false")) => {
+                    changed = true;
+                    value == "false"
+                }
+                None => true,
+                Some(_) => return WireDecodeResult::Invalid(refusal::OVERWRITE),
+            }
+        } else {
+            false
+        };
+        let mut decoded = BTreeMap::new();
+        for (key, value) in &raw {
+            let name = self.canonical_param_for(WRITE_TOOL, key);
+            changed |= name != key;
+            if decoded.insert(name, value).is_some() {
+                return WireDecodeResult::Ambiguous(input);
+            }
+        }
+        if !changed {
             return if create_only {
                 WireDecodeResult::CreateOnly(input)
             } else {
                 WireDecodeResult::Unchanged(input)
             };
         }
-        let Ok(encoded) = serde_json::to_vec(&serde_json::Value::Object(obj)) else {
+        let encoded = serde_json::to_vec(&decoded);
+        Self::encoded_input(input, encoded, create_only)
+    }
+
+    fn encoded_input(
+        input: grapt_runtime::BoundedToolInput,
+        encoded: Result<Vec<u8>, serde_json::Error>,
+        create_only: bool,
+    ) -> WireDecodeResult {
+        let Ok(encoded) = encoded else {
             return WireDecodeResult::Invalid(refusal::ENCODING);
         };
         match grapt_runtime::BoundedToolInput::new(encoded) {

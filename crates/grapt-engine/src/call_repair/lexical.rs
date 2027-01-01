@@ -1,13 +1,15 @@
-//! Repair of tool input that is not quite JSON but has only one reading.
+//! Repairs that need the original JSON tokens, and recovery of wire history.
 
 use std::collections::BTreeMap;
+use std::path::Path;
 
 use grapt_runtime::BoundedToolInput;
 use grapt_types::tool_lens::{arguments, LensPin};
 use serde::de::IgnoredAny;
 use serde_json::{value::RawValue, Map, Value};
 
-use super::{repeats_key, Kind, Repair, ToolSchemas, ALIASES};
+use super::{Kind, Repair, ToolSchemas, ALIASES};
+use crate::tool_json::{repeats_key, unique_value};
 use crate::tool_lens::LensVocabulary;
 
 /// `input` as valid JSON when all that is wrong with it is a comma before a
@@ -103,6 +105,54 @@ fn alias(tool: &str, key: &str) -> Option<&'static str> {
         .map(|r| r.declared)
 }
 
+/// Keep the source tokens until after alias resolution. Parsing the object
+/// as a Value would lose whitespace, key order and numeric spellings.
+pub(super) fn repair_write(
+    bytes: &[u8],
+    fields: &super::Fields,
+) -> Option<(BoundedToolInput, Repair)> {
+    let mut object: BTreeMap<String, &RawValue> = unique_value(bytes)?;
+    let mut renamed = false;
+    for rule in fields.aliases("write") {
+        if let Some(value) = object.remove(rule.alias) {
+            if object.insert(rule.declared.to_owned(), value).is_some() {
+                return None;
+            }
+            renamed = true;
+        }
+    }
+    let encoded;
+    let repair = match object.get("content").map(|v| v.get()) {
+        Some(text)
+            if text.starts_with('{')
+                && object.get("path").is_some_and(|path| json_target(path)) =>
+        {
+            encoded = serde_json::value::to_raw_value(text).ok()?;
+            object.insert("content".to_owned(), &encoded);
+            if renamed {
+                Repair::AliasAndCoercion
+            } else {
+                Repair::Coercion
+            }
+        }
+        _ if renamed => Repair::Alias,
+        _ => return None,
+    };
+    let input = BoundedToolInput::new(serde_json::to_vec(&object).ok()?).ok()?;
+    Some((input, repair))
+}
+
+fn json_target(raw: &RawValue) -> bool {
+    let Ok(path) = serde_json::from_str::<String>(raw.get()) else {
+        return false;
+    };
+    // Path::extension alone skips trailing separators and "/.".
+    path.rsplit(['/', '\\'])
+        .next()
+        .and_then(|name| Path::new(name).extension())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+}
+
 /// Inspect the original tokens. Even a fractional number can round to 2.0
 /// when read as f64. Never serialize a map that would drop a repeated key.
 fn whole_decimals(
@@ -157,7 +207,7 @@ pub(crate) fn recorded_arguments(
     } else {
         whole_decimals(&input, integer).unwrap_or(input)
     };
-    let Value::Object(fields) = super::unique_value(input.as_bytes())? else {
+    let Value::Object(fields) = unique_value(input.as_bytes())? else {
         return None;
     };
     let mut fields = arguments::recorded_arguments(pin, tool, fields, Value::as_u64)?;
