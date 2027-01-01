@@ -1,6 +1,7 @@
-//! Repair of tool input that is not quite JSON but has only one reading.
+//! Repairs that need the original JSON tokens, and recovery of wire history.
 
 use std::collections::BTreeMap;
+use std::path::Path;
 
 use grapt_runtime::BoundedToolInput;
 use grapt_types::tool_lens::{arguments, LensPin};
@@ -101,6 +102,50 @@ fn alias(tool: &str, key: &str) -> Option<&'static str> {
         .iter()
         .find(|r| r.applies_to(tool) && r.alias == key)
         .map(|r| r.declared)
+}
+
+/// Keep the source tokens until after alias resolution. Parsing the object
+/// as a Value would lose whitespace, key order and numeric spellings.
+pub(super) fn repair_write(
+    bytes: &[u8],
+    fields: &super::Fields,
+) -> Option<(BoundedToolInput, Repair)> {
+    let mut object: BTreeMap<String, &RawValue> = super::unique_value(bytes)?;
+    let mut renamed = false;
+    for rule in fields.aliases("write") {
+        if let Some(value) = object.remove(rule.alias) {
+            if object.insert(rule.declared.to_owned(), value).is_some() {
+                return None;
+            }
+            renamed = true;
+        }
+    }
+    let encoded;
+    let repair = match object.get("content").map(|v| v.get()) {
+        Some(text) if text.starts_with('{') => {
+            let path: String = serde_json::from_str(object.get("path")?.get()).ok()?;
+            // Path::extension alone skips trailing separators and "/.".
+            let filename = path.rsplit(['/', '\\']).next()?;
+            if !Path::new(filename)
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+            {
+                return None;
+            }
+            encoded = serde_json::value::to_raw_value(text).ok()?;
+            object.insert("content".to_owned(), &encoded);
+            if renamed {
+                Repair::AliasAndCoercion
+            } else {
+                Repair::Coercion
+            }
+        }
+        Some(text) if !text.starts_with('"') => return None,
+        _ if renamed => Repair::Alias,
+        _ => return None,
+    };
+    let input = BoundedToolInput::new(serde_json::to_vec(&object).ok()?).ok()?;
+    Some((input, repair))
 }
 
 /// Inspect the original tokens. Even a fractional number can round to 2.0

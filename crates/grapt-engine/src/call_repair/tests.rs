@@ -1057,6 +1057,40 @@ fn google_repairs_coordinates_before_decoding_and_preserves_create_only() -> Tes
             WireDecodeResult::CreateOnly(_)
         ));
     }
+    let source = r#"{"z":1.00, "a":18446744073709551617}"#;
+    for overwrite in ["", r#","Overwrite":true"#] {
+        let raw = format!(r#"{{"Path":"a.json","Content":{source}{overwrite}}}"#);
+        let input = match decoded(WRITE_TOOL, &raw)? {
+            WireDecodeResult::CreateOnly(input) if overwrite.is_empty() => input,
+            WireDecodeResult::Decoded(input) if !overwrite.is_empty() => input,
+            _ => return Err("write intent changed".into()),
+        };
+        let (fixed, change) = extended_schemas().repair(WRITE_TOOL, input);
+        assert_eq!(change, Some(Repair::Coercion));
+        assert_eq!(
+            object(&fixed)?,
+            serde_json::json!({"path":"a.json","content":source})
+        );
+    }
+    assert!(matches!(
+        decoded(WRITE_TOOL, r#"{"Path":"a.json","Content":{},"content":{}}"#)?,
+        WireDecodeResult::Ambiguous(_)
+    ));
+    assert!(matches!(
+        decoded(
+            WRITE_TOOL,
+            r#"{"Path":"a.json","Content":{},"Overwrite":"true"}"#
+        )?,
+        WireDecodeResult::Invalid(_)
+    ));
+    let v1 = LensPin::new(LensId::Google, LensVersion::V1, HostShell::PosixSh);
+    let legacy = CompiledLens::compile(v1, &caps, vec![definition(WRITE_TOOL)])?;
+    let raw = format!(r#"{{"file_path":"a.json","content":{source}}}"#);
+    let input = BoundedToolInput::new(raw.into_bytes())?;
+    let input = legacy.vocabulary().decode_wire_input(WRITE_TOOL, input);
+    let (fixed, change) = extended_schemas().repair(WRITE_TOOL, input);
+    assert_eq!(change, Some(Repair::Coercion));
+    assert_eq!(object(&fixed)?["content"], source);
     Ok(())
 }
 
@@ -1091,6 +1125,114 @@ fn decimal_repair_uses_the_original_digits_and_only_integer_fields() -> TestResu
         let (output, repair) = schemas.repair_wire(tool, input, &vocabulary);
         assert_eq!(repair, None);
         assert_eq!(output.as_bytes(), raw.as_bytes());
+    }
+    Ok(())
+}
+
+#[test]
+fn json_write_preserves_object_source_after_alias_resolution() -> TestResult {
+    let schemas = extended_schemas();
+    let source = r#"{"z":1, "a":[{"n":1.0,"big":184467440737095516170,"s":"☃\u2603\n\""}]}"#;
+    for (path_key, path, content_key, label) in [
+        ("path", "config.json", "content", Repair::Coercion),
+        ("path", "DIR/DATA.JSON", "content", Repair::Coercion),
+        ("file_path", "a.json", "content", Repair::AliasAndCoercion),
+        ("file", "a.Json", "text", Repair::AliasAndCoercion),
+    ] {
+        let raw = format!(r#"{{"{path_key}":"{path}","{content_key}": {source} }}"#);
+        let (fixed, change) = schemas.repair(WRITE_TOOL, BoundedToolInput::new(raw.into_bytes())?);
+        assert_eq!(change, Some(label));
+        assert_eq!(
+            object(&fixed)?,
+            serde_json::json!({"path":path,"content":source})
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn json_write_requires_a_builtin_object_and_a_file_extension() -> TestResult {
+    use serde_json::json;
+    let extended = extended_schemas();
+    let basic = schemas();
+    let untouched = |schemas: &ToolSchemas, tool, input: Value| -> TestResult {
+        let input = call(&input)?;
+        assert_eq!(schemas.repair(tool, input.clone()), (input, None), "{tool}");
+        Ok(())
+    };
+    for path in [
+        "a.txt",
+        "a.jsonl",
+        "a.jsonc",
+        "a.json5",
+        "a.yaml",
+        "noext",
+        ".json",
+        "/tmp/.json",
+        "dir\\.json",
+        "dir.json/.",
+        "dir.json/",
+        "dir.json\\",
+    ] {
+        untouched(&extended, WRITE_TOOL, json!({"path":path,"content":{}}))?;
+    }
+    for input in [
+        json!({"path":42,"content":{}}),
+        json!({"path":"a.json","file_path":"b.json","content":{}}),
+        json!({"path":"a.json","content":{},"text":{}}),
+        json!({"file":"a.json","file_path":"b.json","content":{}}),
+    ] {
+        untouched(&extended, WRITE_TOOL, input)?;
+    }
+    for content in [
+        json!([1, 2]),
+        json!(42),
+        json!(true),
+        json!(false),
+        Value::Null,
+        json!("{}"),
+    ] {
+        untouched(
+            &extended,
+            WRITE_TOOL,
+            json!({"path":"a.json","content":content}),
+        )?;
+    }
+    for tool in [
+        EDIT_TOOL,
+        READ_TOOL,
+        SHELL_TOOL,
+        "mcp_srv__write",
+        "plugin_write",
+        WRITE_TOOL,
+    ] {
+        untouched(&basic, tool, json!({"path":"a.json","content":{}}))?;
+    }
+    Ok(())
+}
+
+#[test]
+fn json_write_never_collapses_keys_or_exceeds_the_encoded_budget() -> TestResult {
+    let schemas = extended_schemas();
+    let oversized = format!(
+        r#"{{"path":"a.json","content":{{"v":"{}"}}}}"#,
+        r#"\""#.repeat(grapt_runtime::TOOL_INPUT_MAX_BYTES / 3)
+    );
+    for (raw, repeated) in [
+        (r#"{"path":"a.json","path":"b.json","content":{}}"#, true),
+        (
+            r#"{"path":"a.json","content":{"k":[{"a":0,"\u0061":1}]}}"#,
+            true,
+        ),
+        (r#"{"path":"a.json","content":{"x":}}"#, false),
+        (r#"{"path":"a.json","content":{"x":1}"#, false),
+        (oversized.as_str(), false),
+    ] {
+        let input = BoundedToolInput::new(raw.as_bytes().to_vec())?;
+        let (kept, change) = schemas.repair(WRITE_TOOL, input.clone());
+        assert_eq!(change, None);
+        assert_eq!(kept.as_bytes(), input.as_bytes());
+        assert_eq!(schemas.repeated(WRITE_TOOL, &kept).is_some(), repeated);
     }
     Ok(())
 }

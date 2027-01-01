@@ -352,3 +352,68 @@ fn structured_read_lines_does_not_cover_plain_output() -> TestResult {
     );
     Ok(())
 }
+
+#[test]
+fn json_write_previews_and_writes_exact_source_only_after_approval() -> TestResult {
+    let _journey = process_journey_custody();
+    let base = root("repair-json-write");
+    let _cleanup = terminal_coordination::RootCleanup(base.clone());
+    let layout = process_fixture::SiblingWorkspace::prepare(&base, 120_000);
+    attended(&layout.service);
+    let target = layout.workspace.join("config.json");
+    fs::write(&target, "{}")?;
+    let source = r#"{"z":1, "a":[1.00,18446744073709551617,"\u2603"]}"#;
+    let raw = format!(r#"{{"path":"config.json","content":{source}}}"#);
+    let private = layout.service.join("private.json");
+    let provider = ProviderFixture::start(vec![
+        responses_call("call_json", "write", &raw),
+        responses_call(
+            "call_text",
+            "write",
+            r#"{"path":"notes.txt","content":{"k":1}}"#,
+        ),
+        responses_call(
+            "call_private",
+            "write",
+            &value!({"path":private,"content":{}}).to_string(),
+        ),
+        Script::Success,
+    ]);
+    let mut child = layout.spawn(provider.address);
+    let address = await_ready(&layout.service, &mut child);
+    let _approver = approval::Attachment::open(address, "*");
+    let session = create(address);
+    prompt(
+        address,
+        &session,
+        "msg_write_json",
+        "Update the fixture files",
+    );
+    let ask = write_overwrite::asked(address, &session, "call_json");
+    assert_eq!(ask["action"], "fs.overwrite");
+    assert_eq!(ask["preview"]["format"], "write");
+    let patch = ask["preview"]["patch"].as_str().ok_or("missing preview")?;
+    assert!(patch.contains(&format!("+{source}")), "{patch}");
+    assert_eq!(fs::read_to_string(&target)?, "{}");
+    write_overwrite::reply(address, &session, &ask, "once");
+    permission_residuals::wait_session_idle(address, &session);
+    child.stop_after_witness(&layout.service);
+    assert_eq!(fs::read_to_string(target)?, source);
+    assert!(!layout.workspace.join("notes.txt").try_exists()?);
+    assert!(!private.try_exists()?);
+    let bodies = locked(&provider.bodies);
+    let last = bodies.last().ok_or("missing replay")?;
+    let text = output_of(last, "call_text")?;
+    assert!(text.contains("expected a string"), "{text}");
+    let blocked = output_of(last, "call_private")?;
+    assert!(blocked.contains("inside Grapt's profile"), "{blocked}");
+    let replay: Value = serde_json::from_str(last)?;
+    let sent = replay["input"]
+        .as_array()
+        .ok_or("missing inputs")?
+        .iter()
+        .find(|item| item["type"] == "function_call" && item["call_id"] == "call_json")
+        .ok_or("missing raw write")?;
+    assert_eq!(sent["arguments"], raw);
+    Ok(())
+}

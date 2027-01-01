@@ -1,4 +1,4 @@
-//! Deterministic repair of a builtin call's parameter names and scalar types,
+//! Deterministic repair of a builtin call's parameter names and value types,
 //! and bounded recovery hints when a call still does not fit its tool.
 //!
 //! Repairs run before plugin hooks, preparation and permission planning, so
@@ -6,7 +6,8 @@
 //! call. Only a builtin's own closed schema drives them: a key is renamed only
 //! from a fixed alias to a declared parameter the call did not supply, and only
 //! an exact whole decimal or a string holding an unsigned integer or boolean
-//! becomes that type where the schema asks for one. String values (paths,
+//! becomes that type where the schema asks for one. For a JSON file, `write`
+//! accepts an object as its exact source text. String values (paths,
 //! commands, edit anchors) are never changed, published MCP or plugin tools
 //! are never touched, and a builtin call that repeats a JSON key is refused
 //! before anything reads it as a value, which would keep one repeat. Hints name
@@ -147,6 +148,12 @@ impl ToolSchemas {
         let Some(fields) = self.builtin(tool) else {
             return (input, None);
         };
+        if tool == "write" {
+            return match lexical::repair_write(input.as_bytes(), fields) {
+                Some((fixed, repair)) => (fixed, Some(repair)),
+                None => (input, None),
+            };
+        }
         let Some(Value::Object(mut object)) = unique_value(input.as_bytes()) else {
             return (input, None);
         };
@@ -534,17 +541,28 @@ fn property_kind(property: &Value) -> Kind {
     }
 }
 
+impl Fields {
+    fn aliases<'a>(
+        &'a self,
+        tool: &'a str,
+    ) -> impl Iterator<Item = &'static aliases::AliasRule> + 'a {
+        ALIASES.iter().filter(move |rule| {
+            rule.applies_to(tool)
+                && self.kinds.contains_key(rule.declared)
+                && !self.kinds.contains_key(rule.alias)
+        })
+    }
+}
+
 /// True when two or more distinct supplied aliases for `tool` map to the same
 /// declared parameter. Ambiguous calls stay completely untouched (no renames
 /// and no coercions) so they refuse cleanly without partial mutation.
 fn has_competing_aliases(object: &Map<String, Value>, tool: &str, fields: &Fields) -> bool {
     let mut competing: HashMap<&str, usize> = HashMap::new();
-    for rule in ALIASES.iter().filter(|r| {
-        r.applies_to(tool)
-            && fields.kinds.contains_key(r.declared)
-            && !fields.kinds.contains_key(r.alias)
-            && object.contains_key(r.alias)
-    }) {
+    for rule in fields
+        .aliases(tool)
+        .filter(|r| object.contains_key(r.alias))
+    {
         if object.contains_key(rule.declared) || {
             let c = competing.entry(rule.declared).or_default();
             *c += 1;
@@ -559,12 +577,8 @@ fn has_competing_aliases(object: &Map<String, Value>, tool: &str, fields: &Field
 /// Rename an alias to its declared parameter when only the alias was sent.
 fn rename(object: &mut Map<String, Value>, tool: &str, fields: &Fields) -> bool {
     let mut renamed = false;
-    for rule in ALIASES {
-        if rule.applies_to(tool)
-            && fields.kinds.contains_key(rule.declared)
-            && !fields.kinds.contains_key(rule.alias)
-            && !object.contains_key(rule.declared)
-        {
+    for rule in fields.aliases(tool) {
+        if !object.contains_key(rule.declared) {
             if let Some(value) = object.remove(rule.alias) {
                 object.insert(rule.declared.to_owned(), value);
                 renamed = true;
@@ -652,7 +666,7 @@ fn repeats_key(bytes: &[u8]) -> bool {
 
 /// The JSON value of `bytes`, or `None` when it is not JSON or any object
 /// in it repeats a key: a value read from it would keep only one repeat.
-fn unique_value(bytes: &[u8]) -> Option<Value> {
+fn unique_value<'de, T: serde::Deserialize<'de>>(bytes: &'de [u8]) -> Option<T> {
     let mut deserializer = serde_json::Deserializer::from_slice(bytes);
     UniqueKeys.deserialize(&mut deserializer).ok()?;
     deserializer.end().ok()?;
