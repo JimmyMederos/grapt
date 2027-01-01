@@ -698,6 +698,15 @@ impl Follow for Follower {
         })
     }
 
+    fn recount(&mut self) -> Seen<'_> {
+        Box::pin(async move {
+            self.work.gap();
+            if let Some(service) = self.service.upgrade() {
+                self.tell_work(&service, None).await;
+            }
+        })
+    }
+
     fn following(&self) -> bool {
         self.turn.is_some() || self.opening || matches!(self.first, First::Result(_))
     }

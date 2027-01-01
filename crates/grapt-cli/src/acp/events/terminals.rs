@@ -1,6 +1,8 @@
 //! Prompt completion from a live terminal or bounded durable history.
 use super::*;
+use grapt_types::attempt::ExecutionId;
 use grapt_types::inbox::is_wake_input;
+use grapt_types::SessionId;
 
 impl PromptEvents {
     /// Follow a `session.input.promoted` event for another input. Only a
@@ -350,13 +352,15 @@ impl AcpService {
         let active = response.get("data").and_then(Value::as_object);
         let mut running = BTreeMap::new();
         for (session, entry) in active.ok_or_else(malformed)? {
-            if entry.get("type").and_then(Value::as_str) != Some("running") {
+            let runs = entry.get("type").and_then(Value::as_str) == Some("running");
+            if !runs || session.parse::<SessionId>().is_err() {
                 return Err(malformed());
             }
             match entry.get("executionID") {
                 None => running.insert(session.clone(), None),
                 Some(Value::String(execution)) => {
-                    running.insert(session.clone(), Some(execution.clone()))
+                    let execution = ExecutionId::new(execution.as_str()).ok_or_else(malformed)?;
+                    running.insert(session.clone(), Some(execution.as_str().to_owned()))
                 }
                 // Parked on a background command: no turn is running.
                 Some(Value::Null) => None,

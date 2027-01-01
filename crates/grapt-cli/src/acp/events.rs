@@ -135,6 +135,8 @@ impl PromptEvents {
 
     /// After a rebind, leave the woken turns behind if this prompt's own turn
     /// began or it has its `outcome`, or place them again on the new stream.
+    /// Either way no helper's end is read from that stream before the service
+    /// was asked for them: the old one may have lost the end of its own run.
     async fn rejoin(
         &mut self,
         service: &AcpService,
@@ -145,7 +147,10 @@ impl PromptEvents {
     ) {
         if !(self.started || outcome) {
             lending.reconcile().await;
-        } else if lending.owes() {
+            return;
+        }
+        lending.recount().await;
+        if lending.owes() {
             let rows = service.newest_rows(state).await;
             lending.settle(input, &rows).await;
         }

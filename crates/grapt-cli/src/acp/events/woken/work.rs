@@ -177,7 +177,10 @@ impl Work {
 
     /// Another Session's `event`: how `child` began, or that a helper ended.
     fn elsewhere(&mut self, child: &SessionId, event: &AdvisoryEvent) -> Option<Finished> {
-        let named = |key: &str| event.data().get(key)?.as_str().map(str::to_owned);
+        let named = |key: &str| {
+            let named = event.data().get(key)?.as_str();
+            named.filter(|id| !id.is_empty()).map(str::to_owned)
+        };
         let at = self.helpers.iter().position(|held| held.session == *child);
         match event.kind() {
             "session.input.admitted" => {
@@ -208,8 +211,11 @@ impl Work {
                     keep(&mut self.ended, (child.clone(), end), MAX_HELPERS);
                     return None;
                 };
-                let run = named("executionID");
-                if held.trace != Trace::Followed && (run.is_none() || run != held.begun.run) {
+                let own = match (&held.begun.run, named("executionID")) {
+                    (Some(own), Some(run)) => *own == run,
+                    _ => held.trace == Trace::Followed,
+                };
+                if !own {
                     // Whichever run this was, the helper's own is over.
                     held.trace = Trace::Over;
                     return None;

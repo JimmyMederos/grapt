@@ -252,8 +252,9 @@ fn running_as(run: Option<&str>) -> Script {
     active(json!({ "ses_c1": row }))
 }
 
-/// An answer that cannot be understood does not say that nothing runs: the
-/// helper, in the middle of a step, is asked for again and followed to its end.
+/// An answer that cannot be understood, one that names no Session or run by a
+/// valid id included, does not say that nothing runs: the helper, in the middle
+/// of a step, is asked for again and followed to its end.
 #[tokio::test]
 async fn a_malformed_answer_does_not_stop_a_running_helper() -> TestResult {
     let malformed = [
@@ -261,14 +262,157 @@ async fn a_malformed_answer_does_not_stop_a_running_helper() -> TestResult {
         r#"{"data":[]}"#,
         r#"{"data":{"ses_c1":{}}}"#,
         r#"{"data":{"ses_c1":{"type":"running","executionID":7}}}"#,
+        r#"{"data":{"ses_c1":{"type":"running","executionID":""}}}"#,
+        r#"{"data":{"":{"type":"running"}}}"#,
+        r#"{"data":{"ses_":{"type":"running"}}}"#,
+        r#"{"data":{"msg_c1":{"type":"running","executionID":"exe_ses_c1"}}}"#,
     ];
-    let malformed = malformed.map(|body| Script::json("GET", "/api/session/active", 200, body));
-    let mut looks = Vec::from(malformed);
-    looks.push(running_as(Some(&run_of("ses_c1"))));
-    let done = elsewhere("session.execution.succeeded", 9, "ses_c1", json!({}));
-    let seen = helper_past_a_gap(looks, None, done).await?;
-    assert_eq!(seen, json!([helper("sub_1", "completed")]));
+    for bodies in malformed.chunks(4) {
+        let refused = |body: &&str| Script::json("GET", "/api/session/active", 200, body);
+        let mut looks: Vec<Script> = bodies.iter().map(refused).collect();
+        looks.push(running_as(Some(&run_of("ses_c1"))));
+        let done = elsewhere("session.execution.succeeded", 9, "ses_c1", json!({}));
+        let seen = helper_past_a_gap(looks, None, done).await?;
+        assert_eq!(seen, json!([helper("sub_1", "completed")]), "{bodies:?}");
+    }
     Ok(())
+}
+
+/// A run of the helper's fails, which `run` names if it says.
+fn fails(run: Option<&str>) -> String {
+    let mut data = json!({"error":{"type":"provider.error","message":"no"}});
+    if let Some(run) = run {
+        data["executionID"] = run.into();
+    }
+    elsewhere("session.execution.failed", 9, "ses_c1", data)
+}
+
+fn broken(id: &str) -> Value {
+    let error = json!({"type":"provider.error","message":"no"});
+    json!({"type":"assistant","id":id,"error":error,"content":[]})
+}
+
+/// What a helper that was given more to do runs on next.
+fn more() -> Value {
+    json!({"type":"synthetic","id":"msg_more",
+        "metadata":{"source":"agent-followup","messageID":"msg_f"}})
+}
+
+/// The helper did what it was started for, and then failed at more.
+fn failed_later() -> Script {
+    let done = answer("msg_c", "stop", "report");
+    child(json!([broken("msg_d"), more(), done, task("ses_c1")]))
+}
+
+/// A started prompt loses its stream, and with it the end of a helper's own
+/// run. The new stream tells at once that a later run of the helper's failed:
+/// that is not how its own ended, whether the service knows of the later run or
+/// cannot say what runs. One still in its own run is followed to its end.
+/// A client that did not ask has the service asked nothing more.
+#[tokio::test]
+async fn a_prompts_lost_stream_never_lends_a_helper_a_later_end() -> TestResult {
+    let (own, later) = (run_of("ses_c1"), "exe_later");
+    let asked = json!({"_meta":{"grapt/backgroundEvents":true}});
+    let unsaid = || Script::json("GET", "/api/session/active", 400, UNREADABLE);
+    let rows = || {
+        let reply = answer("msg_3", "stop", "hello back");
+        history(json!([reply, {"type":"user","id":"msg_inp_1"}]))
+    };
+    let completed = Some("completed");
+    for (told, look, end, status) in [
+        (
+            true,
+            vec![running_as(Some(later)), failed_later()],
+            Some(later),
+            completed,
+        ),
+        (true, vec![idle(), failed_later()], Some(later), completed),
+        // Unanswered, it is looked for in history as well.
+        (
+            true,
+            vec![unsaid(), rows(), failed_later()],
+            Some(later),
+            completed,
+        ),
+        (
+            true,
+            vec![unsaid(), rows(), failed_later()],
+            None,
+            completed,
+        ),
+        (
+            true,
+            vec![running_as(None), failed_later()],
+            Some(later),
+            completed,
+        ),
+        (
+            true,
+            vec![running_as(Some(&own))],
+            Some(own.as_str()),
+            Some("failed"),
+        ),
+        (false, Vec::new(), Some(later), None),
+    ] {
+        let root = Scratch::new("acp-background-rebind")?;
+        let lost = connected()
+            + &admitted(1)
+            + &promoted(2, "msg_inp_1")
+            + &spawns(4, "call_1", "ses_c1", "sub_1")
+            + &text(6, "msg_3", "hello");
+        let mut after = vec![
+            window(String::new()),
+            Script::sse("GET", "/api/event", &lost),
+            Script::json("POST", PROMPT, 200, ADMITTED),
+            history(json!([])),
+            Script::sse_chunks_open(
+                "/api/event",
+                vec![connected() + &fails(end) + &succeeded(9)],
+            ),
+            Script::json(
+                "GET",
+                "/api/session/ses_1/permission",
+                200,
+                r#"{"data":[]}"#,
+            ),
+            running(None),
+            rows(),
+        ];
+        after.extend(look);
+        after.extend([rows(), finished()]);
+        let capabilities = if told { asked.clone() } else { json!({}) };
+        let mut acp = start_as(&root, after, 65_536, capabilities).await?;
+        write_rpc(&mut acp.input, hello()).await?;
+        let seen = frames(&mut acp, 3.into()).await?;
+        let reply = seen.last().ok_or("no reply")?;
+        assert_eq!(reply["result"]["stopReason"], "end_turn", "{reply}");
+        let mut expected = vec![json!("hello")];
+        expected.extend(status.map(|status| helper("sub_1", status)));
+        expected.push(json!(" back"));
+        assert_eq!(story(&seen), expected, "{end:?}");
+    }
+    Ok(())
+}
+
+/// With nothing known to be lost, an end that names another run than the
+/// helper's own is still not taken for it: its history says how that ended.
+#[tokio::test]
+async fn an_end_that_names_another_run_is_not_the_helpers_own() -> TestResult {
+    let root = Scratch::new("acp-background-other-run")?;
+    let opened = promoted(1, WAKE)
+        + &spawns(3, "call_1", "ses_c1", "sub_1")
+        + &fails(Some("exe_later"))
+        + &text(5, "msg_1", "working");
+    let after = vec![
+        window(opened),
+        kind(WAKE, "synthetic"),
+        history(json!([])),
+        failed_later(),
+    ];
+    let mut acp = told(&root, after).await?;
+    let expected = [helper("sub_1", "completed"), json!("working")];
+    assert_eq!(told_of(&mut acp, 2).await?, expected);
+    close(acp).await
 }
 
 /// The helper was given more to do while the window was gone. Only the run it
@@ -277,24 +421,13 @@ async fn a_malformed_answer_does_not_stop_a_running_helper() -> TestResult {
 #[tokio::test]
 async fn a_later_run_of_a_helper_says_nothing_of_its_first() -> TestResult {
     let stopped = |id: &str| answer(id, "tool-calls", "looking");
-    let failed = |id: &str| {
-        let error = json!({"type":"provider.error","message":"no"});
-        json!({"type":"assistant","id":id,"error":error,"content":[]})
-    };
+    let failed = broken;
     let done = |id: &str| answer(id, "stop", "report");
-    let more = json!({"type":"synthetic","id":"msg_more",
-        "metadata":{"source":"agent-followup","messageID":"msg_f"}});
+    let more = more();
     let other = synthetic("msg_other");
     let woken = synthetic("msg_shell_wake_9");
     let asked = json!({"type":"user","id":"msg_asked"});
     let (own, later) = (run_of("ses_c1"), "exe_later");
-    let fails = |run: Option<&str>| {
-        let mut data = json!({"error":{"type":"provider.error","message":"no"}});
-        if let Some(run) = run {
-            data["executionID"] = run.into();
-        }
-        elsewhere("session.execution.failed", 9, "ses_c1", data)
-    };
     // A stream that goes on with nothing said of the helper.
     let quiet = || event("session.status", 90, json!({"status":{"type":"idle"}}));
     // Both are over.

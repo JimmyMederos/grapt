@@ -88,6 +88,9 @@ pub(super) trait Follow: Send + Sync {
     /// Background work `event` shows to have ended, which any stream that
     /// holds the window tells of. [`Self::see`] does as much itself.
     fn work<'a>(&'a mut self, event: &'a AdvisoryEvent) -> Seen<'a>;
+    /// Events were lost that only matter to background work: ask how that
+    /// stands. No woken turn is looked for.
+    fn recount(&mut self) -> Seen<'_>;
     /// Whether a woken turn is running or may be about to, as far as the
     /// events seen tell: none that follow may be missed.
     fn following(&self) -> bool;
@@ -520,6 +523,13 @@ impl Lending {
     pub(super) async fn work(&mut self, event: &AdvisoryEvent) {
         if let Some(follower) = self.follower() {
             follower.work(event).await;
+        }
+    }
+
+    /// [`Follow::recount`] while the prompt's stream holds the window.
+    pub(super) async fn recount(&mut self) {
+        if let Some(follower) = self.follower() {
+            follower.recount().await;
         }
     }
 
