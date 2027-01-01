@@ -1012,6 +1012,11 @@ mod permission_config;
 #[path = "headless/message_page_bytes.rs"]
 mod message_page_bytes;
 
+#[path = "headless/acp_door.rs"]
+mod acp_door;
+#[path = "headless/context_sizes.rs"]
+mod context_sizes;
+
 #[path = "headless/bound_session_tools.rs"]
 mod bound_session_tools;
 #[path = "headless/shell_environment.rs"]

@@ -23,7 +23,7 @@ async fn stopped_diagnostics_cannot_delay_the_next_acp_reply(
         let (settled, completion) = oneshot::channel();
         outbound
             .send(Outbound::Message {
-                value: json!({"id":id,"result":{}}),
+                value: json!({"id":id,"result":{}}).into(),
                 settled,
                 timing: Some(context.clone()),
             })
@@ -38,7 +38,7 @@ async fn stopped_diagnostics_cannot_delay_the_next_acp_reply(
     let (settled, completion) = oneshot::channel();
     outbound
         .send(Outbound::Message {
-            value: json!({"id":3,"result":{}}),
+            value: json!({"id":3,"result":{}}).into(),
             settled,
             timing: Some(context),
         })

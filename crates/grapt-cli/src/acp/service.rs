@@ -15,7 +15,8 @@ use super::peer::{AcpConnectionError, Peer};
 use super::session_state::{AttachedSession, RegisteredMcp};
 use super::timing;
 use super::wire::{
-    RpcFault, ACP_PROTOCOL_VERSION, BACKGROUND_EVENTS, BACKGROUND_TURN_ENDED, BACKGROUND_WORK_ENDED,
+    Reply, RpcFault, ACP_PROTOCOL_VERSION, BACKGROUND_EVENTS, BACKGROUND_TURN_ENDED,
+    BACKGROUND_WORK_ENDED,
 };
 use crate::ApiClient;
 
@@ -34,6 +35,8 @@ pub(crate) struct AcpService {
     pub(super) interrupt_slots: Semaphore,
     /// Where a prompt's own input id comes from, before the service answers.
     input_ids: Option<grapt_client::input_ids::ClientInputIds>,
+    /// What `_grapt/api` has under way and holds for the client.
+    pub(super) door: super::door::Door,
     peer: OnceCell<Peer>,
 }
 
@@ -42,6 +45,8 @@ struct ClientCapabilities {
     write_text_file: bool,
     /// Whether it takes the notifications [`BACKGROUND_EVENTS`] adds.
     background_events: bool,
+    /// Whether it asked for `_grapt/api`.
+    door: bool,
 }
 
 impl AcpService {
@@ -61,6 +66,7 @@ impl AcpService {
             prompt_gates: super::turns::PromptGates::default(),
             interrupt_slots: Semaphore::new(interrupt_limit),
             input_ids: grapt_client::input_ids::ClientInputIds::seed(),
+            door: super::door::Door::default(),
             peer: OnceCell::new(),
         })
     }
@@ -69,23 +75,28 @@ impl AcpService {
     /// can name it even if the service's answer never arrives.
     pub(super) fn mint_input(&self) -> Result<String, RpcFault> {
         use grapt_types::IdAuthority as _;
-        let ids = self
-            .input_ids
-            .as_ref()
-            .ok_or_else(|| RpcFault::internal("prompt input ids are unavailable"))?;
+        let ids = self.input_ids()?;
         Ok(format!("msg_{}", ids.mint().as_str()))
+    }
+
+    pub(super) fn input_ids(&self) -> Result<&grapt_client::input_ids::ClientInputIds, RpcFault> {
+        self.input_ids
+            .as_ref()
+            .ok_or_else(|| RpcFault::internal("prompt input ids are unavailable"))
     }
 
     pub(crate) fn is_initialized(&self) -> bool {
         self.initialized.load(Ordering::Acquire)
     }
 
-    /// Register a prompt on the inbound reader before handing its work to a task.
+    /// Register a prompt on the inbound reader before handing its work to a
+    /// task. A `_grapt/api` call comes with the `room` its answer has.
     pub(super) async fn prepare_request(
         self: Arc<Self>,
         method: String,
         params: Value,
-    ) -> impl Future<Output = Result<Value, RpcFault>> {
+        room: Option<usize>,
+    ) -> impl Future<Output = Result<Reply, RpcFault>> {
         let prompt = if method == "session/prompt" {
             Some(self.register_prompt(&params).await)
         } else {
@@ -94,9 +105,13 @@ impl AcpService {
         async move {
             if let Some(registered) = prompt {
                 let (state, intent) = registered?;
-                return self.prompt(params, state, intent).await;
+                return self.prompt(params, state, intent).await.map(Reply::Value);
             }
-            self.handle_request(&method, params).await
+            if let Some(room) = room {
+                return Box::pin(self.door_call(params, room)).await;
+            }
+            let answered = self.handle_request(&method, params).await;
+            answered.map(Reply::Value)
         }
     }
 
@@ -179,6 +194,7 @@ impl AcpService {
             .get("_meta")
             .and_then(|value| value.get(BACKGROUND_EVENTS))
             == Some(&Value::Bool(true));
+        let door = super::door::asked_for(&request.client_capabilities);
         if self
             .initialized
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
@@ -192,6 +208,7 @@ impl AcpService {
             .set(ClientCapabilities {
                 write_text_file,
                 background_events,
+                door,
             })
             .map_err(|_| RpcFault::internal("client capabilities were already bound"))?;
 
@@ -214,12 +231,15 @@ impl AcpService {
                     "list": {},
                     "resume": {}
                 },
-                // Sent only to a client that asks, by the same name set to
-                // `true` in its own capabilities' `_meta`.
-                "_meta": {(BACKGROUND_EVENTS): {
-                    "version": 1,
-                    "notifications": [BACKGROUND_TURN_ENDED, BACKGROUND_WORK_ENDED]
-                }}
+                // Each only for a client that asks, by the same name in its own
+                // capabilities' `_meta`.
+                "_meta": {
+                    (BACKGROUND_EVENTS): {
+                        "version": 1,
+                        "notifications": [BACKGROUND_TURN_ENDED, BACKGROUND_WORK_ENDED]
+                    },
+                    (super::door::CAPABILITY): super::door::advertisement()
+                }
             },
             "authMethods": [],
             "agentInfo": {"name": "Grapt", "version": grapt_types::RELEASE_VERSION}
@@ -272,5 +292,14 @@ impl AcpService {
         self.client_capabilities
             .get()
             .is_some_and(|capabilities| capabilities.background_events)
+    }
+
+    /// Whether `method` is the door, and the client asked for it.
+    pub(super) fn opens_door(&self, method: &str) -> bool {
+        method == super::door::METHOD
+            && self
+                .client_capabilities
+                .get()
+                .is_some_and(|capabilities| capabilities.door)
     }
 }

@@ -127,6 +127,7 @@ async fn session_control_gets_return_retryable_busy_without_parking_the_runtime(
         "preset",
         "instructions/entries",
         "instructions/inspect",
+        "context",
     ]
     .map(|route| format!("/api/session/{session}/{route}"));
     for path in &paths {

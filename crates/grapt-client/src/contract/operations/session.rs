@@ -7,6 +7,8 @@ use super::Method;
 pub enum SessionOperation {
     /// Native read-only last-captured instruction inspection.
     InstructionInspect,
+    /// Native read-only sizes of what fills the session's context.
+    Context,
     /// `v2.session.switchAgent` — bind one session to an agent.
     AgentSelect,
     /// `v2.session.switchModel` — bind one session to a model.
@@ -76,6 +78,7 @@ impl SessionOperation {
     pub fn operation_id(self) -> &'static str {
         match self {
             Self::InstructionInspect => "grapt.instructions.inspect",
+            Self::Context => "grapt.session.context",
             Self::AgentSelect => "v2.session.switchAgent",
             Self::ModelSelect => "v2.session.switchModel",
             Self::List => "v2.session.list",
@@ -115,6 +118,7 @@ impl SessionOperation {
     pub fn template(self) -> &'static str {
         match self {
             Self::InstructionInspect => "/api/session/{sessionID}/instructions/inspect",
+            Self::Context => "/api/session/{sessionID}/context",
             Self::AgentSelect => "/api/session/{sessionID}/agent",
             Self::ModelSelect => "/api/session/{sessionID}/model",
             Self::List | Self::Create => "/api/session",
@@ -151,6 +155,7 @@ impl SessionOperation {
     pub fn method(self) -> Method {
         match self {
             Self::InstructionInspect
+            | Self::Context
             | Self::SubagentModelGet
             | Self::List
             | Self::Get

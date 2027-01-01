@@ -3,7 +3,7 @@
 //! adds beside it, such as trace context.
 
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{json, value::RawValue, Value};
 use tokio::io::{AsyncRead, AsyncReadExt};
 
 use crate::CliLimits;
@@ -151,6 +151,45 @@ pub enum Inbound {
         id: RpcId,
         result: Result<Value, RpcFault>,
     },
+}
+
+/// What answers a request: a value, or JSON text checked already, which goes
+/// out as it is and is never built into a value on the way.
+#[derive(Debug)]
+pub(super) enum Reply {
+    Value(Value),
+    Text(Box<RawValue>),
+}
+
+/// One message as it is written, its fields in the same order either way.
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+pub(super) enum Frame {
+    Value(Value),
+    Text {
+        id: RpcId,
+        jsonrpc: &'static str,
+        result: Box<RawValue>,
+    },
+}
+
+impl From<Value> for Frame {
+    fn from(value: Value) -> Self {
+        Self::Value(value)
+    }
+}
+
+impl Frame {
+    pub(super) fn success(id: &RpcId, result: Reply) -> Self {
+        match result {
+            Reply::Value(result) => Self::Value(Inbound::success(id, result)),
+            Reply::Text(result) => Self::Text {
+                id: id.clone(),
+                jsonrpc: "2.0",
+                result,
+            },
+        }
+    }
 }
 
 impl Inbound {

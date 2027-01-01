@@ -19,6 +19,8 @@ mod acp_background;
 mod acp_background_gap;
 #[path = "public_seams/acp_close.rs"]
 mod acp_close;
+#[path = "public_seams/acp_door.rs"]
+mod acp_door;
 #[path = "public_seams/acp_gap.rs"]
 mod acp_gap;
 #[path = "public_seams/acp_replay.rs"]

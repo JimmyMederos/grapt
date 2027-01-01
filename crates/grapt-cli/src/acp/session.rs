@@ -511,6 +511,7 @@ impl AcpService {
             if self.windows.publish(&state.id, generation) {
                 let mut attached = state.clone();
                 attached.mcp = mcp.to_vec();
+                attached.generation = generation;
                 sessions.insert(state.id.clone(), attached);
                 true
             } else {
@@ -615,6 +616,7 @@ impl AcpService {
         sessions.remove(session);
         self.windows.release(session);
         self.registered_mcp.forget(session).await;
+        self.door.forget(session).await;
         drop(sessions);
         self.prompt_gates.remove(session).await;
     }
@@ -703,6 +705,7 @@ fn attached(record: &Value, cwd: String, catalog: Catalog) -> Result<AttachedSes
         .to_owned();
     Ok(AttachedSession {
         id,
+        generation: 0,
         cwd,
         catalog,
         model,

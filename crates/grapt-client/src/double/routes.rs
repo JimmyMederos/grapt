@@ -25,6 +25,9 @@ impl Transport for ContractDouble {
             Operation::Session(SessionOperation::InstructionInspect) => {
                 self.inspect_instructions(request)
             }
+            Operation::Session(SessionOperation::Context) => {
+                Ok(refusal(501, b"the contract double measures no context"))
+            }
             Operation::Session(SessionOperation::Fork) => Ok(refusal(
                 501,
                 b"the contract double has no durable fork source",

@@ -57,6 +57,16 @@
         "insert": "/params/cwd", "until": {"/id":2}, "expect": {"/error":null}, "capture": "/result/sessionId"
       }
     ],
+    "door": [
+      {
+        "send": {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{"_meta":{"grapt/api":true}}}},
+        "until": {"/id":1}, "expect": {"/result/agentCapabilities/_meta/grapt~1api/dto":"grapt.api.dto.v1","/result/agentCapabilities/_meta/grapt~1api/operations/8":"grapt.session.context","/result/agentCapabilities/_meta/grapt~1api/operations/9":null}
+      },
+      {
+        "send": {"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":null,"mcpServers":[]}},
+        "insert": "/params/cwd", "until": {"/id":2}, "expect": {"/error":null}, "capture": "/result/sessionId"
+      }
+    ],
     "asks": [
       {
         "send": {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{"_meta":{"grapt/backgroundEvents":true}}}},
@@ -89,6 +99,32 @@
       "send": {"jsonrpc":"2.0","id":4,"method":"session/prompt","params":{"sessionId":null,"prompt":[{"type":"text","text":"Continue"}]}},
       "insert": "/params/sessionId", "until": {"/id":4}, "expect": {"/result/stopReason":"end_turn","/error":null},
       "seen": {"/params/update/sessionUpdate":"agent_message_chunk","/params/update/content/text":"turn-two-reply"}
+    },
+    {
+      "send": {"jsonrpc":"2.0","id":5,"method":"_grapt/api","params":{"sessionId":null,"operation":"v2.message.list"}},
+      "insert": "/params/sessionId", "until": {"/id":5}, "expect": {"/error":{"code":-32601,"message":"Method not found","data":{"method":"_grapt/api"}}}
+    }
+  ],
+  "acp profile": [
+    {
+      "send": {"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"sessionId":null,"prompt":[{"type":"text","text":"Two\n lines"}]}},
+      "insert": "/params/sessionId", "until": {"/id":3}, "expect": {"/result/stopReason":"end_turn","/error":null}
+    },
+    {
+      "send": {"jsonrpc":"2.0","id":4,"method":"_grapt/api","params":{"sessionId":"ses_elsewhere","operation":"v2.message.list"}},
+      "until": {"/id":4}, "expect": {"/result":null,"/error/message":"session is not attached to this ACP connection"}
+    },
+    {
+      "send": {"jsonrpc":"2.0","id":5,"method":"_grapt/api","params":{"sessionId":null,"operation":"v2.session.shell","body":{"command":"true"}}},
+      "insert": "/params/sessionId", "until": {"/id":5}, "expect": {"/result":null,"/error/message":"operation is not offered"}
+    },
+    {
+      "send": {"jsonrpc":"2.0","id":6,"method":"_grapt/api","params":{"sessionId":null,"operation":"grapt.session.rewind.preview","body":{"prompts":1}}},
+      "insert": "/params/sessionId", "until": {"/id":6}, "expect": {"/result/status":200,"/result/body/data/prompt":"Two\n lines","/error":null}
+    },
+    {
+      "send": {"jsonrpc":"2.0","id":7,"method":"_grapt/api","params":{"sessionId":null,"operation":"grapt.session.context"}},
+      "insert": "/params/sessionId", "until": {"/id":7}, "expect": {"/result/status":200,"/result/body/captured":true,"/result/body/model":{"providerID":"openai","modelID":"gpt-5.6","limit":{"context":128000}},"/result/body/parts/conversationBytes":24,"/error":null}
     }
   ],
   "acp home": [
@@ -126,7 +162,7 @@
       "insert": "/params/sessionId", "until": {"/id":9}, "expect": {"/error":null}
     }
   ],
-  "told": {"run": {"run": []}, "acp": {"acp": [], "acp home": [
+  "told": {"run": {"run": []}, "door": {"acp profile": []}, "acp": {"acp": [{"/id":5}], "acp home": [
       {"/params/update/sessionUpdate":"agent_message_chunk","/params/update/content/text":"write-done"},
       {"/params/update/toolCallId":"call_w2","/params/update/status":"failed"}
     ]}, "asks": {

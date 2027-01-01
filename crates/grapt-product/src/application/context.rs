@@ -326,7 +326,7 @@ pub(crate) fn entries(
     )
 }
 
-fn require_instruction_read(
+pub(super) fn require_instruction_read(
     read: &super::application_read::ApplicationRead<'_, '_>,
     session: &SessionId,
 ) -> Result<(), SessionLookupApplicationError> {

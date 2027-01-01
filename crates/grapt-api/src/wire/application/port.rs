@@ -47,6 +47,11 @@ pub trait ApplicationPort:
         principal: SealedPrincipal,
         session_id: WireId<grapt_types::SessionId>,
     ) -> ApplicationFuture<crate::wire::InstructionInspectionDto, SessionLookupApplicationError>;
+    fn session_context(
+        &self,
+        principal: SealedPrincipal,
+        session_id: WireId<grapt_types::SessionId>,
+    ) -> ApplicationFuture<crate::wire::SessionContextInspectionDto, SessionLookupApplicationError>;
     fn instruction_entry_put(
         &self,
         principal: SealedPrincipal,

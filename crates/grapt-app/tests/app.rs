@@ -13,12 +13,10 @@ mod provider_wire;
 mod service_tier;
 
 use provider_wire::Endpoint;
-use std::collections::BTreeMap;
-use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
+use std::{collections::BTreeMap, fs, fs::File, time::Duration};
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 type RunOut = TestResult<(ExitStatus, String, String)>;

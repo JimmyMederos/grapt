@@ -1,8 +1,8 @@
 //! A journal row this build cannot decode is skipped and named, a field a
 //! later writer adds is read, and this build still writes the exact shape.
 use grapt_session::instruction::{
-    InstructionProjector, InstructionService, InstructionValue, RefreshInput, RefreshOutcome,
-    SourceObservation,
+    InstructionError, InstructionProjector, InstructionService, InstructionValue, RefreshInput,
+    RefreshOutcome, SourceObservation,
 };
 use grapt_store::{AggregateId, AppendInput, EventStore};
 use grapt_types::{EventVersion, InstructionKey, SessionId};
@@ -240,5 +240,97 @@ fn skipped_damaged_rows_still_spend_the_request_read_budget() -> TestResult {
     );
     drop((store, raw));
     std::fs::remove_file(&path)?;
+    Ok(())
+}
+
+/// Sizes are of the values a request would read, and come with none of them.
+#[test]
+fn current_sizes_are_what_is_stored_under_each_key() -> TestResult {
+    let mut store = EventStore::open_in_memory()?;
+    InstructionService::ensure_tables(&mut store)?;
+    let session: SessionId = "ses_sizes".parse()?;
+    store.elect_writer(&AggregateId::Session(session.clone()))?;
+    assert_eq!(InstructionService::current_sizes(&store, &session)?, None);
+    refresh(&mut store, "evt_sizes_first", &session, "one")?;
+    refresh(&mut store, "evt_sizes_second", &session, "réad two")?;
+    let sizes = InstructionService::current_sizes(&store, &session)?.ok_or("no sizes")?;
+    assert_eq!(sizes.len(), 1);
+    assert_eq!((sizes[0].0.as_str(), sizes[0].1), ("core/base", 9));
+    Ok(())
+}
+
+/// What another reader skips and names, a size refuses to leave out.
+#[test]
+fn current_sizes_refuse_a_damaged_event_or_value() -> TestResult {
+    for (label, damage) in [
+        (
+            "sizes-row",
+            "UPDATE event SET data = X'FF00FE' WHERE id LIKE '%_1'",
+        ),
+        (
+            "sizes-missing",
+            "DELETE FROM instruction_blob WHERE value = 'two'",
+        ),
+        (
+            "sizes-changed",
+            "UPDATE instruction_blob SET value = 'twó' WHERE value = 'two'",
+        ),
+        (
+            "sizes-superseded",
+            "UPDATE instruction_blob SET value = X'FF00FE' WHERE value = 'one'",
+        ),
+    ] {
+        let (store, raw, session, path) = file_store(label, &["one", "two"])?;
+        assert!(InstructionService::current_sizes(&store, &session).is_ok());
+        assert_eq!(raw.execute(damage, [])?, 1, "{label}");
+        let refused = InstructionService::current_sizes(&store, &session);
+        assert!(
+            matches!(&refused, Err(InstructionError::Corruption { reason })
+                if reason.contains("unreadable")),
+            "{label}: {refused:?}"
+        );
+        drop((store, raw));
+        std::fs::remove_file(&path)?;
+    }
+    Ok(())
+}
+
+/// Each bound refuses from the stored length, whichever row outgrows it.
+#[test]
+fn current_sizes_refuse_what_is_past_their_bounds() -> TestResult {
+    let value = "UPDATE instruction_blob SET value = printf('%.*c', 1048577, 'x')";
+    let event = "UPDATE event SET data = printf('%.*c', 65537, 'x')
+                 WHERE type LIKE 'session.instructions.updated.%'";
+    let cache = "UPDATE instruction_state SET initial_values = printf('%.*c', 131073, 'x')";
+    let fork = |id: &str, kind: &str, data: &str| {
+        format!(
+            "INSERT INTO event
+               (id, aggregate_id, aggregate_family, seq, created, type, data, writer_epoch)
+             SELECT {id}, aggregate_id, aggregate_family, seq + 1, created, {kind}, {data},
+                    writer_epoch FROM event"
+        )
+    };
+    let (id, kind, data) = ("'evt_wide_fork'", "'session.forked.2'", "'{}'");
+    let wide_id = fork("'evt_' || printf('%.*c', 253, 'x')", kind, data);
+    let wide_kind = fork(id, "'session.forked.' || printf('%.*c', 114, '2')", data);
+    let wide_data = fork(id, kind, "printf('%.*c', 65537, 'x')");
+    for (label, past) in [
+        ("sizes-wide-value", value),
+        ("sizes-wide-event", event),
+        ("sizes-wide-cache", cache),
+        ("sizes-wide-fork", wide_data.as_str()),
+        ("sizes-wide-fork-id", wide_id.as_str()),
+        ("sizes-wide-fork-kind", wide_kind.as_str()),
+    ] {
+        let (store, raw, session, path) = file_store(label, &["one"])?;
+        assert_eq!(raw.execute(past, [])?, 1, "{label}");
+        let refused = InstructionService::current_sizes(&store, &session);
+        assert!(
+            matches!(refused, Err(InstructionError::EntryBound { .. })),
+            "{label}: {refused:?}"
+        );
+        drop((store, raw));
+        std::fs::remove_file(&path)?;
+    }
     Ok(())
 }

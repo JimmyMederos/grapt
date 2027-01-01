@@ -173,6 +173,7 @@ pub enum PermissionRequest {
 pub enum InstructionRequest {
     EntryList(WireId<grapt_types::SessionId>),
     Inspect(WireId<grapt_types::SessionId>),
+    Context(WireId<grapt_types::SessionId>),
     EntryPut {
         session_id: WireId<grapt_types::SessionId>,
         key: super::InstructionEntryKeyDto,

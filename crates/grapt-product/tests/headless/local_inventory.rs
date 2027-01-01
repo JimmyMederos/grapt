@@ -1,7 +1,10 @@
 //! A local compatible provider supplies its own bounded context metadata.
 use super::*;
 
-fn configure(root: &Path, context: Option<u64>) -> Result<(), Box<dyn std::error::Error>> {
+pub(super) fn configure(
+    root: &Path,
+    context: Option<u64>,
+) -> Result<(), Box<dyn std::error::Error>> {
     let path = root.join("grapt.jsonc");
     let mut config: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
     config

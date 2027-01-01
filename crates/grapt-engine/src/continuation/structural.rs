@@ -349,7 +349,8 @@ pub fn declared_bytes_over<S: ExposedStore>(
 const IMAGE_RECEIPT_PREFIX: &[u8] = b"{\"kind\":\"secode-image-v1\"";
 const IMAGE_RECEIPT_PEEK_CHUNK_BYTES: u64 = 64 * 1024;
 
-fn is_image_receipt_artifact(
+/// Whether a completed tool output is an image receipt, by its first bytes.
+pub fn is_image_receipt_artifact(
     artifacts: &FilesystemArtifactStore,
     artifact: &grapt_types::ToolTerminalArtifact,
     cap: usize,

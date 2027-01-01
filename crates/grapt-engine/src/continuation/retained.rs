@@ -409,6 +409,36 @@ impl RetainedContext {
     }
 }
 
+/// What a Session's newest visible compaction covers, without restoring it.
+#[derive(Debug)]
+pub struct VisibleCut {
+    /// History from here on is still sent as it was.
+    pub from: EventSeq,
+    /// History before here is, too, when the compaction kept a prefix.
+    pub preserved_prefix_until: Option<EventSeq>,
+    pub summary: CompactionSummary,
+}
+
+/// The cut a request over `session` is planned from, read only.
+pub fn visible_cut(
+    store: &grapt_store::EventStore,
+    artifacts: &FilesystemArtifactStore,
+    session: &SessionId,
+) -> Result<Option<VisibleCut>, RetainedError> {
+    let Some((_, committed, descriptor)) =
+        grapt_store::compaction::latest_visible_descriptor(store.connection(), session)
+            .map_err(RetainedError::UnreadableContext)?
+    else {
+        return Ok(None);
+    };
+    let selection = read_validated_selection(artifacts, session, committed, &descriptor)?;
+    Ok(Some(VisibleCut {
+        from: EventSeq::new(selection.from),
+        preserved_prefix_until: selection.preserved_prefix_until.map(EventSeq::new),
+        summary: descriptor.summary().clone(),
+    }))
+}
+
 fn load_retained_summary(
     artifacts: &FilesystemArtifactStore,
     summary: &CompactionSummary,

@@ -83,6 +83,7 @@ impl Operation {
         Operation::Catalog(CatalogOperation::CommandList),
         Operation::Catalog(CatalogOperation::CommandInspect),
         Operation::Session(SessionOperation::InstructionInspect),
+        Operation::Session(SessionOperation::Context),
         Operation::Session(SessionOperation::List),
         Operation::Session(SessionOperation::Create),
         Operation::Session(SessionOperation::Fork),

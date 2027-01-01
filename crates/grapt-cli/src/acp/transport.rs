@@ -13,8 +13,9 @@ use tokio::sync::{mpsc, Mutex, Notify, Semaphore};
 use tokio::task::{JoinHandle, JoinSet};
 
 use super::diagnostics::DiagnosticOutput;
+use super::door::MAX_CALLS;
 use super::peer::{AcpConnectionError, Outbound, Peer, WRITE_ALLOWANCE};
-use super::wire::{FrameRead, FrameReader, Inbound, RpcFault, RpcId};
+use super::wire::{Frame, FrameRead, FrameReader, Inbound, RpcFault, RpcId};
 use super::AcpService;
 use crate::CliLimits;
 
@@ -64,6 +65,7 @@ where
         service,
         peer,
         semaphore: Arc::new(Semaphore::new(maximum)),
+        door: Arc::new(Semaphore::new(MAX_CALLS)),
         active: Arc::new(Mutex::new(BTreeSet::new())),
         maximum,
         batch_drained: Arc::new(Notify::new()),
@@ -135,6 +137,9 @@ struct ConnectionDispatch {
     service: Arc<AcpService>,
     peer: Peer,
     semaphore: Arc<Semaphore>,
+    /// `_grapt/api` calls, apart from the protocol's own requests so that
+    /// however many wait, a prompt is still admitted.
+    door: Arc<Semaphore>,
     active: Arc<Mutex<BTreeSet<RpcId>>>,
     maximum: usize,
     batch_drained: Arc<Notify>,
@@ -287,7 +292,13 @@ impl ConnectionDispatch {
         method: String,
         params: Value,
     ) -> Result<(), AcpConnectionError> {
-        let fault = match admit_request(&self.active, &self.semaphore, &id).await {
+        let door = self.service.opens_door(&method);
+        let (pool, maximum) = if door {
+            (&self.door, MAX_CALLS)
+        } else {
+            (&self.semaphore, self.maximum)
+        };
+        let fault = match admit_request(&self.active, pool, &id).await {
             RequestAdmission::Admitted(permit) => {
                 let (timing, batch) = if method == "session/prompt" {
                     let timing = super::session::session_id(&params)
@@ -299,7 +310,9 @@ impl ConnectionDispatch {
                 } else {
                     (None, None)
                 };
-                let request = self.service.clone().prepare_request(method, params).await;
+                let room = door.then(|| answer_room(&id, self.peer.frame_limit()));
+                let service = self.service.clone();
+                let request = service.prepare_request(method, params, room).await;
                 let peer = self.peer.clone();
                 let active = self.active.clone();
                 tasks.spawn(async move {
@@ -309,8 +322,8 @@ impl ConnectionDispatch {
                     }
                     let result = request.await;
                     let message = match result {
-                        Ok(result) => Inbound::success(&id, result),
-                        Err(fault) => Inbound::failure(Some(&id), &fault),
+                        Ok(result) => Frame::success(&id, result),
+                        Err(fault) => Inbound::failure(Some(&id), &fault).into(),
                     };
                     let written = send_response(&peer, Some(&id), message, timing).await;
                     remove_active(&active, &id).await;
@@ -319,7 +332,7 @@ impl ConnectionDispatch {
                 return Ok(());
             }
             RequestAdmission::Duplicate => RpcFault::invalid_request("duplicate active request id"),
-            RequestAdmission::Busy => RpcFault::server_busy(self.maximum),
+            RequestAdmission::Busy => RpcFault::server_busy(maximum),
         };
         send_response(
             &self.peer,
@@ -345,6 +358,14 @@ fn refusal_fits(id: &RpcId, maximum: usize) -> Result<bool, AcpConnectionError> 
     Ok(encoded.len() < maximum)
 }
 
+/// What a result may take of the line that answers `id`. The `null` it is
+/// measured beside leaves the newline its place, and the line short of its
+/// bound.
+fn answer_room(id: &RpcId, maximum: usize) -> usize {
+    let envelope = Inbound::success(id, Value::Null).to_string().len();
+    maximum.saturating_sub(envelope)
+}
+
 fn response_overflow(maximum: usize) -> RpcFault {
     RpcFault::internal(format!(
         "ACP response exceeded the {maximum}-byte frame bound"
@@ -354,7 +375,7 @@ fn response_overflow(maximum: usize) -> RpcFault {
 async fn send_response(
     peer: &Peer,
     id: Option<&RpcId>,
-    message: Value,
+    message: impl Into<Frame>,
     timing: Option<grapt_types::timing::TimingContext>,
 ) -> Result<(), AcpConnectionError> {
     match peer.message_with_timing(message, timing).await {
@@ -414,7 +435,7 @@ where
 
 async fn write_message(
     output: &mut (impl AsyncWrite + Unpin),
-    value: &Value,
+    value: &impl serde::Serialize,
     maximum: usize,
     timing: Option<&grapt_types::timing::TimingContext>,
 ) -> Result<(), AcpConnectionError> {

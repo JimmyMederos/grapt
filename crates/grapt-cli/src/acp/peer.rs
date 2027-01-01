@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 use thiserror::Error;
 use tokio::sync::{mpsc, oneshot, Mutex};
 
-use super::wire::{RpcFault, RpcId};
+use super::wire::{Frame, RpcFault, RpcId};
 
 pub(super) const WRITE_ALLOWANCE: Duration = Duration::from_secs(30);
 const CLIENT_REPLY_ALLOWANCE: Duration = Duration::from_secs(1_800);
@@ -35,7 +35,7 @@ pub enum AcpConnectionError {
 
 pub(super) enum Outbound {
     Message {
-        value: Value,
+        value: Frame,
         settled: oneshot::Sender<Result<(), AcpConnectionError>>,
         timing: Option<grapt_types::timing::TimingContext>,
     },
@@ -50,7 +50,7 @@ impl Slot<'_> {
     /// caller dropped after that poll has sent it all the same.
     async fn send(
         self,
-        value: Value,
+        value: Frame,
         timing: Option<grapt_types::timing::TimingContext>,
     ) -> Result<(), AcpConnectionError> {
         let (settled, received) = oneshot::channel();
@@ -69,7 +69,7 @@ impl Slot<'_> {
         method: &'static str,
         params: Value,
     ) -> Result<(), AcpConnectionError> {
-        self.send(notification(method, params), None).await
+        self.send(notification(method, params).into(), None).await
     }
 }
 
@@ -110,13 +110,13 @@ impl Peer {
         self.frame_bytes
     }
 
-    pub(super) async fn message(&self, value: Value) -> Result<(), AcpConnectionError> {
+    pub(super) async fn message(&self, value: impl Into<Frame>) -> Result<(), AcpConnectionError> {
         self.message_with_timing(value, None).await
     }
 
     pub(super) async fn message_with_timing(
         &self,
-        value: Value,
+        value: impl Into<Frame>,
         timing: Option<grapt_types::timing::TimingContext>,
     ) -> Result<(), AcpConnectionError> {
         let enqueue = timing
@@ -124,7 +124,7 @@ impl Peer {
             .map(|context| context.span(grapt_types::timing::TimingStage::AcpEnqueue));
         let slot = self.reserve().await?;
         drop(enqueue);
-        slot.send(value, timing).await
+        slot.send(value.into(), timing).await
     }
 
     /// Wait for room in the output queue. A caller dropped while it waits has

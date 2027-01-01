@@ -196,6 +196,47 @@ closed_object! { pub struct InstructionInspectionDto => "inline:instruction-insp
     required keys: BoundedVec<BoundedString<256>, MAX_CATALOG_ROWS> => "keys",
 } }
 
+// What fills a Session's context: sizes only, never a value. Every size is in
+// stored bytes; only `tokens` counts tokens, and only as a provider reported.
+closed_object! { pub struct SessionContextInspectionDto => "inline:session-context" {
+    required model: SessionContextModelDto => "model",
+    required captured: bool => "captured",
+    required instructions: BoundedVec<SessionContextInstructionDto, MAX_CATALOG_ROWS> => "instructions",
+    required parts: SessionContextPartsDto => "parts",
+    nullable tokens: SessionContextTokensDto => "tokens",
+} }
+closed_object! { pub struct SessionContextModelDto => "inline:session-context-model" {
+    nullable provider: DtoString => "providerID",
+    nullable model: DtoString => "modelID",
+    required limit: SessionContextLimitDto => "limit",
+} }
+closed_object! { pub struct SessionContextLimitDto => "inline:session-context-limit" {
+    nullable context: NonNegativeU64 => "context",
+} }
+closed_object! { pub struct SessionContextInstructionDto => "inline:session-context-instruction" {
+    required key: BoundedString<256> => "key",
+    required bytes: NonNegativeU64 => "bytes",
+    required withheld: bool => "withheld",
+} }
+closed_object! { named pub struct SessionContextPartsDto => "inline:session-context-parts" {
+    required instructions: NonNegativeU64 => "instructionsBytes",
+    required conversation: NonNegativeU64 => "conversationBytes",
+    required tool_results: NonNegativeU64 => "toolResultsBytes",
+    required images: NonNegativeU64 => "imageBytes",
+    required image_count: NonNegativeU64 => "imageCount",
+    required summary: NonNegativeU64 => "summaryBytes",
+    required opaque: NonNegativeU64 => "opaqueBytes",
+    required total: NonNegativeU64 => "totalBytes",
+} }
+// The newest response's own report. A count its provider left out is null.
+closed_object! { pub struct SessionContextTokensDto => "inline:session-context-tokens" {
+    nullable input: SafeTokenCount => "input",
+    nullable output: SafeTokenCount => "output",
+    nullable cache_read: SafeTokenCount => "cacheRead",
+    nullable cache_write: SafeTokenCount => "cacheWrite",
+    nullable total: SafeTokenCount => "total",
+} }
+
 #[cfg(test)]
 mod tests {
     use super::*;
