@@ -2,6 +2,7 @@ pub(crate) mod application_read;
 pub(crate) mod carry;
 pub(crate) mod compaction_lineage;
 pub(crate) mod context;
+pub(crate) mod context_sizes;
 pub(crate) mod context_trim_notice;
 mod erasure;
 pub(crate) mod generation_patch;

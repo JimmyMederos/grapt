@@ -45,6 +45,12 @@ fn acp_declines_user_input_and_accepts_the_next_prompt() -> TestResult {
     Ok(())
 }
 
+/// It refuses what it does not hold or offer. The client above never asked.
+#[test]
+fn acp_opens_its_door_to_a_client_that_asked() -> TestResult {
+    exercise("acp profile", "door", &[], &["turn1"]).map(drop)
+}
+
 /// Each command left running ends once the prompt that started it was answered.
 /// The first turn it wakes edits with approval; the second is cancelled. Only a
 /// client that asked is told as each command, and each of the turns, is over;

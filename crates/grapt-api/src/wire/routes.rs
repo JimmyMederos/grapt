@@ -141,6 +141,7 @@ dogfood_endpoints! {
     HostNativeMailResume => Post "/api/session/{sessionID}/stateengine/resume",
     InstructionEntryList => Get "/api/session/{sessionID}/instructions/entries",
     InstructionInspect => Get "/api/session/{sessionID}/instructions/inspect",
+    SessionContext => Get "/api/session/{sessionID}/context",
     InstructionEntryPut => Put "/api/session/{sessionID}/instructions/entries/{key}",
     InstructionEntryRemove => Delete "/api/session/{sessionID}/instructions/entries/{key}",
     SessionMessages => Get "/api/session/{sessionID}/message",

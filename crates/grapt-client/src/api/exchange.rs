@@ -95,6 +95,19 @@ impl ApiClient {
         serde_json::from_slice(&body).map_err(|_| (ApiClientError::Decode, None))
     }
 
+    /// The service's own answer to `request`, a refusal like any other, and
+    /// its body as received. Sent once: no failure of it is ever reissued.
+    pub async fn answer(
+        &self,
+        request: &WireRequest,
+    ) -> Result<(StatusCode, Vec<u8>), ApiClientError> {
+        self.within_body_bound(request)?;
+        let reply = self.exchange(request).send().await?;
+        let status = reply.status();
+        let body = bounded_body(reply, MAX_RESPONSE_BODY_BYTES).await?;
+        Ok((status, body))
+    }
+
     pub(super) fn within_body_bound(&self, request: &WireRequest) -> Result<(), ApiClientError> {
         let maximum = self.body_bound;
         if request.body().map_or(0, <[u8]>::len) > maximum {

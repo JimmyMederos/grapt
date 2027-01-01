@@ -217,13 +217,18 @@ fn workspace_extension(operation: &Operation) -> bool {
 
 /// Inspection and MCP routes admitted beside the frozen record. Checks `operation` and answers whether it is one.
 fn inspect_and_mcp_extension(operation: &Operation) -> bool {
-    if *operation == Operation::Session(SessionOperation::InstructionInspect) {
-        assert_eq!(
-            operation.template(),
-            "/api/session/{sessionID}/instructions/inspect"
-        );
+    let inspected = match *operation {
+        Operation::Session(SessionOperation::InstructionInspect) => {
+            Some(("instructions/inspect", "grapt.instructions.inspect"))
+        }
+        Operation::Session(SessionOperation::Context) => Some(("context", "grapt.session.context")),
+        _ => None,
+    };
+    if let Some((route, id)) = inspected {
+        let template = format!("/api/session/{{sessionID}}/{route}");
+        assert_eq!(operation.template(), template);
         assert_eq!(operation.method().as_str(), "GET");
-        assert_eq!(operation.operation_id(), "grapt.instructions.inspect");
+        assert_eq!(operation.operation_id(), id);
         assert!(operation.needs_session());
         return true;
     }
@@ -353,6 +358,7 @@ const EVERY_NAMEABLE: &[Operation] = &[
     Operation::Catalog(CatalogOperation::CommandList),
     Operation::Catalog(CatalogOperation::CommandInspect),
     Operation::Session(SessionOperation::InstructionInspect),
+    Operation::Session(SessionOperation::Context),
     Operation::Catalog(CatalogOperation::ModelList),
     Operation::Catalog(CatalogOperation::ModelDefault),
     Operation::Session(SessionOperation::AgentSelect),
@@ -432,7 +438,8 @@ fn exhaustive(operation: Operation) {
         Operation::Catalog(CatalogOperation::AgentList) => "",
         Operation::Catalog(CatalogOperation::CommandList)
         | Operation::Catalog(CatalogOperation::CommandInspect)
-        | Operation::Session(SessionOperation::InstructionInspect) => "",
+        | Operation::Session(SessionOperation::InstructionInspect)
+        | Operation::Session(SessionOperation::Context) => "",
         Operation::Catalog(CatalogOperation::ModelList) => "",
         Operation::Catalog(CatalogOperation::ModelDefault) => "",
         Operation::Session(SessionOperation::AgentSelect) => "",

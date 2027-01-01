@@ -49,6 +49,10 @@ pub(super) async fn decode_host_and_instructions(
             .map(InstructionRequest::Inspect)
             .map(ApplicationRequest::Instruction)
             .map_err(query_error_response),
+        HostInstructionEndpoint::SessionContext => session_only(&request)
+            .map(InstructionRequest::Context)
+            .map(ApplicationRequest::Instruction)
+            .map_err(query_error_response),
     }
 }
 

@@ -177,6 +177,11 @@ pub(super) async fn execute_instructions(
             StatusCode::OK,
             session_lookup_error_response,
         ),
+        InstructionRequest::Context(session_id) => json_or(
+            application.session_context(principal, session_id).await,
+            StatusCode::OK,
+            session_lookup_error_response,
+        ),
         InstructionRequest::EntryPut {
             session_id,
             key,

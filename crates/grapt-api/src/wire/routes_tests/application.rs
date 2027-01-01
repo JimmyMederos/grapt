@@ -150,6 +150,14 @@ impl ApplicationPort for NeverApplication {
     {
         never!()
     }
+    fn session_context(
+        &self,
+        _principal: SealedPrincipal,
+        _session_id: WireId<grapt_types::SessionId>,
+    ) -> ApplicationFuture<crate::wire::SessionContextInspectionDto, SessionLookupApplicationError>
+    {
+        never!()
+    }
     fn instruction_entry_remove(
         &self,
         _principal: SealedPrincipal,

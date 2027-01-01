@@ -615,6 +615,7 @@ impl AcpService {
         sessions.remove(session);
         self.windows.release(session);
         self.registered_mcp.forget(session).await;
+        self.door.forget(session).await;
         drop(sessions);
         self.prompt_gates.remove(session).await;
     }

@@ -21,13 +21,13 @@ use grapt_api::wire::{
     SandboxGrantRevokeResponseDto, SandboxWorktreeConfigRequestDto,
     SandboxWorktreeConfigResponseDto, SessionActiveApplicationError, SessionActiveResponseDto,
     SessionAgentSelectDto, SessionCapabilityPutDto, SessionCompactApplicationError,
-    SessionCreateApplicationError, SessionCreateRequestDto, SessionForkRequestDto,
-    SessionFormListResponseDto, SessionListApplicationError, SessionListQueryDto,
-    SessionLookupApplicationError, SessionMessageApplicationError, SessionMessageResponseDto,
-    SessionMessagesApplicationError, SessionMessagesResponseDto, SessionModelSelectDto,
-    SessionPendingListResponseDto, SessionPresetResponseDto, SessionPresetSelectDto,
-    SessionPromptApplicationError, SessionRenameRequestDto, SessionResponseDto,
-    SessionSubagentModelResponseDto, SessionsResponseDto, ShellListResponseDto,
+    SessionContextInspectionDto, SessionCreateApplicationError, SessionCreateRequestDto,
+    SessionForkRequestDto, SessionFormListResponseDto, SessionListApplicationError,
+    SessionListQueryDto, SessionLookupApplicationError, SessionMessageApplicationError,
+    SessionMessageResponseDto, SessionMessagesApplicationError, SessionMessagesResponseDto,
+    SessionModelSelectDto, SessionPendingListResponseDto, SessionPresetResponseDto,
+    SessionPresetSelectDto, SessionPromptApplicationError, SessionRenameRequestDto,
+    SessionResponseDto, SessionSubagentModelResponseDto, SessionsResponseDto, ShellListResponseDto,
     SideQuestionRequestDto, SideQuestionResponseDto, SkillListResponseDto, WireId,
     WorkspaceDiffResponseDto, WorkspaceWorktreeRequestDto, WorkspaceWorktreeResponseDto,
 };
@@ -275,6 +275,14 @@ impl ApplicationPort for ServerApplication {
         session_id: WireId<SessionId>,
     ) -> ApplicationFuture<InstructionInspectionDto, SessionLookupApplicationError> {
         sessions::instruction_inspect(self, session_id)
+    }
+
+    fn session_context(
+        &self,
+        _principal: SealedPrincipal,
+        session_id: WireId<SessionId>,
+    ) -> ApplicationFuture<SessionContextInspectionDto, SessionLookupApplicationError> {
+        crate::application::context_sizes::inspect(self, session_id.as_inner().clone())
     }
 
     fn instruction_entry_put(

@@ -226,8 +226,11 @@ async fn acp_session_registration_is_live_and_deduplicated_per_session_config() 
     );
     assert_eq!(
         initialized["result"]["agentCapabilities"]["_meta"],
-        serde_json::json!({"grapt/backgroundEvents": {"version": 1, "notifications":
-            ["_grapt/background_turn_ended", "_grapt/background_work_ended"]}})
+        serde_json::json!({
+            "grapt/backgroundEvents": {"version": 1, "notifications":
+                ["_grapt/background_turn_ended", "_grapt/background_work_ended"]},
+            "grapt/api": super::acp_door::advertised()
+        })
     );
 
     let local = serde_json::json!({"name":"tools","command":"runner","args":["serve"],"env":[{"name":"TOKEN","value":"private"}]});

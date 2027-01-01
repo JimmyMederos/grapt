@@ -10,6 +10,8 @@ mod client_slot;
 mod content;
 mod delivery;
 mod diagnostics;
+mod door;
+mod door_call;
 mod events;
 mod peer;
 mod prompt_rows {

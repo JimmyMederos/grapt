@@ -139,23 +139,38 @@ pub(super) async fn start_as(
     buffer: usize,
     capabilities: Value,
 ) -> TestResult<Acp> {
+    start_within(root, after, buffer, capabilities, CliLimits::production()).await
+}
+
+/// [`start_as`] under `limits` of its own.
+pub(super) async fn start_within(
+    root: &Scratch,
+    after: Vec<Script>,
+    buffer: usize,
+    capabilities: Value,
+    limits: CliLimits,
+) -> TestResult<Acp> {
     let cwd = root.path().to_string_lossy().replace('\\', "/");
     let mut scripts = session_scripts(&cwd);
     scripts.extend(after);
-    let mut acp = connect(scripts, buffer, capabilities).await?;
+    let mut acp = connect(scripts, buffer, capabilities, limits).await?;
     acp.created = acp
         .call(2, "session/new", json!({"cwd":cwd,"mcpServers":[]}))
         .await?;
     Ok(acp)
 }
 
-async fn connect(mut scripts: Vec<Script>, buffer: usize, capabilities: Value) -> TestResult<Acp> {
+async fn connect(
+    mut scripts: Vec<Script>,
+    buffer: usize,
+    capabilities: Value,
+    limits: CliLimits,
+) -> TestResult<Acp> {
     scripts.push(Script::status("GET", SENTINEL, 204).require_windows_closed());
     let (endpoint, server) = spawn_server(scripts).await?;
     let (stdin, input) = tokio::io::duplex(65_536);
     let (stdout, client_output) = tokio::io::duplex(buffer);
     let (client, stderr) = (client(&endpoint)?, tokio::io::sink());
-    let limits = CliLimits::production();
     let serving = serve_acp(client, stdin, stdout, stderr, limits);
     let (task, output) = (tokio::spawn(serving), BufReader::new(client_output));
     let created = Value::Null;
@@ -296,7 +311,7 @@ async fn fork_failures_roll_back_only_the_child_and_release_its_claim() -> TestR
             Script::status("DELETE", "/api/session/ses_child?if_unmodified=1", 204)
                 .require_windows_closed(),
         );
-        let mut acp = connect(scripts, 65_536, json!({})).await?;
+        let mut acp = connect(scripts, 65_536, json!({}), CliLimits::production()).await?;
         let reply = acp
             .call(
                 2,
@@ -365,7 +380,7 @@ async fn a_prompt_after_a_lost_window_restores_its_mcp_servers_first() -> TestRe
         replaced_mcp("ses_1", servers),
         Script::json("POST", prompts, 400, r#"{"error":"refused"}"#),
     ]);
-    let mut acp = connect(scripts, 65_536, json!({})).await?;
+    let mut acp = connect(scripts, 65_536, json!({}), CliLimits::production()).await?;
     let tools = json!([{"name":"tools","command":"runner","args":[],"env":[]}]);
     let created = acp
         .call(2, "session/new", json!({"cwd":cwd,"mcpServers":tools}))

@@ -152,6 +152,43 @@ is `finished`. While the service cannot say, it is asked again a few times, and
 after that the helper's wake still tells of its end. What another client's
 prompt has since covered in history may stay unreported.
 
+## Going back and reading context over ACP
+
+An ACP client can also reach a few operations of the service's own API, for the
+sessions it has attached. A client that sets `"grapt/api"` to `true` or to an
+object in the `_meta` of its `clientCapabilities` can send the request
+`_grapt/api`; to any other, that method does not exist. `initialize` lists the
+operations under `agentCapabilities._meta["grapt/api"]`: previewing and doing a
+rewind, an undo and a redo, listing messages, inspecting instructions, and the
+[context sizes](context.md#sizes). No other operation can be reached this way.
+
+```json
+{"sessionId": "ses_1", "operation": "grapt.session.rewind.preview", "body": {"prompts": 1}}
+```
+
+`body` is the operation's own request. `v2.message.list` takes a `query` of
+`limit`, `order` and `cursor`. The answer is the service's, a refusal too:
+
+```json
+{"status": 200, "body": {"data": {}}}
+```
+
+- An answer too long for one line comes as `{"status": 200, "part": "...",
+  "next": "..."}`. Send `{"next": "..."}` alone for the part after it, until
+  `next` is `null`; the parts join to the JSON text of the body. Each `next`
+  works once, for a minute, and while its session stays attached. Of many long
+  answers left unread, the oldest are dropped.
+- `{"status": null, "outcome": "unknown"}` means the request was sent and its
+  answer was lost, so it may have been done. It is never sent again. Ask for a
+  new preview to see what happened.
+- An error means that nothing was sent. At most eight calls of one session run
+  at once. They take no room from prompts and cancels.
+
+A rewind preview's `prompt` is the text of the message its `messageID` names, as
+`v2.message.list` gives it. An image sent with text appears there as
+`[Image attached: name]` after the text, and one sent alone leaves the text
+empty.
+
 ## Managing checkouts in the native TUI
 
 Select the source session or project, then use:

@@ -11,8 +11,7 @@ fn doctor_reports_read_only_health_and_keeps_credentials_private() -> TestResult
     let rep: Value = serde_json::from_str(&out)?;
     assert_eq!(rep["configuration"]["status"], "valid", "{rep}");
     assert_eq!(rep["providers"], json!(["openai"]));
-    assert_eq!(rep["store"]["status"], "absent");
-    assert_eq!(rep["version"], "0.1.7");
+    assert!(rep["store"]["status"] == "absent" && rep["version"] == "0.1.7");
     let build = rep["build"].as_str().unwrap_or_default();
     assert!(build.starts_with("build "));
     assert!(rep["healthy"] == st.success() && rep["healthy"] == rep["sandbox"]["ready"]);
@@ -70,8 +69,7 @@ fn doctor_distinguishes_backend_availability_from_unsafe_scratch() -> TestResult
     command.env("TMPDIR", &temp).args(["doctor", "--json"]);
     let (status, out, err) = s.finish(command)?;
     let report: Value = serde_json::from_str(&out)?;
-    assert_eq!(status.code(), Some(4));
-    assert_eq!(report["sandbox"]["ready"], false);
+    assert!(status.code() == Some(4) && report["sandbox"]["ready"] == false);
     let ok = err.contains("backend available") && err.contains("private temp");
     assert!(ok, "{err}");
     Ok(())

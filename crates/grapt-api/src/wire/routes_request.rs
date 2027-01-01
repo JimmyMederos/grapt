@@ -29,6 +29,7 @@ enum HostInstructionEndpoint {
     SessionCapabilityPut,
     InstructionEntryList,
     InstructionInspect,
+    SessionContext,
 }
 
 enum HostControlEndpoint {
@@ -178,6 +179,7 @@ fn group_endpoint(endpoint: Endpoint) -> GroupedEndpoint {
         E::SessionCapabilityPut => G::HostInstruction(Hi::SessionCapabilityPut),
         E::InstructionEntryList => G::HostInstruction(Hi::InstructionEntryList),
         E::InstructionInspect => G::HostInstruction(Hi::InstructionInspect),
+        E::SessionContext => G::HostInstruction(Hi::SessionContext),
         E::HostNoticeBinding => G::HostControl(Hc::NoticeBinding),
         E::HostNotice => G::HostControl(Hc::Notice),
         E::HostNativeMailResume => G::HostControl(Hc::NativeMailResume),
