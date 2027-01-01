@@ -205,7 +205,15 @@ impl Work {
         let at = self.helpers.iter().position(|held| held.session == *child);
         match event.kind() {
             "session.input.admitted" => {
-                if at.is_none() && !self.begun.iter().any(|(begun, _)| begun == child) {
+                // A helper is started on a user's input. A synthetic one, as a
+                // wake and more to do are, opens a later run.
+                let kind = event
+                    .data()
+                    .get("input")
+                    .and_then(|input| input.get("type"));
+                let first = kind.and_then(Value::as_str) == Some("user")
+                    && !self.begun.iter().any(|(begun, _)| begun == child);
+                if at.is_none() && first {
                     let input = named("inputID");
                     let begun = Begun {
                         input,
@@ -266,7 +274,6 @@ impl Work {
                 let (session, operation) = started(data)?;
                 let begun = self.begun.iter().position(|(begun, _)| *begun == session);
                 let begun = begun.and_then(|at| self.begun.remove(at));
-                // Otherwise its beginning was missed, or maybe its end.
                 let followed = begun.as_ref().is_some_and(|(_, begun)| !begun.lost);
                 let begun = begun.map(|(_, begun)| begun).unwrap_or_default();
                 // The Session is new: the first run that ended in it is this,
@@ -279,6 +286,9 @@ impl Work {
                 let trace = match (over().next(), followed) {
                     (Some(_), _) => Trace::Over,
                     (None, true) => Trace::Followed,
+                    // Its end may have been lost, and its first input is known
+                    // to look for that by.
+                    (None, false) if begun.input.is_some() => Trace::Unseen,
                     (None, false) => Trace::Unsure,
                 };
                 self.ended.retain(|over| over.session != session);

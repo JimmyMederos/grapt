@@ -415,6 +415,14 @@ async fn an_end_that_names_another_run_is_not_the_helpers_own() -> TestResult {
     close(acp).await
 }
 
+/// A helper's Session is given an input of the service's own, and runs on it.
+fn resumed(input: &str, metadata: Value) -> String {
+    let body = json!({"type":"synthetic","delivery":"steer",
+        "data":{"text":"x","metadata":metadata}});
+    let data = json!({"inputID":input,"input":body});
+    elsewhere("session.input.admitted", 103, "ses_c1", data) + &begins("ses_c1", "exe_later")
+}
+
 /// Runs of the helper's end before the result of the call that started it is
 /// read, with its stream lost in between or not. One that names another run than
 /// its own is not taken for it, nor one without a name once its own may have
@@ -431,6 +439,8 @@ async fn an_end_read_before_its_call_is_the_helpers_only_by_its_own_run() -> Tes
         let reply = answer("msg_3", "stop", "hello back");
         history(json!([reply, {"type":"user","id":"msg_inp_1"}]))
     };
+    let more = || resumed("msg_more", more()["metadata"].clone());
+    let woken = || resumed("msg_shell_wake_9", json!({"kind":"shell_result"}));
     for (before, lost, read, status) in [
         (began() + &fails(later), None, true, "completed"),
         (
@@ -469,6 +479,21 @@ async fn an_end_read_before_its_call_is_the_helpers_only_by_its_own_run() -> Tes
         ),
         // Nor can one be told whose beginning was all missed.
         (String::new(), Some(fails(later)), false, "finished"),
+        // Nor does what it runs on later say how it began.
+        (more() + &fails(later), None, false, "finished"),
+        (woken() + &fails(later), None, false, "finished"),
+        (
+            String::new(),
+            Some(more() + &fails(later)),
+            false,
+            "finished",
+        ),
+        (
+            more() + &began() + &fails(Some(&own)),
+            None,
+            false,
+            "failed",
+        ),
     ] {
         let root = Scratch::new("acp-background-early-end")?;
         let case = format!("{before} lost: {lost:?}");
@@ -502,6 +527,45 @@ async fn an_end_read_before_its_call_is_the_helpers_only_by_its_own_run() -> Tes
         assert_eq!(story(&seen), expected, "{case}");
     }
     Ok(())
+}
+
+/// A helper's run ends with the window gone, and the result of the call that
+/// started it is read once that is back. No event tells of the end any more, nor
+/// is anything else lost that would have the service asked: it is, all the same.
+#[tokio::test]
+async fn an_end_lost_before_its_call_is_read_is_looked_for() -> TestResult {
+    let root = Scratch::new("acp-background-lost-end")?;
+    let began = given("ses_c1") + &begins("ses_c1", &run_of("ses_c1"));
+    let opened = promoted(1, WAKE) + &text(3, "msg_1", "working") + &began;
+    let late = spawned(5, "call_1", "ses_c1", "sub_1") + &succeeded(7);
+    let placed = Arc::new(Notify::new());
+    let pending = "/api/session/ses_1/permission";
+    let rows = || history(json!([answer("msg_1", "stop", "working"), synthetic(WAKE)]));
+    let after = vec![
+        ending(&opened),
+        kind(WAKE, "synthetic"),
+        history(json!([])),
+        window(String::new()).defer_sse(placed.clone(), late),
+        rows(),
+        running(Some(WAKE)),
+        Script::json("GET", pending, 200, r#"{"data":[]}"#).signal_response(placed),
+        // The turn is over, what it is owed and how it ended.
+        rows(),
+        idle(),
+        rows(),
+        rows(),
+        // The helper is asked for.
+        idle(),
+        child(json!([answer("msg_c", "stop", "report"), task("ses_c1")])),
+    ];
+    let mut acp = told(&root, after).await?;
+    let expected = [
+        json!("working"),
+        turn(WAKE, "end_turn"),
+        helper("sub_1", "completed"),
+    ];
+    assert_eq!(told_of(&mut acp, 3).await?, expected);
+    close(acp).await
 }
 
 /// The helper was given more to do while the window was gone. Only the run it
