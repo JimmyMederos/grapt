@@ -361,11 +361,13 @@ fn json_write_previews_and_writes_exact_source_only_after_approval() -> TestResu
     let layout = process_fixture::SiblingWorkspace::prepare(&base, 120_000);
     attended(&layout.service);
     let target = layout.workspace.join("config.json");
-    fs::write(&target, "{}")?;
+    let original = r#"{"z":2, "a":1.00}"#;
+    let create_raw = format!(r#"{{"path":"config.json","content":{original}}}"#);
     let source = r#"{"z":1, "a":[1.00,18446744073709551617,"\u2603"]}"#;
     let raw = format!(r#"{{"path":"config.json","content":{source}}}"#);
     let private = layout.service.join("private.json");
     let provider = ProviderFixture::start(vec![
+        responses_call("call_create_json", "write", &create_raw),
         responses_call("call_json", "write", &raw),
         responses_call(
             "call_text",
@@ -394,7 +396,7 @@ fn json_write_previews_and_writes_exact_source_only_after_approval() -> TestResu
     assert_eq!(ask["preview"]["format"], "write");
     let patch = ask["preview"]["patch"].as_str().ok_or("missing preview")?;
     assert!(patch.contains(&format!("+{source}")), "{patch}");
-    assert_eq!(fs::read_to_string(&target)?, "{}");
+    assert_eq!(fs::read_to_string(&target)?, original);
     write_overwrite::reply(address, &session, &ask, "once");
     permission_residuals::wait_session_idle(address, &session);
     child.stop_after_witness(&layout.service);

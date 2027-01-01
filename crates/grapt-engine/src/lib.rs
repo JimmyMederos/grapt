@@ -72,6 +72,7 @@ pub mod execution {
     pub mod interrupt_truth;
 }
 pub mod response_order;
+mod tool_json;
 pub mod tool_lens;
 pub mod usage_accounting;
 pub mod wake_custody;

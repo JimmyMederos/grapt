@@ -541,9 +541,11 @@ impl LensVocabulary {
         input: grapt_runtime::BoundedToolInput,
         guarded: bool,
     ) -> WireDecodeResult {
-        let Ok(mut raw) = serde_json::from_slice::<BTreeMap<String, &serde_json::value::RawValue>>(
-            input.as_bytes(),
-        ) else {
+        // RawValue skips some JSON checks. An invalid first occurrence must
+        // never disappear behind a later Content or Overwrite in the map.
+        let Some(mut raw): Option<BTreeMap<String, &serde_json::value::RawValue>> =
+            crate::tool_json::unique_value(input.as_bytes())
+        else {
             return if guarded {
                 WireDecodeResult::Invalid(refusal::WRITE_OBJECT)
             } else {
