@@ -10,13 +10,12 @@
 use serde_json::{json, Value};
 
 use super::delivery::Delivery;
-use super::events::{
-    newest_history, opens_turn, remote, settle_page, SettlePage, MAX_SETTLE_PAGES,
-};
+use super::events::{newest_of, opens_turn, remote, settle_page, SettlePage, MAX_SETTLE_PAGES};
 use super::prompt_rows::PromptRows;
 use super::session_state::AttachedSession;
 use super::{AcpService, RpcFault};
 use grapt_client::api::route;
+use grapt_types::SessionId;
 
 impl AcpService {
     /// After a gap in the live stream, send the client the assistant text of
@@ -30,7 +29,7 @@ impl AcpService {
         if !delivery.had_gap() {
             return Ok(());
         }
-        if let PromptRows::Rows(rows, _) = self.prompt_rows(state, input).await? {
+        if let PromptRows::Rows(rows, _) = self.prompt_rows(&state.id, input).await? {
             self.send_owed(state, &rows, delivery).await?;
         }
         Ok(())
@@ -102,13 +101,13 @@ impl AcpService {
     /// one that meets neither refuses rather than borrow an earlier answer.
     pub(super) async fn prompt_rows(
         &self,
-        state: &AttachedSession,
+        session: &SessionId,
         input: &str,
     ) -> Result<PromptRows, RpcFault> {
         let mut rows: Vec<Value> = Vec::new();
         let mut response = self
             .client()
-            .get_value(&newest_history(state)?)
+            .get_value(&newest_of(session)?)
             .await
             .map_err(remote)?;
         for _page in 0..MAX_SETTLE_PAGES {
@@ -138,7 +137,7 @@ impl AcpService {
             response = self
                 .client()
                 .get_value(
-                    &route::history(&state.id)
+                    &route::history(session)
                         .map_err(remote)?
                         .with_query("cursor", &cursor),
                 )

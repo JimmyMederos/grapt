@@ -163,7 +163,7 @@ pub(in crate::acp) fn newest_history(state: &AttachedSession) -> Result<WireRequ
 }
 
 /// The same of any Session's.
-pub(super) fn newest_of(session: &SessionId) -> Result<WireRequest, RpcFault> {
+pub(in crate::acp) fn newest_of(session: &SessionId) -> Result<WireRequest, RpcFault> {
     Ok(route::history(session)
         .map_err(remote)?
         .with_query("order", "desc")

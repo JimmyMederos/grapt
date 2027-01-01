@@ -36,7 +36,7 @@ use records::{
     usage_value,
 };
 pub(super) use records::{
-    newest_history, opens_turn, remote, settle_page, SettlePage, MAX_SETTLE_PAGES,
+    newest_history, newest_of, opens_turn, remote, settle_page, SettlePage, MAX_SETTLE_PAGES,
 };
 
 /// Stream rebinds allowed in a row without an event for the prompt's

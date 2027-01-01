@@ -8,15 +8,20 @@
 //! claimed, which no result tells of. The wake for one nobody saw start, that
 //! kind included, names the operation and says no more than that it has
 //! finished. The record's id follows from the operation.
+//!
+//! Once events were lost, an end of a helper's Session may be a later run's.
+//! It is taken for the helper's own only if the run is known to be the one
+//! that started it, by its id or by what history has of its first input.
 use std::collections::{BTreeMap, VecDeque};
 
-use grapt_types::inbox::{AGENT_RESULT, AGENT_RESULT_WAKE, SHELL_RESULT};
+use grapt_types::inbox::{is_wake_input, AGENT_RESULT, AGENT_RESULT_WAKE, SHELL_RESULT};
 use grapt_types::SessionId;
 use serde_json::Value;
 
 use super::notices::{keep, End, Finished};
 use super::{field, Follower};
-use crate::acp::events::records::{newest_of, remote};
+use crate::acp::events::records::remote;
+use crate::acp::prompt_rows::PromptRows;
 use crate::acp::{AcpService, RpcFault};
 use crate::AdvisoryEvent;
 use grapt_client::api::route;
@@ -38,18 +43,28 @@ const EXITED: &str = "exited";
 /// What is known of a helper that is still to be told of.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Trace {
-    /// Its end will be on the stream.
+    /// Its end will be the next on the stream.
     Followed,
+    /// It may have ended already: the next end may be a later run's.
+    Unsure,
     /// It may have been there while events were lost.
     Unseen,
     /// It has ended, as its wake says, but not how.
     Over,
 }
 
+/// How a Session began, as far as it was seen.
+#[derive(Debug, Default, Clone)]
+struct Begun {
+    input: Option<String>,
+    run: Option<String>,
+}
+
 #[derive(Debug, Clone)]
 struct Helper {
     session: SessionId,
     operation: String,
+    begun: Begun,
     trace: Trace,
 }
 
@@ -59,6 +74,9 @@ pub(super) struct Work {
     /// Calls that may start one.
     calls: VecDeque<String>,
     helpers: VecDeque<Helper>,
+    /// How other Sessions began: a helper does before the result of the call
+    /// that started it is read.
+    begun: VecDeque<(SessionId, Begun)>,
     /// Other Sessions whose run ended: a helper may do so before the result
     /// of the call that started it is read.
     ended: VecDeque<(SessionId, End)>,
@@ -126,8 +144,10 @@ impl Work {
     /// Events were lost.
     pub(super) fn gap(&mut self) {
         self.looks = MAX_LOOKS;
+        // The rest of how it began may be lost, and a later run's be next.
+        self.begun.clear();
         for helper in &mut self.helpers {
-            if helper.trace == Trace::Followed {
+            if helper.trace != Trace::Over {
                 helper.trace = Trace::Unseen;
             }
         }
@@ -137,7 +157,7 @@ impl Work {
     /// known to have ended.
     fn due(&self, helper: &Helper, all: bool) -> bool {
         match helper.trace {
-            Trace::Followed => false,
+            Trace::Followed | Trace::Unsure => false,
             Trace::Unseen => all && self.looks > 0,
             Trace::Over => true,
         }
@@ -147,10 +167,55 @@ impl Work {
         self.helpers.iter().any(|helper| self.due(helper, true))
     }
 
-    fn follow(&mut self, operation: &str) {
+    fn trace(&mut self, operation: &str, trace: Trace) {
         for helper in &mut self.helpers {
             if helper.operation == operation {
-                helper.trace = Trace::Followed;
+                helper.trace = trace;
+            }
+        }
+    }
+
+    /// Another Session's `event`: how `child` began, or that a helper ended.
+    fn elsewhere(&mut self, child: &SessionId, event: &AdvisoryEvent) -> Option<Finished> {
+        let named = |key: &str| event.data().get(key)?.as_str().map(str::to_owned);
+        let at = self.helpers.iter().position(|held| held.session == *child);
+        match event.kind() {
+            "session.input.admitted" => {
+                if at.is_none() && !self.begun.iter().any(|(begun, _)| begun == child) {
+                    let (input, run) = (named("inputID"), None);
+                    keep(
+                        &mut self.begun,
+                        (child.clone(), Begun { input, run }),
+                        MAX_HELPERS,
+                    );
+                }
+                None
+            }
+            "session.execution.started" => {
+                let begun = match at.and_then(|at| self.helpers.get_mut(at)) {
+                    Some(held) if held.trace == Trace::Followed => &mut held.begun,
+                    Some(_) => return None,
+                    None => &mut self.begun.iter_mut().find(|(begun, _)| begun == child)?.1,
+                };
+                if begun.run.is_none() {
+                    begun.run = named("executionID");
+                }
+                None
+            }
+            _ => {
+                let end = End::told(event)?;
+                let Some(held) = at.and_then(|at| self.helpers.get_mut(at)) else {
+                    keep(&mut self.ended, (child.clone(), end), MAX_HELPERS);
+                    return None;
+                };
+                let run = named("executionID");
+                if held.trace != Trace::Followed && (run.is_none() || run != held.begun.run) {
+                    // Whichever run this was, the helper's own is over.
+                    held.trace = Trace::Over;
+                    return None;
+                }
+                let ended = self.helpers.remove(at?)?;
+                Some(helper(&ended.operation, Some(&end)))
             }
         }
     }
@@ -159,13 +224,7 @@ impl Work {
     fn see(&mut self, session: &SessionId, event: &AdvisoryEvent) -> Option<Finished> {
         let data = event.data();
         if event.session_id() != Some(session) {
-            let (end, child) = (End::told(event)?, event.session_id()?);
-            let Some(at) = self.helpers.iter().position(|held| held.session == *child) else {
-                keep(&mut self.ended, (child.clone(), end), MAX_HELPERS);
-                return None;
-            };
-            let ended = self.helpers.remove(at)?;
-            return Some(helper(&ended.operation, Some(&end)));
+            return self.elsewhere(event.session_id()?, event);
         }
         match event.kind() {
             "session.tool.input.started" => {
@@ -186,11 +245,14 @@ impl Work {
                     self.ended.retain(|(over, _)| *over != session);
                     return Some(finished);
                 }
-                let trace = Trace::Followed;
+                let begun = self.begun.iter().position(|(begun, _)| *begun == session);
+                let begun = begun.and_then(|at| self.begun.remove(at));
                 let started = Helper {
                     session,
                     operation,
-                    trace,
+                    // Its beginning was missed, and maybe its end.
+                    trace: begun.as_ref().map_or(Trace::Unsure, |_| Trace::Followed),
+                    begun: begun.map(|(_, begun)| begun).unwrap_or_default(),
                 };
                 keep(&mut self.helpers, started, MAX_HELPERS);
                 None
@@ -282,33 +344,47 @@ impl Follower {
             return;
         }
         let (mut running, mut unread) = (None, None);
-        match service.running_turns().await {
-            Ok(turns) => running = Some(turns),
-            Err(fault) => unread = Some(fault),
+        if due.iter().any(|held| held.trace != Trace::Over) {
+            match service.running_turns().await {
+                Ok(turns) => running = Some(turns),
+                Err(fault) => unread = Some(fault),
+            }
         }
         for held in due {
-            let over = held.trace == Trace::Over;
-            let runs = running
+            let (over, own) = (held.trace == Trace::Over, held.begun.run.as_ref());
+            match running
                 .as_ref()
-                .map(|turns| turns.contains_key(held.session.as_str()));
-            let end = match runs {
-                // It goes on, or was given more to do since it ended.
-                Some(true) => Ok(None),
-                None if !over => continue,
-                Some(false) | None => service.helper_end(&held.session, runs.is_some()).await,
-            };
-            match end {
-                Ok(None) if !over => self.work.follow(&held.operation),
-                Err(fault) if !over => unread = Some(fault),
-                end => {
-                    let finished = helper(&held.operation, end.ok().flatten().as_ref());
-                    let operation = &held.operation;
-                    self.work
-                        .helpers
-                        .retain(|held| held.operation != *operation);
-                    self.notices.work_ended(&self.session, finished);
+                .map(|turns| turns.get(held.session.as_str()))
+            {
+                _ if over => {}
+                None => continue,
+                // Nothing runs, or a later run does: its own has ended.
+                Some(None) => {}
+                Some(Some(Some(now))) if own.is_some_and(|own| own != now) => {}
+                Some(Some(now)) => {
+                    let known = own.is_some() && now.as_ref() == own;
+                    let trace = if known {
+                        Trace::Followed
+                    } else {
+                        Trace::Unsure
+                    };
+                    self.work.trace(&held.operation, trace);
+                    continue;
                 }
             }
+            let end = match service.helper_end(&held).await {
+                Err(fault) if !over => {
+                    unread = Some(fault);
+                    continue;
+                }
+                end => end.ok().flatten(),
+            };
+            let operation = &held.operation;
+            self.work
+                .helpers
+                .retain(|held| held.operation != *operation);
+            let finished = helper(operation, end.as_ref());
+            self.notices.work_ended(&self.session, finished);
         }
         if let Some(fault) = unread {
             if self.work.looks == MAX_LOOKS {
@@ -357,19 +433,35 @@ impl Follower {
 }
 
 impl AcpService {
-    /// How the last run of a helper's `session` ended, by its history; `None`
-    /// if that does not say, or shows no run. One that is known to be `idle`
-    /// and yet shows no end was stopped.
-    async fn helper_end(&self, session: &SessionId, idle: bool) -> Result<Option<End>, RpcFault> {
-        let request = newest_of(session)?;
-        let page = self.client().get_value(&request).await.map_err(remote)?;
-        let rows = page
-            .get("data")
-            .and_then(Value::as_array)
-            .ok_or_else(|| RpcFault::internal("message history response is malformed"))?;
-        let mut kinds = rows.iter().filter_map(|row| row.get("type")?.as_str());
-        let began = kinds.any(|kind| kind == "assistant");
-        Ok(End::shown(rows).or((idle && began).then_some(End::Stopped)))
+    /// How the run that `held` was started for ended, which it has, by what
+    /// history has between its first input and the next run's. `None` if that
+    /// run cannot be told apart from a later one.
+    async fn helper_end(&self, held: &Helper) -> Result<Option<End>, RpcFault> {
+        let Some(input) = &held.begun.input else {
+            return Ok(None);
+        };
+        let PromptRows::Rows(rows, later) = self.prompt_rows(&held.session, input).await? else {
+            return Ok(None);
+        };
+        let named = |row: &Value, name: &str| row.get("type").and_then(Value::as_str) == Some(name);
+        let next = rows.iter().rposition(|row| named(row, "synthetic"));
+        // A wake, and the input that a helper given more to do runs on, are
+        // admitted only once no run is left. Any other may have joined this.
+        let apart = match next.and_then(|next| rows.get(next)) {
+            Some(row) => {
+                let source = row.pointer("/metadata/source").and_then(Value::as_str);
+                source == Some("agent-followup")
+            }
+            None => later.is_none_or(|later| later.as_deref().is_some_and(is_wake_input)),
+        };
+        if !apart {
+            return Ok(None);
+        }
+        let own = rows
+            .get(next.map_or(0, |next| next + 1)..)
+            .unwrap_or_default();
+        let began = own.iter().any(|row| named(row, "assistant"));
+        Ok(End::shown(own).or(began.then_some(End::Stopped)))
     }
 }
 

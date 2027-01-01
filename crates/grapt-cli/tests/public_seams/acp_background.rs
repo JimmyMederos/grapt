@@ -48,10 +48,25 @@ pub(super) fn elsewhere(kind: &str, seq: u64, session: &str, mut data: Value) ->
     format!("event: message\r\ndata: {value}\r\n\r\n")
 }
 
-/// A call that left `operation` running in the new `child`.
+/// A call that left `operation` running in the new `child`: its [`task`] is in
+/// the run [`run_of`] names.
 pub(super) fn spawns(seq: u64, call: &str, child: &str, operation: &str) -> String {
     let result = json!({"agent_id":child,"operation_id":operation});
-    called(seq, call, "spawn_agent", &result)
+    let input = json!({"type":"user","delivery":"steer","data":{"text":"x"}});
+    let admitted = json!({"inputID":task(child)["id"],"input":input});
+    let started = json!({"executionID":run_of(child)});
+    elsewhere("session.input.admitted", 101, child, admitted)
+        + &elsewhere("session.execution.started", 102, child, started)
+        + &called(seq, call, "spawn_agent", &result)
+}
+
+/// What a new helper's `child` Session is given to do.
+pub(super) fn task(child: &str) -> Value {
+    json!({"type":"user","id":format!("msg_task_{child}")})
+}
+
+pub(super) fn run_of(child: &str) -> String {
+    format!("exe_{child}")
 }
 
 fn called(seq: u64, call: &str, tool: &str, result: &Value) -> String {
@@ -297,7 +312,7 @@ async fn what_ended_during_a_disconnect_is_told_from_history_once() -> TestResul
     let opened =
         promoted(1, WAKE) + &spawns(3, "call_1", "ses_c1", "sub_1") + &text(5, "msg_1", "working");
     let child = "/api/session/ses_c1/message?order=desc&limit=50";
-    let report = json!({"data":[answer("msg_c", "report")]}).to_string();
+    let report = json!({"data":[answer("msg_c", "report"), task("ses_c1")]}).to_string();
     let idle = || Script::json("GET", "/api/session/active", 200, r#"{"data":{}}"#);
     let after = vec![
         Script::sse("GET", &WINDOW[4..], &(connected() + &opened)),

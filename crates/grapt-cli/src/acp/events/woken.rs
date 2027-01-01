@@ -244,7 +244,9 @@ impl Woken {
             if n > 0 && !is_wake_input(input) {
                 continue;
             }
-            if let PromptRows::Rows(mut rows, _) = service.prompt_rows(&self.state, input).await? {
+            if let PromptRows::Rows(mut rows, _) =
+                service.prompt_rows(&self.state.id, input).await?
+            {
                 if let Some(bounds) = bounds {
                     bounds.cut(&mut rows, input, &self.inputs);
                 }
@@ -276,7 +278,7 @@ impl Woken {
         };
         let wake = self.inputs.iter().rev().find(|input| is_wake_input(input));
         let input = wake.unwrap_or(&self.input);
-        Some(match service.prompt_rows(&self.state, input).await {
+        Some(match service.prompt_rows(&self.state.id, input).await {
             Ok(PromptRows::Rows(mut rows, later)) => {
                 if let Some(bounds) = bounds {
                     bounds.cut(&mut rows, input, &self.inputs);

@@ -207,6 +207,136 @@ async fn a_prompt_after_the_gap_ends_a_split_turn_as_history_does() -> TestResul
     close(acp).await
 }
 
+/// What is told of a helper that was running when the window was lost. `looks`
+/// are what the service then says of it, one at a time, and `rows` its history,
+/// if that is read; its Session then goes on as `late`.
+async fn helper_past_a_gap(
+    looks: Vec<Script>,
+    rows: Option<Value>,
+    late: String,
+) -> TestResult<Value> {
+    let root = Scratch::new("acp-background-run")?;
+    let looked = Arc::new(Notify::new());
+    let opened = promoted(1, WAKE)
+        + &spawns(3, "call_1", "ses_c1", "sub_1")
+        + &text(5, "msg_1", "working")
+        + &succeeded(7);
+    let mut after = vec![
+        ending(&opened),
+        kind(WAKE, "synthetic"),
+        history(json!([])),
+        window(String::new()).defer_sse(looked.clone(), late),
+        history(json!([synthetic(WAKE)])),
+    ];
+    let mut looks = looks.into_iter();
+    after.extend(looks.next());
+    // What the followed Session itself runs.
+    after.push(idle());
+    after.extend(looks);
+    if let Some(last) = after.pop() {
+        after.push(last.signal_response(looked));
+    }
+    after.extend(rows.map(child));
+    let mut acp = told(&root, after).await?;
+    let mut seen = told_of(&mut acp, 3).await?;
+    close(acp).await?;
+    assert_eq!(seen[..2], [json!("working"), turn(WAKE, "end_turn")]);
+    Ok(seen.split_off(2).into())
+}
+
+fn running_as(run: Option<&str>) -> Script {
+    let mut row = json!({"type":"running"});
+    if let Some(run) = run {
+        row["executionID"] = run.into();
+    }
+    active(json!({ "ses_c1": row }))
+}
+
+/// An answer that cannot be understood does not say that nothing runs: the
+/// helper, in the middle of a step, is asked for again and followed to its end.
+#[tokio::test]
+async fn a_malformed_answer_does_not_stop_a_running_helper() -> TestResult {
+    let malformed = [
+        r#"{}"#,
+        r#"{"data":[]}"#,
+        r#"{"data":{"ses_c1":{}}}"#,
+        r#"{"data":{"ses_c1":{"type":"running","executionID":7}}}"#,
+    ];
+    let malformed = malformed.map(|body| Script::json("GET", "/api/session/active", 200, body));
+    let mut looks = Vec::from(malformed);
+    looks.push(running_as(Some(&run_of("ses_c1"))));
+    let done = elsewhere("session.execution.succeeded", 9, "ses_c1", json!({}));
+    let seen = helper_past_a_gap(looks, None, done).await?;
+    assert_eq!(seen, json!([helper("sub_1", "completed")]));
+    Ok(())
+}
+
+/// The helper was given more to do while the window was gone. Only the run it
+/// was started for says how that ended: what came of the later one is never
+/// taken for it, and where the two cannot be told apart neither is.
+#[tokio::test]
+async fn a_later_run_of_a_helper_says_nothing_of_its_first() -> TestResult {
+    let stopped = |id: &str| answer(id, "tool-calls", "looking");
+    let failed = |id: &str| {
+        let error = json!({"type":"provider.error","message":"no"});
+        json!({"type":"assistant","id":id,"error":error,"content":[]})
+    };
+    let done = |id: &str| answer(id, "stop", "report");
+    let more = json!({"type":"synthetic","id":"msg_more",
+        "metadata":{"source":"agent-followup","messageID":"msg_f"}});
+    let other = synthetic("msg_other");
+    let woken = synthetic("msg_shell_wake_9");
+    let asked = json!({"type":"user","id":"msg_asked"});
+    let (own, later) = (run_of("ses_c1"), "exe_later");
+    let fails = |run: Option<&str>| {
+        let mut data = json!({"error":{"type":"provider.error","message":"no"}});
+        if let Some(run) = run {
+            data["executionID"] = run.into();
+        }
+        elsewhere("session.execution.failed", 9, "ses_c1", data)
+    };
+    // A stream that goes on with nothing said of the helper.
+    let quiet = || event("session.status", 90, json!({"status":{"type":"idle"}}));
+    // Both are over.
+    for (last, next, first, status) in [
+        (failed("msg_d"), &more, done("msg_c"), "completed"),
+        (stopped("msg_d"), &more, done("msg_c"), "completed"),
+        (failed("msg_d"), &woken, done("msg_c"), "completed"),
+        (done("msg_d"), &more, failed("msg_c"), "failed"),
+        (done("msg_d"), &more, stopped("msg_c"), "cancelled"),
+        // What another input opened, or joined, is not told apart.
+        (failed("msg_d"), &other, done("msg_c"), "finished"),
+        (stopped("msg_d"), &asked, done("msg_c"), "finished"),
+    ] {
+        let rows = json!([last, next, first, task("ses_c1")]);
+        let case = format!("{status}: {rows}");
+        let seen = helper_past_a_gap(vec![idle()], Some(rows), quiet()).await?;
+        assert_eq!(seen, json!([helper("sub_1", status)]), "{case}");
+    }
+    // The later run goes on, and then fails. Without its name, nobody can say
+    // which of them it is that goes on.
+    for (runs, fail, last, next, status) in [
+        (
+            Some(later),
+            Some(later),
+            stopped("msg_d"),
+            &more,
+            "completed",
+        ),
+        (None, None, failed("msg_d"), &more, "completed"),
+        (None, Some(later), failed("msg_d"), &other, "finished"),
+    ] {
+        let rows = json!([last, next, done("msg_c"), task("ses_c1")]);
+        let case = format!("{runs:?}, {fail:?}: {rows}");
+        let seen = helper_past_a_gap(vec![running_as(runs)], Some(rows), fails(fail)).await?;
+        assert_eq!(seen, json!([helper("sub_1", status)]), "{case}");
+    }
+    // Its own run ends on the stream, known by its name alone.
+    let seen = helper_past_a_gap(vec![running_as(None)], None, fails(Some(&own))).await?;
+    assert_eq!(seen, json!([helper("sub_1", "failed")]));
+    Ok(())
+}
+
 /// Two helpers were running when the window was lost. The service is asked
 /// once which of them still are. One was stopped within a step: with no wake to
 /// come, its unfinished answer says so. The other was still running, but its
@@ -223,22 +353,29 @@ async fn a_helper_stopped_during_a_gap_is_told_with_and_without_a_wake() -> Test
             + &text(7, "msg_1", "working")
             + &succeeded(9);
         let looked = Arc::new(Notify::new());
-        let stopped =
-            json!([answer("msg_c", "tool-calls", "looking"), {"type":"user","id":"msg_t"}]);
+        let stopped = |child| json!([answer("msg_c", "tool-calls", "looking"), task(child)]);
         let late = admits(20, woken, "synthetic", helper_wake("sub_1"));
         let other = "/api/session/ses_c2/message?order=desc&limit=50";
-        let other = Script::json("GET", other, 200, &json!({ "data": stopped }).to_string());
+        let other = Script::json(
+            "GET",
+            other,
+            200,
+            &json!({ "data": stopped("ses_c2") }).to_string(),
+        );
         let after = vec![
             ending(&opened),
             kind(WAKE, "synthetic"),
             history(json!([])),
             window(String::new()).defer_sse(looked.clone(), late),
-            active(json!({"ses_c1":{"type":"running","executionID":"exe_c"}})),
+            active(json!({"ses_c1":{"type":"running","executionID":run_of("ses_c1")}})),
             other,
             history(rows),
             idle().signal_response(looked),
-            idle(),
-            if readable { child(stopped) } else { no_child() },
+            if readable {
+                child(stopped("ses_c1"))
+            } else {
+                no_child()
+            },
         ];
         let mut acp = told(&root, after).await?;
         let expected = [
@@ -264,7 +401,8 @@ async fn a_helper_that_cannot_be_read_is_asked_for_again() -> TestResult {
         + &text(5, "msg_1", "working")
         + &succeeded(7);
     let error = json!({"type":"provider.error","message":"no"});
-    let failed = json!([{"type":"assistant","id":"msg_c","error":error,"content":[]}]);
+    let failed =
+        json!([{"type":"assistant","id":"msg_c","error":error,"content":[]}, task("ses_c1")]);
     let after = vec![
         ending(&opened),
         kind(WAKE, "synthetic"),

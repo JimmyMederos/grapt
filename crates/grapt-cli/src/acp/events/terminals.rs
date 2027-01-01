@@ -60,7 +60,7 @@ impl PromptEvents {
         input: &str,
         events: &mut AdvisoryStream,
     ) -> Result<Value, RpcFault> {
-        let (rows, superseded) = match service.prompt_rows(state, input).await? {
+        let (rows, superseded) = match service.prompt_rows(&state.id, input).await? {
             PromptRows::Rows(rows, superseded) => (rows, superseded),
             PromptRows::Queued(id, text) => {
                 service.update(state, notice_update(&id, &text)).await?;
@@ -213,7 +213,7 @@ impl PromptEvents {
                     }
                     PromotionState::Active(_) | PromotionState::Queued => {
                         if let PromptRows::Rows(rows, superseded) =
-                            service.prompt_rows(state, input).await?
+                            service.prompt_rows(&state.id, input).await?
                         {
                             if rows_terminal(&rows) {
                                 self.adopted_execution = None;
@@ -336,6 +336,8 @@ impl AcpService {
     }
 
     /// The Sessions that run a turn, each with its execution id if reported.
+    /// An answer that is not wholly understood is none: what it leaves out may
+    /// run.
     pub(super) async fn running_turns(&self) -> Result<BTreeMap<String, Option<String>>, RpcFault> {
         let response = self
             .client()
@@ -344,15 +346,24 @@ impl AcpService {
             )
             .await
             .map_err(remote)?;
+        let malformed = || RpcFault::internal("active Sessions response is malformed");
         let active = response.get("data").and_then(Value::as_object);
-        let running = active.into_iter().flatten().filter_map(|(session, entry)| {
-            let execution = entry.get("executionID");
-            // Parked on a background command: no turn is running.
-            let runs = !execution.is_some_and(Value::is_null);
-            let execution = execution.and_then(Value::as_str).map(str::to_owned);
-            runs.then(|| (session.clone(), execution))
-        });
-        Ok(running.collect())
+        let mut running = BTreeMap::new();
+        for (session, entry) in active.ok_or_else(malformed)? {
+            if entry.get("type").and_then(Value::as_str) != Some("running") {
+                return Err(malformed());
+            }
+            match entry.get("executionID") {
+                None => running.insert(session.clone(), None),
+                Some(Value::String(execution)) => {
+                    running.insert(session.clone(), Some(execution.clone()))
+                }
+                // Parked on a background command: no turn is running.
+                Some(Value::Null) => None,
+                Some(_) => return Err(malformed()),
+            };
+        }
+        Ok(running)
     }
 
     pub(super) async fn terminal_response(
@@ -399,7 +410,7 @@ impl AcpService {
         delivery: &mut crate::acp::delivery::Delivery,
         stopped: bool,
     ) -> Result<Value, RpcFault> {
-        let (rows, superseded) = match self.prompt_rows(state, input).await? {
+        let (rows, superseded) = match self.prompt_rows(&state.id, input).await? {
             PromptRows::Rows(rows, superseded) => (rows, superseded),
             PromptRows::Queued(id, text) => {
                 self.update(state, notice_update(&id, &text)).await?;

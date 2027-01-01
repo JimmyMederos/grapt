@@ -126,12 +126,17 @@
       "insert": "/params/sessionId", "until": {"/id":9}, "expect": {"/error":null}
     }
   ],
-  "told": {"run": {"run": []}, "acp": {"acp": [], "acp home": []}, "asks": {
+  "told": {"run": {"run": []}, "acp": {"acp": [], "acp home": [
+      {"/params/update/sessionUpdate":"agent_message_chunk","/params/update/content/text":"write-done"},
+      {"/params/update/toolCallId":"call_w2","/params/update/status":"failed"}
+    ]}, "asks": {
     "acp home": [
       {"/method":"_grapt/background_work_ended","/params/kind":"helper","/params/status":"completed","/params/exitCode":null},
       {"/method":"_grapt/background_work_ended","/params/kind":"command","/params/status":"exited","/params/exitCode":0},
+      {"/params/update/sessionUpdate":"agent_message_chunk","/params/update/content/text":"write-done"},
       {"/method":"_grapt/background_turn_ended","/params/stopReason":"end_turn","/params/error":null},
       {"/method":"_grapt/background_work_ended","/params/kind":"command","/params/status":"exited","/params/exitCode":0},
+      {"/params/update/toolCallId":"call_w2","/params/update/status":"failed"},
       {"/method":"_grapt/background_turn_ended","/params/stopReason":"cancelled","/params/error":null}
     ]
   }},

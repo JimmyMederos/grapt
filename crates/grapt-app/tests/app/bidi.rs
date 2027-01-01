@@ -62,8 +62,8 @@ fn acp_shows_approves_and_cancels_the_turns_its_session_was_woken_for() -> TestR
 
 /// `case` names its fixture: the command, and its workspace when that is not
 /// the profile, where no sandboxed command runs. `client` names how it opens.
-/// One that asks to be told of background work is told what the fixture says,
-/// in that order, and nothing else; any other is told nothing.
+/// What the fixture says it is told comes in that order, each frame once, among
+/// all up to the end of the output, and with no other background notice.
 fn exercise(case: &str, client: &str, flags: &[&str], script: &[&str]) -> TestResult<Vec<Value>> {
     let mut fx: Value = serde_json::from_str(include_str!("bidi_replies.json"))?;
     let replies: BTreeMap<String, WireReply> = serde_json::from_value(fx["replies"].take())?;
@@ -81,7 +81,8 @@ fn exercise(case: &str, client: &str, flags: &[&str], script: &[&str]) -> TestRe
     cmd.current_dir(&dir).args(args).stdin(Stdio::piped());
     let mut child = cmd.stdout(Stdio::piped()).spawn()?;
     let mut stdin = child.stdin.take().ok_or("stdin")?;
-    let mut lines = BufReader::new(child.stdout.take().ok_or("stdout")?).lines();
+    let stdout = BufReader::new(child.stdout.take().ok_or("stdout")?);
+    let mut lines = stdout.lines().map(|l| Ok(serde_json::from_str(&l?)?));
     let (tx, rx) = mpsc::sync_channel(64);
     std::thread::spawn(move || lines.try_for_each(|line| tx.send(line)));
     // The first dynamic value is the workspace. Later steps reuse the session or permission ID.
@@ -100,12 +101,9 @@ fn exercise(case: &str, client: &str, flags: &[&str], script: &[&str]) -> TestRe
             let raw = send.to_string();
             writeln!(stdin, "{}", send.as_str().unwrap_or(&raw))?;
         }
-        let end = Instant::now() + Duration::from_secs(30);
-        let start = frames.len();
+        let (end, start) = (Instant::now() + Duration::from_secs(30), frames.len());
         while frames.len() == start || !matches(&frames[frames.len() - 1], &step.until) {
-            frames.push(serde_json::from_str(
-                &rx.recv_timeout(end - Instant::now())??,
-            )?);
+            frames.push(rx.recv_timeout(end - Instant::now())??);
         }
         let (reply, before) = frames[start..].split_last().ok_or("reply")?;
         assert!(matches(reply, &step.expect), "{reply}");
@@ -126,7 +124,9 @@ fn exercise(case: &str, client: &str, flags: &[&str], script: &[&str]) -> TestRe
     }
     drop(stdin);
     assert!(bounded(child)?.success(), "{verb} child failed");
-    frames.retain(|f| f.to_string().contains(r#""method":"_grapt/"#));
+    frames.extend(rx.iter().collect::<std::io::Result<Vec<_>>>()?);
+    let notice = |f: &Value| f.to_string().contains(r#""method":"_grapt/"#);
+    frames.retain(|f| notice(f) || told.iter().any(|all| matches(f, all)));
     let same = frames.iter().zip(&told).all(|(f, all)| matches(f, all));
     assert!(same && frames.len() == told.len(), "{frames:?}");
     Ok(ep.requests.try_iter().map(|(_, body)| body).collect())

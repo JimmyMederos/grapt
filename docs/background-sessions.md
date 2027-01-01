@@ -146,9 +146,11 @@ After a lost connection to the service, both are made up for from the session's
 history, after the updates they follow. A turn's reason is then read from its
 last answer. A command is reported once its record is found there. A helper that
 was running before is asked for by its session: one that no longer runs and left
-its answer unfinished was `cancelled`. While the service cannot say, it is asked
-again a few times, and after that the helper's wake still tells of its end. What
-another client's prompt has since covered in history may stay unreported.
+its answer unfinished was `cancelled`. Only the run that `spawn_agent` started
+counts. If the helper has since run again and the two cannot be told apart, it
+is `finished`. While the service cannot say, it is asked again a few times, and
+after that the helper's wake still tells of its end. What another client's
+prompt has since covered in history may stay unreported.
 
 ## Managing checkouts in the native TUI
 

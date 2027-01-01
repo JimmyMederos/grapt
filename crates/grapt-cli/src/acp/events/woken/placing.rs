@@ -501,7 +501,7 @@ impl Follower {
         if self.recovering.as_ref().is_none_or(|(of, _)| of != wake) {
             self.recovering = Some((wake.to_owned(), Delivery::default()));
         }
-        let PromptRows::Rows(mut rows, later) = service.prompt_rows(state, wake).await? else {
+        let PromptRows::Rows(mut rows, later) = service.prompt_rows(&state.id, wake).await? else {
             return Ok(None);
         };
         if let Some(bounds) = bounds {
