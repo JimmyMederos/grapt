@@ -325,6 +325,109 @@ async fn an_answer_past_one_line_comes_in_parts_that_join_to_it() -> TestResult 
     close(acp).await
 }
 
+/// A Session closed and attached again is another attachment: what the first
+/// one asked for, answered only now, is neither given in parts to the second
+/// nor left where its client could go on reading it.
+#[tokio::test]
+async fn a_call_from_before_a_close_hands_nothing_to_the_next_attachment() -> TestResult {
+    let root = Scratch::new("acp-door-generation")?;
+    let cwd = root.path().to_string_lossy().replace('\\', "/");
+    let long = json!({"data": ["x".repeat(LINE * 2)]}).to_string();
+    let (arrived, release) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+    let record = json!({"data":{"id":"ses_1","title":"ACP","location":{"directory":cwd},
+        "agent":"build","model":{"providerID":"vendor","id":"model"}}});
+    let mut scripts = vec![
+        Script::json("GET", MESSAGES, 200, &long),
+        Script::json("GET", "/api/session/ses_1/context", 200, &long)
+            .hold_response(Arc::clone(&arrived), Arc::clone(&release)),
+        Script::json("GET", "/api/session/ses_1", 200, &record.to_string()),
+        super::acp::replaced_mcp("ses_1", json!([])),
+        Script::json("GET", MESSAGES, 200, &long),
+    ];
+    scripts.extend(super::event_stream::session_scripts(&cwd));
+    scripts.pop();
+    let mut acp = open(&root, scripts).await?;
+    let first = call(&mut acp, "v2.message.list", json!({})).await?;
+    let stale = first["result"]["next"].as_str().ok_or("no token")?;
+    let params = json!({"sessionId": "ses_1", "operation": "grapt.session.context"});
+    let waiting = json!({"jsonrpc":"2.0","id":20,"method":DOOR,"params":params});
+    write_rpc(&mut acp.input, waiting).await?;
+    tokio::time::timeout(BOUND, arrived.notified()).await?;
+
+    let named = json!({"sessionId": "ses_1"});
+    acp.call(6, "session/close", named.clone()).await?;
+    let detached = acp.call(7, DOOR, json!({ "next": stale })).await?;
+    assert_eq!(detached["error"]["code"], -32602, "{detached}");
+    let again = json!({"sessionId": "ses_1", "cwd": cwd, "mcpServers": []});
+    let resumed = acp.call(8, "session/resume", again).await?;
+    assert!(resumed.get("error").is_none(), "{resumed}");
+    release.notify_waiters();
+    let late = frames(&mut acp, 20.into()).await?;
+    let late = late.last().ok_or("no answer")?;
+    let unknown = json!({"status": null, "outcome": "unknown"});
+    assert_eq!(
+        late["result"], unknown,
+        "the second attachment was given it"
+    );
+
+    let stale = acp.call(9, DOOR, json!({ "next": stale })).await?;
+    assert_eq!(stale["error"]["code"], -32602, "{stale}");
+    let list = json!({"sessionId": "ses_1", "operation": "v2.message.list"});
+    let (joined, _) = read_through(&mut acp, list).await?;
+    assert!(joined == long, "the second attachment cannot read its own");
+    close(acp).await
+}
+
+/// A refusal is one whether or not its body could be read, while a success
+/// cut short leaves what was done unknown.
+#[tokio::test]
+async fn a_refusal_keeps_its_status_when_its_body_cannot_be_read() -> TestResult {
+    let root = Scratch::new("acp-door-unread")?;
+    let path = "/api/session/ses_1/rewind";
+    let oversized = "x".repeat(16 * 1_024 * 1_024 + 1);
+    let unread = |status| json!({"status": status, "body": null});
+    let unknown = json!({"status": null, "outcome": "unknown"});
+    let answers = [
+        (
+            Script::json("POST", path, 409, "{}").cut_short(),
+            unread(409),
+        ),
+        (Script::json("POST", path, 400, &oversized), unread(400)),
+        // Within what is read, and past what its text may take.
+        (
+            Script::json("POST", path, 500, &"\u{1}".repeat(6 * 1_024 * 1_024)),
+            unread(500),
+        ),
+        (
+            Script::json("POST", path, 200, "{}").cut_short(),
+            unknown.clone(),
+        ),
+        (Script::json("POST", path, 200, &oversized), unknown),
+    ];
+    let (scripts, told): (Vec<_>, Vec<_>) = answers.into_iter().unzip();
+    let mut acp = open(&root, scripts).await?;
+    for told in told {
+        let answer = call(&mut acp, "grapt.session.rewind", json!({"body": {}})).await?;
+        assert_eq!(answer["result"], told, "{answer}");
+    }
+    close(acp).await
+}
+
+/// Nothing is scripted for the call, so one that was sent would end this.
+#[tokio::test]
+async fn a_body_past_the_request_bound_is_a_fault_and_never_sent() -> TestResult {
+    let root = Scratch::new("acp-door-unsent")?;
+    let mut values = CliLimits::production().values();
+    values.stdin_bytes = 4_096;
+    let limits = CliLimits::try_new(values)?;
+    let mut acp = start_within(&root, Vec::new(), 65_536, asking(json!(true)), limits).await?;
+    let body = json!({"body": {"messageID": "x".repeat(4_096)}});
+    let refused = call(&mut acp, "grapt.session.rewind", body).await?;
+    let message = refused["error"]["message"].as_str().unwrap_or_default();
+    assert!(message.contains("nothing was sent"), "{refused}");
+    close(acp).await
+}
+
 /// Under the least room there is for the protocol's own requests, a door full
 /// of calls the service sits on holds up neither a prompt nor its cancel.
 #[tokio::test]

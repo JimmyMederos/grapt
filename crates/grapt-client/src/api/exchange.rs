@@ -97,15 +97,22 @@ impl ApiClient {
 
     /// The service's own answer to `request`, a refusal like any other, and
     /// its body as received. Sent once: no failure of it is ever reissued.
+    /// A body past the bound is refused as [`ApiClientError::PromptBound`]
+    /// before anything is sent, and a refusal keeps its status when its own
+    /// body cannot be read.
     pub async fn answer(
         &self,
         request: &WireRequest,
     ) -> Result<(StatusCode, Vec<u8>), ApiClientError> {
-        self.within_body_bound(request)?;
+        self.within_body_bound(request)
+            .map_err(|_| ApiClientError::PromptBound)?;
         let reply = self.exchange(request).send().await?;
         let status = reply.status();
-        let body = bounded_body(reply, MAX_RESPONSE_BODY_BYTES).await?;
-        Ok((status, body))
+        match bounded_body(reply, MAX_RESPONSE_BODY_BYTES).await {
+            Ok(body) => Ok((status, body)),
+            Err(_) if status.as_u16() >= 400 => Err(ApiClientError::Status(status)),
+            Err(error) => Err(error),
+        }
     }
 
     pub(super) fn within_body_bound(&self, request: &WireRequest) -> Result<(), ApiClientError> {

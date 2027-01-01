@@ -17,7 +17,7 @@ use grapt_client::contract::{Method, Operation, SessionOperation};
 use grapt_client::WireRequest;
 use grapt_types::SessionId;
 use serde_json::{json, Map, Value};
-use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore, SemaphorePermit};
 
 use super::wire::RpcFault;
 use crate::ApiClientError;
@@ -31,6 +31,8 @@ const MAX_SESSION_CALLS: usize = 8;
 /// Requests to the door one connection may have under way.
 pub(super) const MAX_CALLS: usize = 64;
 const MAX_QUERY_VALUE_BYTES: usize = 4_096;
+/// What the answers one connection is turning into text may take at once.
+const MAX_CONVERSION_KIB: u32 = 64 * 1_024;
 
 /// Every operation the door offers, in the order it advertises them.
 const OFFERED: [SessionOperation; 9] = [
@@ -63,14 +65,39 @@ pub(super) fn asked_for(capabilities: &Value) -> bool {
 }
 
 /// The door's own state on one connection.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(super) struct Door {
     /// The calls each Session has under way, kept by the calls themselves.
     calls: Mutex<BTreeMap<SessionId, Weak<Semaphore>>>,
     pub(super) held: Mutex<held::Held>,
+    /// Room for answers being converted, a permit for each KiB.
+    converting: Semaphore,
+}
+
+impl Default for Door {
+    fn default() -> Self {
+        Self {
+            calls: Mutex::default(),
+            held: Mutex::default(),
+            converting: Semaphore::new(MAX_CONVERSION_KIB as usize),
+        }
+    }
 }
 
 impl Door {
+    /// Room to convert `body`, waiting for the answers before it to be given
+    /// or held. Nobody holding room waits for more, so this always ends.
+    pub(super) async fn room_to_convert(
+        &self,
+        body: &answer::Body,
+    ) -> Result<SemaphorePermit<'_>, RpcFault> {
+        let kib = u32::try_from(body.cost() / 1_024).unwrap_or(u32::MAX);
+        self.converting
+            .acquire_many(kib.saturating_add(1).min(MAX_CONVERSION_KIB))
+            .await
+            .map_err(|_| RpcFault::internal("the connection is closing"))
+    }
+
     /// A place among `session`'s calls, or the fault that it has none left.
     pub(super) async fn enter(
         &self,
@@ -91,9 +118,12 @@ impl Door {
             .map_err(|_| RpcFault::server_busy(MAX_SESSION_CALLS))
     }
 
-    /// Drop what is still held for `session`, as it detaches.
+    /// Drop what is still held for `session`, as it detaches, and the counts
+    /// no call is left to need.
     pub(super) async fn forget(&self, session: &SessionId) {
         self.held.lock().await.forget(session);
+        let mut calls = self.calls.lock().await;
+        calls.retain(|_, slots| slots.strong_count() > 0);
     }
 }
 
@@ -210,4 +240,47 @@ fn with_query(
         }
         Ok(request.with_query(key, &value))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    /// Large answers are converted in turn once they would not fit together.
+    #[tokio::test(start_paused = true)]
+    async fn answers_converted_at_once_stay_within_one_budget() -> TestResult {
+        let door = Door::default();
+        let body = |bytes| answer::Body::measured(vec![1; bytes]).ok_or("past the bound");
+        let largest = body((answer::MAX_ANSWER_BYTES - 2) / 6)?;
+        let small = body(1_024)?;
+        let first = door.room_to_convert(&largest).await;
+        let beside = door.room_to_convert(&small).await;
+        assert!(first.is_ok() && beside.is_ok());
+        let second = door.room_to_convert(&largest);
+        let waited = tokio::time::timeout(Duration::from_secs(1), second).await;
+        assert!(waited.is_err(), "two of the largest were converted at once");
+        drop(first);
+        let second = door.room_to_convert(&largest);
+        let given = tokio::time::timeout(Duration::from_secs(1), second).await?;
+        assert!(given.is_ok(), "no room once the first was done");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_detach_leaves_no_count_that_no_call_needs() -> TestResult {
+        let door = Door::default();
+        let sessions = [("ses_a".parse()?, false), ("ses_b".parse()?, true)];
+        let mut busy = Vec::new();
+        for (session, running) in &sessions {
+            let slot = door.enter(session).await.map_err(|fault| fault.message)?;
+            busy.extend(running.then_some(slot));
+        }
+        door.forget(&sessions[0].0).await;
+        let counted: Vec<_> = door.calls.lock().await.keys().cloned().collect();
+        assert_eq!(counted, [sessions[1].0.clone()]);
+        Ok(())
+    }
 }

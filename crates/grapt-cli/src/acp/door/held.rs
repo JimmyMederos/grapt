@@ -9,7 +9,8 @@ use grapt_types::SessionId;
 use serde_json::Value;
 use tokio::time::Instant;
 
-use super::answer::{fitting, part};
+use super::answer::{fitting, part, MAX_ANSWER_BYTES};
+use crate::acp::session_state::Attachment;
 
 /// How long a client has to ask for the next part.
 const PART_ALLOWANCE: Duration = Duration::from_secs(60);
@@ -25,7 +26,7 @@ struct Bound {
 /// reads, and for every Session of the connection.
 const SESSION: Bound = Bound {
     answers: 8,
-    bytes: 32 * 1_024 * 1_024,
+    bytes: MAX_ANSWER_BYTES,
 };
 const CONNECTION: Bound = Bound {
     answers: 32,
@@ -35,7 +36,8 @@ const CONNECTION: Bound = Bound {
 #[derive(Debug)]
 struct Rest {
     token: String,
-    session: SessionId,
+    /// The attachment it was asked for under, and the only one it is for.
+    owner: Attachment,
     status: u16,
     text: String,
     /// How much of `text` the client was already given.
@@ -65,7 +67,7 @@ impl Held {
     /// when `text` is past what one Session may hold.
     pub(in crate::acp) fn begin(
         &mut self,
-        session: SessionId,
+        owner: Attachment,
         status: u16,
         text: String,
         token: String,
@@ -73,7 +75,7 @@ impl Held {
     ) -> Option<Value> {
         let rest = Rest {
             token,
-            session,
+            owner,
             status,
             text,
             given: 0,
@@ -83,21 +85,26 @@ impl Held {
     }
 
     /// Spend `token` for the part it names, holding what is left under `after`.
+    /// An attachment that is not `current` any more is given nothing.
     pub(in crate::acp) fn next(
         &mut self,
         token: &str,
         after: String,
         room: usize,
+        current: impl FnOnce(&Attachment) -> bool,
     ) -> Option<Value> {
         self.sweep();
         let at = self.0.iter().position(|rest| rest.token == token)?;
         let mut rest = self.0.remove(at)?;
+        if !current(&rest.owner) {
+            return None;
+        }
         rest.token = after;
         Some(self.give(rest, room))
     }
 
     pub(super) fn forget(&mut self, session: &SessionId) {
-        self.0.retain(|rest| &rest.session != session);
+        self.0.retain(|rest| &rest.owner.session != session);
         self.sweep();
     }
 
@@ -106,7 +113,7 @@ impl Held {
         let (value, more) = rest.give(room);
         if more {
             rest.until = Instant::now() + PART_ALLOWANCE;
-            self.make_room(Some(&rest.session), SESSION, rest.text.len());
+            self.make_room(Some(&rest.owner.session), SESSION, rest.text.len());
             self.make_room(None, CONNECTION, rest.text.len());
             self.0.push_back(rest);
         }
@@ -121,7 +128,7 @@ impl Held {
     /// Drop the oldest answers, of `session` when one is given, until `bytes`
     /// more fit within `bound`.
     fn make_room(&mut self, session: Option<&SessionId>, bound: Bound, bytes: usize) {
-        let counted = |rest: &Rest| session.is_none_or(|session| &rest.session == session);
+        let counted = |rest: &Rest| session.is_none_or(|session| &rest.owner.session == session);
         loop {
             let (answers, held) = self
                 .0
@@ -148,9 +155,20 @@ mod tests {
     type TestResult = Result<(), Box<dyn std::error::Error>>;
     const ROOM: usize = 1_024;
 
+    fn owner(session: &str) -> Result<Attachment, Box<dyn std::error::Error>> {
+        Ok(Attachment {
+            session: session.parse()?,
+            generation: 1,
+        })
+    }
+
+    fn next(held: &mut Held, token: &str, after: &str) -> Option<Value> {
+        held.next(token, after.into(), ROOM, |_| true)
+    }
+
     fn begin(held: &mut Held, session: &str, token: &str, bytes: usize) -> TestResult {
         let text = "x".repeat(bytes);
-        let first = held.begin(session.parse()?, 200, text, token.to_owned(), ROOM);
+        let first = held.begin(owner(session)?, 200, text, token.to_owned(), ROOM);
         assert!(first.is_some_and(|part| part["next"] == token), "{token}");
         Ok(())
     }
@@ -164,7 +182,7 @@ mod tests {
         let text = serde_json::json!({"text": "é\n\"漢🦀\u{1}".repeat(900)}).to_string();
         let mut held = Held::default();
         let mut part = held
-            .begin("ses_a".parse()?, 409, text.clone(), "t0".into(), ROOM)
+            .begin(owner("ses_a")?, 409, text.clone(), "t0".into(), ROOM)
             .ok_or("not held")?;
         let mut joined = String::new();
         for ordinal in 1.. {
@@ -176,9 +194,9 @@ mod tests {
             };
             // The allowance is for each part, not for the whole answer.
             tokio::time::advance(PART_ALLOWANCE - Duration::from_secs(1)).await;
-            let next = held.next(&token, format!("t{ordinal}"), ROOM);
-            part = next.ok_or("the next part is gone")?;
-            assert!(held.next(&token, "again".into(), ROOM).is_none());
+            let given = next(&mut held, &token, &format!("t{ordinal}"));
+            part = given.ok_or("the next part is gone")?;
+            assert!(next(&mut held, &token, "again").is_none());
         }
         assert_eq!(joined, text);
         assert!(held.0.is_empty(), "a finished answer is still held");
@@ -190,13 +208,31 @@ mod tests {
         let mut held = Held::default();
         begin(&mut held, "ses_a", "a", ROOM * 2)?;
         tokio::time::advance(PART_ALLOWANCE).await;
-        assert!(held.next("a", "a1".into(), ROOM).is_none());
+        assert!(next(&mut held, "a", "a1").is_none());
         assert!(held.0.is_empty(), "an expired answer is still held");
         begin(&mut held, "ses_a", "b", ROOM * 2)?;
         begin(&mut held, "ses_b", "c", ROOM * 2)?;
         held.forget(&"ses_a".parse()?);
-        assert!(held.next("b", "b1".into(), ROOM).is_none());
-        assert!(held.next("c", "c1".into(), ROOM).is_some());
+        assert!(next(&mut held, "b", "b1").is_none());
+        assert!(next(&mut held, "c", "c1").is_some());
+        Ok(())
+    }
+
+    /// A token is for the attachment it was given to, whatever else of the
+    /// same Session is attached by the time it is used.
+    #[test]
+    fn another_attachment_of_its_session_spends_a_token_for_nothing() -> TestResult {
+        let mut held = Held::default();
+        for (generation, given) in [(2, false), (1, true)] {
+            begin(&mut held, "ses_a", "a", ROOM * 2)?;
+            let attached = Attachment {
+                generation,
+                ..owner("ses_a")?
+            };
+            let part = held.next("a", "a1".into(), ROOM, |owner| owner == &attached);
+            assert_eq!(part.is_some(), given, "{generation}");
+            assert!(!holds(&held, "a"), "{generation}: the token is still good");
+        }
         Ok(())
     }
 
@@ -224,7 +260,7 @@ mod tests {
         let bytes: usize = held.0.iter().map(|rest| rest.text.len()).sum();
         assert!(bytes <= CONNECTION.bytes && holds(&held, "f"), "{bytes}");
         let past = "x".repeat(SESSION.bytes + 1);
-        let refused = held.begin("ses_g".parse()?, 200, past, "g".into(), ROOM);
+        let refused = held.begin(owner("ses_g")?, 200, past, "g".into(), ROOM);
         assert!(refused.is_none() && holds(&held, "f"));
         Ok(())
     }

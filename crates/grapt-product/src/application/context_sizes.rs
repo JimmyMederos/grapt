@@ -13,20 +13,26 @@ use grapt_api::wire::{
 use grapt_engine::continuation::{mail, retained, rows, structural, user_shell};
 use grapt_session::inbox::{operation_mail, user_image_references};
 use grapt_session::instruction::InstructionService;
+use grapt_session::shell;
 use grapt_session::{AssistantMessage, SessionHistoryStore, MAX_HISTORY_DATA_BYTES};
 use grapt_session::{SessionRecord, MAX_HISTORY_ROWS};
 use grapt_store::artifact::FilesystemArtifactStore;
-use grapt_store::event::session_tool_terminal::StoredTerminal;
+use grapt_store::event::session_message::{self, AssistantSelection};
+use grapt_store::event::session_tool_identity;
+use grapt_store::event::session_tool_terminal::{StoredTerminal, MAX_STORED_TERMINAL_BYTES};
 use grapt_store::history_visibility::HistoryVisibility;
 use grapt_store::session_event_queries::{scoped_terminals, Scope};
 use grapt_store::EventStore;
 use grapt_types::{
-    CompactionSummary, ContentKind, EventSeq, RecordedAttemptUsage, SessionId, ToolTerminalOutcome,
+    CompactionSummary, ContentKind, EventSeq, RecordedAttemptUsage, SessionId, ToolExecution,
+    ToolTerminalOutcome, UsageProvenance,
 };
+use rusqlite::OptionalExtension as _;
 use serde_json::{json, Value};
 
 use super::application_read::ApplicationRead;
 use super::context::{projected_record, refused, require_instruction_read};
+use super::selection::composed_agent_ids;
 use super::support::decode;
 use super::ServerApplication;
 use crate::providers::model_inventory;
@@ -35,6 +41,9 @@ use crate::providers::model_inventory;
 const PUBLIC_KEY: &str = "core/instructions";
 /// The most one input's stored metadata may hold to be read for its images.
 const MAX_INPUT_METADATA_BYTES: usize = 64 * 1024;
+/// The most one fact about a call or an answer's opening may hold: a few
+/// identities and a reference to what it stored.
+const MAX_CALL_BYTES: usize = MAX_STORED_TERMINAL_BYTES;
 /// Past every durable sequence.
 const END: u64 = i64::MAX as u64;
 
@@ -48,16 +57,15 @@ pub(crate) fn inspect(
         move |read| {
             require_instruction_read(read, &session)?;
             let record = projected_record(read, &session)?;
-            let model = model(read, &record);
+            let model = model(read, &record)?;
             let inbox = read.inbox();
             let store = inbox.store();
-            let current = InstructionService::current(store, &session).map_err(refused)?;
-            crate::instructions::warn_skipped(&current.skipped);
-            let captured = current.values.is_some();
+            let current = InstructionService::current_sizes(store, &session).map_err(refused)?;
+            let captured = current.is_some();
             let mut instruction_bytes = 0u64;
             let mut instructions = Vec::new();
-            for entry in current.values.into_iter().flatten() {
-                let (key, bytes) = (entry.key.as_str(), size(entry.value.len()));
+            for (key, bytes) in current.into_iter().flatten() {
+                let key = key.as_str();
                 instruction_bytes = instruction_bytes.saturating_add(bytes);
                 instructions.push(json!({
                     "key": key, "bytes": bytes, "withheld": key != PUBLIC_KEY
@@ -82,53 +90,81 @@ fn size(bytes: usize) -> u64 {
     u64::try_from(bytes).unwrap_or(u64::MAX)
 }
 
-/// The model the Session's next turn runs, chosen as execution chooses it,
-/// and the context limit its catalog row states. What is not known is null.
-fn model(read: &ApplicationRead<'_, '_>, record: &SessionRecord) -> Value {
-    let app = read.app();
-    let snapshot = app.providers.snapshot();
+/// The model the Session's next turn runs, as far as its durable history and
+/// the running service's own catalog establish it, and the context limit that
+/// catalog states. No file is read, and what is not known is null.
+fn model(read: &ApplicationRead<'_, '_>, record: &SessionRecord) -> Result<Value, Refusal> {
+    let snapshot = read.app().providers.snapshot();
     let catalog = &snapshot.catalog;
-    let pinned = match &record.model {
-        Some(_) => None,
-        None => agent_model(app, record),
+    let agent = record.agent.as_deref().unwrap_or("default");
+    let selected = if record.model.is_some() || composed_agent_ids().any(|id| id == agent) {
+        // Saved, or what the service is configured with: an agent Grapt
+        // composes itself pins no model of its own.
+        Some(match &snapshot.live {
+            Some(live) => live.session_selection(record.model.as_ref(), None, &|| {
+                super::selection::history_began(read.inbox().store(), &record.session)
+            }),
+            None => record
+                .model
+                .clone()
+                .unwrap_or_else(|| json!({"providerID": catalog.provider, "id": catalog.model})),
+        })
+    } else {
+        // A file may define any other agent, and may pin its model. What is
+        // recorded is the model that agent's newest answer ran on.
+        newest_selection(read.inbox().store(), &record.session)?
+            .filter(|ran| ran.agent().as_str() == agent)
+            .map(|ran| json!({"providerID": ran.provider().as_str(), "id": ran.model().as_str()}))
     };
-    let selected = match &snapshot.live {
-        Some(live) => live.session_selection(record.model.as_ref(), pinned.as_ref(), &|| {
-            super::selection::history_began(read.inbox().store(), &record.session)
-        }),
-        None => record
-            .model
-            .clone()
-            .or(pinned)
-            .unwrap_or_else(|| json!({"providerID": catalog.provider, "id": catalog.model})),
+    let selected = selected.map(|model| model_inventory::resolve(catalog, &model).unwrap_or(model));
+    let named = |field: &str| {
+        let named = selected.as_ref()?[field].as_str();
+        named.filter(|name| !name.is_empty())
     };
-    let selected = model_inventory::resolve(catalog, &selected).unwrap_or(selected);
-    let named = |field: &str| selected[field].as_str().filter(|name| !name.is_empty());
-    let (provider, id) = (named("providerID"), named("id"));
-    let context = catalog.inventory.as_ref().and_then(|inventory| {
-        let row = inventory.available().iter().find(|row| {
-            Some(row.provider().as_str()) == provider && Some(row.id().as_str()) == id
-        })?;
-        row.context()
+    let established = named("providerID").zip(named("id"));
+    let context = established.and_then(|(provider, id)| {
+        let mut rows = catalog.inventory.as_ref()?.available().iter();
+        rows.find(|row| row.provider().as_str() == provider && row.id().as_str() == id)?
+            .context()
     });
-    json!({"providerID": provider, "modelID": id, "limit": {"context": context}})
+    let (provider, id) = established.unzip();
+    Ok(json!({"providerID": provider, "modelID": id, "limit": {"context": context}}))
 }
 
-/// The model the Session's agent pins. An unreadable definition pins none
-/// here; running it is what refuses it, by name.
-fn agent_model(application: &ServerApplication, record: &SessionRecord) -> Option<Value> {
-    crate::agent_definitions::Catalog::read(
-        application.plugins.service_root(),
-        std::path::Path::new(record.placement.directory()),
-    )
-    .ok()?
-    .selected_for(
-        record.agent.as_deref().unwrap_or("default"),
-        record.parent.is_some(),
-    )
-    .ok()??
-    .model()
-    .ok()?
+/// What the newest visible answer ran on, when it was recorded.
+fn newest_selection(
+    store: &EventStore,
+    session: &SessionId,
+) -> Result<Option<AssistantSelection>, Refusal> {
+    let visible = HistoryVisibility::read(store.connection(), session)
+        .map_err(refused)?
+        .sql("seq");
+    let opened: Option<(String, Option<String>)> = store
+        .connection()
+        .query_row(
+            &format!(
+                "SELECT type, CASE WHEN typeof(data) = 'text'
+                   AND length(CAST(data AS BLOB)) <= {MAX_CALL_BYTES} THEN data END
+                 FROM event WHERE aggregate_family = 'session' AND aggregate_id = ?1
+                 AND type IN ('session.assistant-message.opened.1',
+                              'session.assistant-message.opened.2')
+                 AND {visible} ORDER BY seq DESC LIMIT 1"
+            ),
+            [session.as_str()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(refused)?;
+    let Some((kind, data)) = opened else {
+        return Ok(None);
+    };
+    if kind == "session.assistant-message.opened.1" {
+        return Ok(None);
+    }
+    let data = data.ok_or_else(|| refused("the newest answer's opening cannot be read"))?;
+    let data: Value = serde_json::from_str(&data).map_err(refused)?;
+    let opened = session_message::decode_opened_v2(&data).map_err(refused)?;
+    Ok(opened.selection().cloned())
 }
 
 /// Stored bytes of the history a request draws on, by what they are.
@@ -170,7 +206,12 @@ impl Sizes {
             }
         }
         let messages = sizes.add((from, EventSeq::new(END)), store, artifacts, session)?;
-        let newest = messages.iter().rev().find(|held| !held.usage.is_empty());
+        // The newest answer that settled, or is counted already. One that
+        // reported nothing has no counts, whatever an older one had.
+        let newest = messages
+            .iter()
+            .rev()
+            .find(|held| held.terminal.is_some() || !held.usage.is_empty());
         let tokens = match newest {
             Some(message) => tokens(&message.usage)?,
             None => Value::Null,
@@ -185,7 +226,7 @@ impl Sizes {
         artifacts: &FilesystemArtifactStore,
         session: &SessionId,
     ) -> Result<Vec<AssistantMessage>, Refusal> {
-        let messages = SessionHistoryStore::over(store)
+        let history = SessionHistoryStore::over(store)
             .fold_window_from_bounded(
                 session,
                 window.0,
@@ -193,8 +234,18 @@ impl Sizes {
                 MAX_HISTORY_ROWS,
                 MAX_HISTORY_DATA_BYTES,
             )
-            .and_then(|history| Ok(history.messages()?))
             .map_err(refused)?;
+        if let Some(omission) = history.omissions().first() {
+            return Err(refused(format!(
+                "history is damaged: {} at {} cannot be read: {}",
+                omission.kind, omission.seq, omission.detail
+            )));
+        }
+        // From the start every item's message is in reach, hidden or not.
+        if window.0.value() == 0 && history.orphaned_items() > 0 {
+            return Err(refused("history is damaged: content names no message"));
+        }
+        let messages = history.messages().map_err(refused)?;
         for held in messages.iter().filter_map(|held| held.content.as_ref()) {
             for item in held.items() {
                 let bytes = item.item.payload().length();
@@ -278,10 +329,19 @@ impl Sizes {
         session: &SessionId,
     ) -> Result<(), Refusal> {
         let (since, end) = (Some(from), Some(until));
+        let connection = store.connection();
+        let visible = HistoryVisibility::read(connection, session).map_err(refused)?;
         let mail = mail::rows(store, session, since, end, END).map_err(refused)?;
-        let shell =
-            user_shell::rows(store.connection(), session, since, end, END).map_err(refused)?;
-        for (_, item) in mail.iter().chain(&shell) {
+        let mail = mail.iter().filter(|(seq, _)| visible.contains(*seq));
+        let commands = shell::records(connection, session, from.value(), Some(until.value()))
+            .map_err(refused)?;
+        if commands.omitted_at.is_some() {
+            return Err(refused(
+                "the Session has more direct shell commands than one read measures",
+            ));
+        }
+        let shell = user_shell::rows(connection, session, since, end, END).map_err(refused)?;
+        for (_, item) in mail.chain(&shell) {
             let bytes = size(rows::context_item_text_bytes(item));
             self.conversation = self.conversation.saturating_add(bytes);
         }
@@ -303,6 +363,7 @@ impl Sizes {
         artifacts: &FilesystemArtifactStore,
         session: &SessionId,
     ) -> Result<(), Refusal> {
+        refuse_damaged_calls(store, session, (from, until))?;
         let terminals = scoped_terminals(
             store,
             session,
@@ -312,10 +373,13 @@ impl Sizes {
             rows::MAX_CONTINUATION_ROWS,
         )
         .map_err(refused)?;
-        let images = image_readers(store, session, (from, until))?;
+        let images = image_readers(store, session, (from, until), MAX_HISTORY_ROWS)?;
         for held in terminals {
             let StoredTerminal::Readable(fact) = held.terminal else {
-                continue;
+                return Err(refused(format!(
+                    "history is damaged: the tool result at {} cannot be read",
+                    held.seq
+                )));
             };
             let (output, completed) = match fact.outcome() {
                 ToolTerminalOutcome::Completed { output } => (output.as_ref(), true),
@@ -369,36 +433,97 @@ fn signed(value: u64) -> i64 {
     i64::try_from(value).unwrap_or(i64::MAX)
 }
 
-/// The calls of Grapt's own tools whose output can be an image.
+/// Refuse a stretch holding a tool result, or a nested call's start, that is
+/// not JSON of its size: the scoped read leaves such a result out, and would
+/// take a nested one whose start is unreadable for the model's own.
+fn refuse_damaged_calls(
+    store: &EventStore,
+    session: &SessionId,
+    (from, until): Window,
+) -> Result<(), Refusal> {
+    let visible = HistoryVisibility::read(store.connection(), session)
+        .map_err(refused)?
+        .sql("seq");
+    let damaged: Option<i64> = store
+        .connection()
+        .query_row(
+            &format!(
+                "SELECT seq FROM event WHERE aggregate_family = 'session' AND aggregate_id = ?1
+                 AND type IN ('session.tool.terminal.1', 'session.tool.nested.started.1')
+                 AND {visible} AND seq >= ?2 AND seq < ?3
+                 AND CASE WHEN length(CAST(data AS BLOB)) <= {MAX_CALL_BYTES}
+                          THEN json_valid(data) IS NOT 1 ELSE 1 END
+                 ORDER BY seq LIMIT 1"
+            ),
+            (
+                session.as_str(),
+                signed(from.value()),
+                signed(until.value()),
+            ),
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(refused)?;
+    match damaged {
+        None => Ok(()),
+        Some(seq) => Err(refused(format!(
+            "history is damaged: the tool call at {seq} cannot be read"
+        ))),
+    }
+}
+
+/// The visible calls of Grapt's own tools whose output can be an image, out of
+/// at most `most` calls.
 fn image_readers(
     store: &EventStore,
     session: &SessionId,
     (from, until): Window,
+    most: usize,
 ) -> Result<HashSet<String>, Refusal> {
+    let visible = HistoryVisibility::read(store.connection(), session)
+        .map_err(refused)?
+        .sql("seq");
     let mut statement = store
         .connection()
-        .prepare(
-            "SELECT json_extract(data, '$.callID') FROM event
+        .prepare(&format!(
+            "SELECT CASE WHEN typeof(data) = 'text'
+                 AND length(CAST(data AS BLOB)) <= {MAX_CALL_BYTES} THEN data END FROM event
              WHERE aggregate_family = 'session' AND aggregate_id = ?1
-               AND type = 'session.tool.input.started.2' AND seq >= ?2 AND seq < ?3
-               AND CASE WHEN json_valid(data) THEN json_type(data, '$.callID') = 'text'
-                        AND json_extract(data, '$.execution') = 'local'
-                        AND json_extract(data, '$.name') IN ('view_image', 'read')
-                   ELSE 0 END
-             LIMIT ?4",
-        )
+               AND type = 'session.tool.input.started.2'
+               AND {visible} AND seq >= ?2 AND seq < ?3
+             ORDER BY seq LIMIT ?4"
+        ))
         .map_err(refused)?;
     let (from, until) = (signed(from.value()), signed(until.value()));
-    let limit = signed(size(MAX_HISTORY_ROWS));
+    let probe = signed(size(most.saturating_add(1)));
     let calls = statement
-        .query_map((session.as_str(), from, until, limit), |row| row.get(0))
+        .query_map((session.as_str(), from, until, probe), |row| {
+            row.get::<_, Option<String>>(0)
+        })
         .map_err(refused)?;
-    calls.collect::<Result<_, _>>().map_err(refused)
+    let mut readers = HashSet::new();
+    for (index, call) in calls.enumerate() {
+        if index == most {
+            return Err(refused(
+                "the Session has more tool calls than one read measures",
+            ));
+        }
+        let call = call
+            .map_err(refused)?
+            .and_then(|call| serde_json::from_str(&call).ok())
+            .and_then(|call| session_tool_identity::decode(2, &call).ok())
+            .ok_or_else(|| refused("history is damaged: a tool call's start cannot be read"))?;
+        let reads = matches!(call.tool.as_str(), "view_image" | "read");
+        if reads && call.execution == ToolExecution::Local {
+            readers.insert(call.call.as_str().to_owned());
+        }
+    }
+    Ok(readers)
 }
 
 /// The counts one response's provider reported, the names a Session's own
-/// `tokens` use: `input` is what no cache served. One left out stays null,
-/// and a response whose every count was left out reported none.
+/// `tokens` use: `input` is what no cache served. One left out stays null, as
+/// does one Grapt only estimated, and a response left with none reported none.
 fn tokens(usage: &[RecordedAttemptUsage]) -> Result<Value, Refusal> {
     let usage = grapt_types::usage::reconcile_recorded_usage(usage).map_err(refused)?;
     let counts = [
@@ -408,7 +533,12 @@ fn tokens(usage: &[RecordedAttemptUsage]) -> Result<Value, Refusal> {
         ("cacheWrite", usage.cache_write()),
         ("total", usage.total()),
     ]
-    .map(|(name, field)| (name, field.map(|field| field.count().value())));
+    .map(|(name, field)| {
+        let counted = field.filter(|field| {
+            !matches!(field.provenance(), UsageProvenance::HarnessEstimated { .. })
+        });
+        (name, counted.map(|field| field.count().value()))
+    });
     if counts.iter().all(|(_, count)| count.is_none()) {
         return Ok(Value::Null);
     }
@@ -418,3 +548,6 @@ fn tokens(usage: &[RecordedAttemptUsage]) -> Result<Value, Refusal> {
         .collect::<serde_json::Map<_, _>>()
         .into())
 }
+
+#[cfg(test)]
+mod tests;

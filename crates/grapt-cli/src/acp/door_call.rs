@@ -2,7 +2,7 @@
 
 use serde_json::{json, Value};
 
-use super::door::answer::Answer;
+use super::door::answer::{Answer, Body};
 use super::door::{call, continuation, Call};
 use super::{AcpService, RpcFault};
 use crate::ApiClientError;
@@ -24,15 +24,20 @@ impl AcpService {
         if let Some(next) = params.get("next") {
             let token = continuation(&params, next)?;
             let id = self.mint_part()?;
+            // Under the lock a detach takes, so a closed attachment's answer
+            // is neither given nor left behind.
+            let sessions = self.sessions.lock().await;
             let mut held = self.door.held.lock().await;
-            return held.next(token, id, room).ok_or_else(|| {
-                RpcFault::invalid_params(
-                    "`next` is not held: it was already used, expired, or its session was closed",
-                )
-            });
+            return held
+                .next(token, id, room, |owner| owner.is_current(&sessions))
+                .ok_or_else(|| {
+                    RpcFault::invalid_params(
+                        "`next` is not held: it was already used, expired, or its session was closed",
+                    )
+                });
         }
         let Call { session, request } = call(&params)?;
-        self.require_session(&session).await?;
+        let owner = self.require_session(&session).await?.attachment();
         let _slot = self.door.enter(&session).await?;
         // Nothing may fail for want of an id once the service has acted.
         let id = self.mint_part()?;
@@ -47,18 +52,24 @@ impl AcpService {
             Ok((status, body)) => (status.as_u16(), body),
             Err(error) => return lost(&error),
         };
-        match Answer::read(status, body, room) {
+        let Some(body) = Body::measured(body) else {
+            return Ok(unread(status));
+        };
+        // Kept until the text is given or held, where its own bound counts it.
+        let Ok(_converting) = self.door.room_to_convert(&body).await else {
+            return Ok(unread(status));
+        };
+        match body.answer(status, room) {
             Answer::Whole(value) => Ok(value),
             Answer::Long(text) => {
-                // Under the lock a detach takes, so nothing is held past it.
                 let sessions = self.sessions.lock().await;
-                if !sessions.contains_key(&session) {
-                    return Ok(unknown());
+                if !owner.is_current(&sessions) {
+                    return Ok(unread(status));
                 }
                 let mut held = self.door.held.lock().await;
                 Ok(held
-                    .begin(session, status, text, id, room)
-                    .unwrap_or_else(unknown))
+                    .begin(owner, status, text, id, room)
+                    .unwrap_or_else(|| unread(status)))
             }
         }
     }
@@ -74,7 +85,12 @@ impl AcpService {
 /// or a request that could not be built, proves the service saw nothing.
 fn lost(error: &ApiClientError) -> Result<Value, RpcFault> {
     if let Some(status) = error.refused_status() {
-        return Ok(json!({"status": status.as_u16(), "body": null}));
+        return Ok(unread(status.as_u16()));
+    }
+    if matches!(error, ApiClientError::PromptBound) {
+        return Err(RpcFault::invalid_params(
+            "the body is larger than one request may be; nothing was sent",
+        ));
     }
     let unsent = match error {
         ApiClientError::Transport(failure) => failure.is_connect(),
@@ -92,6 +108,15 @@ fn lost(error: &ApiClientError) -> Result<Value, RpcFault> {
         ));
     }
     Ok(unknown())
+}
+
+/// An answer whose body cannot be given. A refusal is one all the same; what
+/// any other status did is not known without what it said.
+fn unread(status: u16) -> Value {
+    if status >= 400 {
+        return json!({"status": status, "body": null});
+    }
+    unknown()
 }
 
 fn unknown() -> Value {

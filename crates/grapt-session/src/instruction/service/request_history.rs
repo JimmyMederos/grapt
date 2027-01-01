@@ -97,7 +97,7 @@ impl InstructionService {
         }))
     }
 }
-fn validate_request_cache_bounds(
+pub(super) fn validate_request_cache_bounds(
     conn: &rusqlite::Connection,
     session: &SessionId,
 ) -> Result<(), InstructionError> {

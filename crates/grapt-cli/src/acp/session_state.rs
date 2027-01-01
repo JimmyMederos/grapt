@@ -5,9 +5,29 @@ use serde_json::Value;
 use std::{collections::BTreeMap, sync::Arc};
 use tokio::sync::{Mutex, OwnedMutexGuard};
 
+/// One attachment of a Session to this connection. Closing the Session and
+/// attaching it again makes another, which nothing begun under this one joins.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Attachment {
+    pub(super) session: SessionId,
+    pub(super) generation: u64,
+}
+
+impl Attachment {
+    /// Whether this attachment is the one `sessions` holds now.
+    pub(super) fn is_current(&self, sessions: &BTreeMap<SessionId, AttachedSession>) -> bool {
+        sessions
+            .get(&self.session)
+            .is_some_and(|state| state.generation == self.generation)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct AttachedSession {
     pub(crate) id: SessionId,
+    /// The generation of the window it was published with: always a later one
+    /// after a detach, and zero until it is published.
+    pub(super) generation: u64,
     pub(crate) cwd: String,
     pub(crate) catalog: Catalog,
     pub(crate) model: ModelRef,
@@ -18,6 +38,13 @@ pub(crate) struct AttachedSession {
 }
 
 impl AttachedSession {
+    pub(super) fn attachment(&self) -> Attachment {
+        Attachment {
+            session: self.id.clone(),
+            generation: self.generation,
+        }
+    }
+
     pub(crate) fn options(&self) -> Vec<Value> {
         self.catalog
             .options(&self.model, self.session_mode.as_str(), &self.agent)

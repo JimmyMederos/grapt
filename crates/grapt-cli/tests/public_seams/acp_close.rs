@@ -170,7 +170,9 @@ async fn connect(
     let (endpoint, server) = spawn_server(scripts).await?;
     let (stdin, input) = tokio::io::duplex(65_536);
     let (stdout, client_output) = tokio::io::duplex(buffer);
-    let (client, stderr) = (client(&endpoint)?, tokio::io::sink());
+    let root = ClientEndpoint::attributed_loopback(&endpoint)?;
+    let client = grapt_cli::ApiClient::loopback_testkit(root, limits)?;
+    let stderr = tokio::io::sink();
     let serving = serve_acp(client, stdin, stdout, stderr, limits);
     let (task, output) = (tokio::spawn(serving), BufReader::new(client_output));
     let created = Value::Null;

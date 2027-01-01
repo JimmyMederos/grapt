@@ -23,6 +23,8 @@ also read-only and from the last capture:
 
 - `model`: the `providerID` and `modelID` the next turn runs, and
   `limit.context`, the context limit the model list states for it in tokens.
+  No agent definition is read for it: for a session with no model of its own
+  whose agent may pin one, it is the model that agent's newest answer ran on.
   What is not known is `null`.
 - `captured`, and `instructions`: the `key` and size in `bytes` of each captured
   value. After a rewind there are none until the next turn captures them again.
@@ -37,10 +39,11 @@ also read-only and from the last capture:
   counted.
 - `tokens`: what the provider reported for the newest answer still in context:
   `input` (not served from a cache), `output`, `cacheRead`, `cacheWrite` and
-  `total`, each `null` if it was not reported. `null` if nothing was.
+  `total`, each `null` if it was not reported. `null` if nothing was, whatever
+  was reported for an older answer. Grapt's own estimates are left out.
 
 Bytes are not tokens, and neither number is an estimate of the other. A request
 can also be smaller than these sizes, where it carries a preview of a long tool
 output, and it adds the system prompt and tool definitions, which are not
-counted. History too long to measure within the read bounds is an error, not a
-partial size.
+counted. History that is damaged, or too long to measure within the read bounds,
+is an error, not a partial size.

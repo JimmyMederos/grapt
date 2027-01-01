@@ -176,8 +176,10 @@ rewind, an undo and a redo, listing messages, inspecting instructions, and the
 - An answer too long for one line comes as `{"status": 200, "part": "...",
   "next": "..."}`. Send `{"next": "..."}` alone for the part after it, until
   `next` is `null`; the parts join to the JSON text of the body. Each `next`
-  works once, for a minute, and while its session stays attached. Of many long
-  answers left unread, the oldest are dropped.
+  works once, for a minute, and until its session is closed, even if it is
+  attached again. Of many long answers left unread, the oldest are dropped.
+- `{"status": 409, "body": null}`, with any status from 400 up, is a refusal
+  whose own text could not be given.
 - `{"status": null, "outcome": "unknown"}` means the request was sent and its
   answer was lost, so it may have been done. It is never sent again. Ask for a
   new preview to see what happened.

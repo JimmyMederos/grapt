@@ -15,6 +15,7 @@ use std::collections::BTreeMap;
 
 mod decode;
 mod history;
+mod inspect;
 mod projection;
 mod request_history;
 mod storage;

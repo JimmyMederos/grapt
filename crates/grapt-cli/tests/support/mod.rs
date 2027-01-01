@@ -22,6 +22,7 @@ pub(super) struct Script {
     required_header: Option<String>,
     require_windows_closed: bool,
     lose_response: bool,
+    cut_short: bool,
     optional: bool,
 }
 
@@ -54,6 +55,7 @@ impl Script {
             required_header: None,
             require_windows_closed: false,
             lose_response: false,
+            cut_short: false,
             optional: false,
         }
     }
@@ -104,6 +106,13 @@ impl Script {
     /// service did what was asked, and the client never learns it.
     pub(super) fn lose_response(mut self) -> Self {
         self.lose_response = true;
+        self
+    }
+
+    /// Answer with one byte less of the body than the head declares, then
+    /// close the connection.
+    pub(super) fn cut_short(mut self) -> Self {
+        self.cut_short = true;
         self
     }
 
@@ -494,7 +503,7 @@ async fn write_response(stream: &mut tokio::net::TcpStream, script: &Script) -> 
         "HTTP/1.1 {} {reason}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
         script.status,
         script.content_type,
-        script.body.len(),
+        script.body.len() + usize::from(script.cut_short),
         script.body
     );
     stream.write_all(response.as_bytes()).await?;

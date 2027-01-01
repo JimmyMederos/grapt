@@ -268,6 +268,7 @@ fn only_what_is_still_in_context_is_measured() -> TestResult {
     answered(held.address, &held.session, value!({"text": "go on"}));
     wait_calls(&held.provider.calls, 6);
     let compacted = held.sizes();
+    assert_eq!(compacted["tokens"], Value::Null, "counted by nobody");
     assert!(bytes(&compacted, "summaryBytes") >= OBJECTIVE_SUMMARY.len() as u64);
     let results = bytes(&compacted, "toolResultsBytes");
     assert!(results < held.results()?, "{compacted}");
