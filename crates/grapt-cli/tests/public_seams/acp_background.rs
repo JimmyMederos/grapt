@@ -48,16 +48,27 @@ pub(super) fn elsewhere(kind: &str, seq: u64, session: &str, mut data: Value) ->
     format!("event: message\r\ndata: {value}\r\n\r\n")
 }
 
-/// A call that left `operation` running in the new `child`: its [`task`] is in
-/// the run [`run_of`] names.
+/// A call that left `operation` running in the new `child`.
 pub(super) fn spawns(seq: u64, call: &str, child: &str, operation: &str) -> String {
-    let result = json!({"agent_id":child,"operation_id":operation});
+    given(child) + &begins(child, &run_of(child)) + &spawned(seq, call, child, operation)
+}
+
+/// The new helper's `child` Session is given its [`task`].
+pub(super) fn given(child: &str) -> String {
     let input = json!({"type":"user","delivery":"steer","data":{"text":"x"}});
     let admitted = json!({"inputID":task(child)["id"],"input":input});
-    let started = json!({"executionID":run_of(child)});
     elsewhere("session.input.admitted", 101, child, admitted)
-        + &elsewhere("session.execution.started", 102, child, started)
-        + &called(seq, call, "spawn_agent", &result)
+}
+
+pub(super) fn begins(child: &str, run: &str) -> String {
+    let started = json!({ "executionID": run });
+    elsewhere("session.execution.started", 102, child, started)
+}
+
+/// The result of the call that started `operation` in `child`.
+pub(super) fn spawned(seq: u64, call: &str, child: &str, operation: &str) -> String {
+    let result = json!({"agent_id":child,"operation_id":operation});
+    called(seq, call, "spawn_agent", &result)
 }
 
 /// What a new helper's `child` Session is given to do.
@@ -65,6 +76,7 @@ pub(super) fn task(child: &str) -> Value {
     json!({"type":"user","id":format!("msg_task_{child}")})
 }
 
+/// The run that [`spawns`] has `child` begin with.
 pub(super) fn run_of(child: &str) -> String {
     format!("exe_{child}")
 }

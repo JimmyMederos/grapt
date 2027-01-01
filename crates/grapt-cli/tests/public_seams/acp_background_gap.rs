@@ -415,6 +415,95 @@ async fn an_end_that_names_another_run_is_not_the_helpers_own() -> TestResult {
     close(acp).await
 }
 
+/// Runs of the helper's end before the result of the call that started it is
+/// read, with its stream lost in between or not. One that names another run than
+/// its own is not taken for it, nor one without a name once its own may have
+/// been missed: its history says how that ended.
+#[tokio::test]
+async fn an_end_read_before_its_call_is_the_helpers_only_by_its_own_run() -> TestResult {
+    let (own, later) = (run_of("ses_c1"), Some("exe_later"));
+    let began = || given("ses_c1") + &begins("ses_c1", &own);
+    let did = |run: &str| {
+        let data = json!({ "executionID": run });
+        elsewhere("session.execution.succeeded", 8, "ses_c1", data)
+    };
+    let rows = || {
+        let reply = answer("msg_3", "stop", "hello back");
+        history(json!([reply, {"type":"user","id":"msg_inp_1"}]))
+    };
+    for (before, lost, read, status) in [
+        (began() + &fails(later), None, true, "completed"),
+        (
+            began() + &did(&own) + &fails(later),
+            None,
+            false,
+            "completed",
+        ),
+        (began() + &fails(Some(&own)), None, false, "failed"),
+        (began() + &fails(None), None, false, "failed"),
+        (
+            began() + &fails(later),
+            Some(String::new()),
+            true,
+            "completed",
+        ),
+        (began(), Some(fails(later)), true, "completed"),
+        (
+            began() + &fails(Some(&own)),
+            Some(String::new()),
+            false,
+            "failed",
+        ),
+        (
+            began() + &fails(None),
+            Some(String::new()),
+            true,
+            "completed",
+        ),
+        // What began unseen is no run of its own.
+        (
+            given("ses_c1"),
+            Some(begins("ses_c1", "exe_later") + &fails(later)),
+            true,
+            "completed",
+        ),
+        // Nor can one be told whose beginning was all missed.
+        (String::new(), Some(fails(later)), false, "finished"),
+    ] {
+        let root = Scratch::new("acp-background-early-end")?;
+        let case = format!("{before} lost: {lost:?}");
+        let opened = connected() + &admitted(1) + &promoted(2, "msg_inp_1") + &before;
+        let called = spawned(4, "call_1", "ses_c1", "sub_1");
+        let ends = called + &text(6, "msg_3", "hello back") + &succeeded(8);
+        let mut after = vec![
+            window(String::new()),
+            Script::json("POST", PROMPT, 200, ADMITTED),
+            history(json!([])),
+        ];
+        if let Some(late) = lost {
+            let permission = "/api/session/ses_1/permission";
+            after.extend([
+                Script::sse("GET", "/api/event", &opened),
+                Script::sse_chunks_open("/api/event", vec![connected() + &late + &ends]),
+                Script::json("GET", permission, 200, r#"{"data":[]}"#),
+                running(None),
+                rows(),
+                rows(),
+            ]);
+        } else {
+            after.push(Script::sse_chunks_open("/api/event", vec![opened + &ends]));
+        }
+        after.extend(read.then(failed_later));
+        after.push(finished());
+        let mut acp = told(&root, after).await?;
+        write_rpc(&mut acp.input, hello()).await?;
+        let seen = frames(&mut acp, 3.into()).await?;
+        let expected = [helper("sub_1", status), json!("hello back")];
+        assert_eq!(story(&seen), expected, "{case}");
+    }
+    Ok(())
+}
+
 /// The helper was given more to do while the window was gone. Only the run it
 /// was started for says how that ended: what came of the later one is never
 /// taken for it, and where the two cannot be told apart neither is.

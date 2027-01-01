@@ -58,6 +58,26 @@ enum Trace {
 struct Begun {
     input: Option<String>,
     run: Option<String>,
+    /// Whether events were lost since: the next run may be a later one.
+    lost: bool,
+}
+
+impl Begun {
+    /// Whether the end of `run` is that of the run the Session began with. If
+    /// either has no name, it is only as the `next` end there was after that.
+    fn owns(&self, run: Option<&String>, next: bool) -> bool {
+        match (&self.run, run) {
+            (Some(own), Some(run)) => own == run,
+            _ => next,
+        }
+    }
+}
+
+/// A run of another Session's that ended, by its name if it had one.
+struct Ended {
+    session: SessionId,
+    run: Option<String>,
+    end: End,
 }
 
 #[derive(Debug, Clone)]
@@ -79,7 +99,7 @@ pub(super) struct Work {
     begun: VecDeque<(SessionId, Begun)>,
     /// Other Sessions whose run ended: a helper may do so before the result
     /// of the call that started it is read.
-    ended: VecDeque<(SessionId, End)>,
+    ended: VecDeque<Ended>,
     /// How often unseen ones are still to be asked for.
     looks: u8,
 }
@@ -144,8 +164,9 @@ impl Work {
     /// Events were lost.
     pub(super) fn gap(&mut self) {
         self.looks = MAX_LOOKS;
-        // The rest of how it began may be lost, and a later run's be next.
-        self.begun.clear();
+        for (_, begun) in &mut self.begun {
+            begun.lost = true;
+        }
         for helper in &mut self.helpers {
             if helper.trace != Trace::Over {
                 helper.trace = Trace::Unseen;
@@ -185,12 +206,12 @@ impl Work {
         match event.kind() {
             "session.input.admitted" => {
                 if at.is_none() && !self.begun.iter().any(|(begun, _)| begun == child) {
-                    let (input, run) = (named("inputID"), None);
-                    keep(
-                        &mut self.begun,
-                        (child.clone(), Begun { input, run }),
-                        MAX_HELPERS,
-                    );
+                    let input = named("inputID");
+                    let begun = Begun {
+                        input,
+                        ..Begun::default()
+                    };
+                    keep(&mut self.begun, (child.clone(), begun), MAX_HELPERS);
                 }
                 None
             }
@@ -200,22 +221,20 @@ impl Work {
                     Some(_) => return None,
                     None => &mut self.begun.iter_mut().find(|(begun, _)| begun == child)?.1,
                 };
-                if begun.run.is_none() {
+                if begun.run.is_none() && !begun.lost {
                     begun.run = named("executionID");
                 }
                 None
             }
             _ => {
-                let end = End::told(event)?;
+                let (end, run) = (End::told(event)?, named("executionID"));
                 let Some(held) = at.and_then(|at| self.helpers.get_mut(at)) else {
-                    keep(&mut self.ended, (child.clone(), end), MAX_HELPERS);
+                    let session = child.clone();
+                    keep(&mut self.ended, Ended { session, run, end }, MAX_HELPERS);
                     return None;
                 };
-                let own = match (&held.begun.run, named("executionID")) {
-                    (Some(own), Some(run)) => *own == run,
-                    _ => held.trace == Trace::Followed,
-                };
-                if !own {
+                let next = held.trace == Trace::Followed;
+                if !held.begun.owns(run.as_ref(), next) {
                     // Whichever run this was, the helper's own is over.
                     held.trace = Trace::Over;
                     return None;
@@ -245,20 +264,32 @@ impl Work {
                 let at = self.calls.iter().position(|started| started == call)?;
                 self.calls.remove(at)?;
                 let (session, operation) = started(data)?;
-                // The Session is new: the first run that ended in it is this.
-                let over = self.ended.iter().find(|(over, _)| *over == session);
-                if let Some(finished) = over.map(|(_, end)| helper(&operation, Some(end))) {
-                    self.ended.retain(|(over, _)| *over != session);
-                    return Some(finished);
-                }
                 let begun = self.begun.iter().position(|(begun, _)| *begun == session);
                 let begun = begun.and_then(|at| self.begun.remove(at));
+                // Otherwise its beginning was missed, or maybe its end.
+                let followed = begun.as_ref().is_some_and(|(_, begun)| !begun.lost);
+                let begun = begun.map(|(_, begun)| begun).unwrap_or_default();
+                // The Session is new: the first run that ended in it is this,
+                // unless their names say otherwise.
+                let over = || self.ended.iter().filter(|over| over.session == session);
+                let owned = |over: &&Ended, next| begun.owns(over.run.as_ref(), next);
+                let own = over().find(|over| owned(over, false));
+                let own = own.or_else(|| over().next().filter(|over| owned(over, followed)));
+                let own = own.map(|own| helper(&operation, Some(&own.end)));
+                let trace = match (over().next(), followed) {
+                    (Some(_), _) => Trace::Over,
+                    (None, true) => Trace::Followed,
+                    (None, false) => Trace::Unsure,
+                };
+                self.ended.retain(|over| over.session != session);
+                if own.is_some() {
+                    return own;
+                }
                 let started = Helper {
                     session,
                     operation,
-                    // Its beginning was missed, and maybe its end.
-                    trace: begun.as_ref().map_or(Trace::Unsure, |_| Trace::Followed),
-                    begun: begun.map(|(_, begun)| begun).unwrap_or_default(),
+                    begun,
+                    trace,
                 };
                 keep(&mut self.helpers, started, MAX_HELPERS);
                 None
