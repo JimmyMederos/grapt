@@ -3,9 +3,11 @@
 //! A command's end is a record the service admits to the Session, with its
 //! outcome beside it. A helper's record is admitted without an event, so its
 //! end is read from what is on the stream: the call that started it names its
-//! own Session and its operation, and that Session's run then ends. The wake
-//! for a helper nobody saw start still names the operation, and says no more
-//! than that it has finished. The record's id follows from the operation.
+//! own new Session and its operation, and that Session's run then ends. A
+//! helper that is given more to do has its next operation only once that is
+//! claimed, which no result tells of. The wake for one nobody saw start, that
+//! kind included, names the operation and says no more than that it has
+//! finished. The record's id follows from the operation.
 use std::collections::{BTreeMap, VecDeque};
 
 use grapt_types::inbox::{AGENT_RESULT, AGENT_RESULT_WAKE, SHELL_RESULT};
@@ -22,23 +24,46 @@ use grapt_client::api::route;
 /// How many helpers, and calls that start one, a Session is followed for.
 const MAX_HELPERS: usize = 64;
 
-/// The tools whose result names a helper's run: a new helper's, and a
-/// finished one's that was given more to do.
+/// How often helpers that may have ended unseen are asked for after one gap,
+/// while the service cannot say.
+const MAX_LOOKS: u8 = 8;
+
+/// The tool whose result names a new helper's Session and its operation.
 const SPAWN: &str = "spawn_agent";
-const FOLLOWUP: &str = "followup_task";
+
+/// Every way the service says a command ended.
+const COMMAND_ENDS: [&str; 5] = [EXITED, "signalled", "timed_out", "stopped", "failed"];
+const EXITED: &str = "exited";
+
+/// What is known of a helper that is still to be told of.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Trace {
+    /// Its end will be on the stream.
+    Followed,
+    /// It may have been there while events were lost.
+    Unseen,
+    /// It has ended, as its wake says, but not how.
+    Over,
+}
+
+#[derive(Debug, Clone)]
+struct Helper {
+    session: SessionId,
+    operation: String,
+    trace: Trace,
+}
 
 /// The helpers of one Session that are still to end.
 #[derive(Default)]
 pub(super) struct Work {
-    /// Calls that may start one, and whether it is new.
-    calls: VecDeque<(String, bool)>,
-    /// Each one's own Session and its operation.
-    helpers: VecDeque<(SessionId, String)>,
+    /// Calls that may start one.
+    calls: VecDeque<String>,
+    helpers: VecDeque<Helper>,
     /// Other Sessions whose run ended: a helper may do so before the result
     /// of the call that started it is read.
     ended: VecDeque<(SessionId, End)>,
-    /// Whether one may have ended unseen.
-    unseen: bool,
+    /// How often unseen ones are still to be asked for.
+    looks: u8,
 }
 
 /// The background work whose end the synthetic `input` and its `metadata`
@@ -50,12 +75,14 @@ fn result(input: &str, metadata: Option<&Value>) -> Option<Finished> {
         "shell_record" => {
             let task =
                 named("taskID").filter(|task| input.strip_prefix(SHELL_RESULT) == Some(task));
+            let status = named("status").filter(|status| COMMAND_ENDS.contains(status))?;
+            let code = metadata.get("exitCode").filter(|_| status == EXITED);
             Some(Finished {
                 kind: "command",
                 id: task?.to_owned(),
-                status: named("status")?.to_owned(),
+                status: status.to_owned(),
                 record: input.to_owned(),
-                exit_code: metadata.get("exitCode").and_then(Value::as_i64),
+                exit_code: code.and_then(Value::as_i64),
             })
         }
         "agent_result" => {
@@ -98,7 +125,34 @@ fn started(data: &BTreeMap<String, Value>) -> Option<(SessionId, String)> {
 impl Work {
     /// Events were lost.
     pub(super) fn gap(&mut self) {
-        self.unseen |= !self.helpers.is_empty();
+        self.looks = MAX_LOOKS;
+        for helper in &mut self.helpers {
+            if helper.trace == Trace::Followed {
+                helper.trace = Trace::Unseen;
+            }
+        }
+    }
+
+    /// Whether `helper` is to be asked for: unless `all` are, only if it is
+    /// known to have ended.
+    fn due(&self, helper: &Helper, all: bool) -> bool {
+        match helper.trace {
+            Trace::Followed => false,
+            Trace::Unseen => all && self.looks > 0,
+            Trace::Over => true,
+        }
+    }
+
+    pub(super) fn owes(&self) -> bool {
+        self.helpers.iter().any(|helper| self.due(helper, true))
+    }
+
+    fn follow(&mut self, operation: &str) {
+        for helper in &mut self.helpers {
+            if helper.operation == operation {
+                helper.trace = Trace::Followed;
+            }
+        }
     }
 
     /// What `event` tells of work of `session`'s that ended.
@@ -106,34 +160,39 @@ impl Work {
         let data = event.data();
         if event.session_id() != Some(session) {
             let (end, child) = (End::told(event)?, event.session_id()?);
-            let Some(at) = self.helpers.iter().position(|(helper, _)| helper == child) else {
+            let Some(at) = self.helpers.iter().position(|held| held.session == *child) else {
                 keep(&mut self.ended, (child.clone(), end), MAX_HELPERS);
                 return None;
             };
-            let (_, operation) = self.helpers.remove(at)?;
-            return Some(helper(&operation, Some(&end)));
+            let ended = self.helpers.remove(at)?;
+            return Some(helper(&ended.operation, Some(&end)));
         }
         match event.kind() {
             "session.tool.input.started" => {
-                let name = data.get("name")?.as_str()?;
-                if matches!(name, SPAWN | FOLLOWUP) {
+                if data.get("name")?.as_str()? == SPAWN {
                     let call = data.get("callID")?.as_str()?.to_owned();
-                    keep(&mut self.calls, (call, name == SPAWN), MAX_HELPERS);
+                    keep(&mut self.calls, call, MAX_HELPERS);
                 }
                 None
             }
             "session.tool.success" | "session.tool.failed" => {
                 let call = data.get("callID")?.as_str()?;
-                let at = self.calls.iter().position(|(started, _)| started == call)?;
-                let (_, new) = self.calls.remove(at)?;
-                let (child, operation) = started(data)?;
-                let over = self.ended.iter().position(|(over, _)| *over == child);
-                // An earlier run's end says nothing of the one just started.
-                let over = over.and_then(|at| self.ended.remove(at));
-                if let Some((_, end)) = over.filter(|_| new) {
-                    return Some(helper(&operation, Some(&end)));
+                let at = self.calls.iter().position(|started| started == call)?;
+                self.calls.remove(at)?;
+                let (session, operation) = started(data)?;
+                // The Session is new: the first run that ended in it is this.
+                let over = self.ended.iter().find(|(over, _)| *over == session);
+                if let Some(finished) = over.map(|(_, end)| helper(&operation, Some(end))) {
+                    self.ended.retain(|(over, _)| *over != session);
+                    return Some(finished);
                 }
-                keep(&mut self.helpers, (child, operation), MAX_HELPERS);
+                let trace = Trace::Followed;
+                let started = Helper {
+                    session,
+                    operation,
+                    trace,
+                };
+                keep(&mut self.helpers, started, MAX_HELPERS);
                 None
             }
             "session.input.admitted" => {
@@ -152,12 +211,16 @@ impl Work {
     }
 
     /// `finished`, unless more can still be learned of it: how a helper that
-    /// was seen to start ended is in its own history.
+    /// was seen to start ended is in its own history, and is asked for next.
     fn told(&mut self, finished: Finished) -> Option<Finished> {
-        let followed =
-            finished.kind == "helper" && self.helpers.iter().any(|(_, held)| *held == finished.id);
-        self.unseen |= followed;
-        (!followed).then_some(finished)
+        let mut helpers = self.helpers.iter_mut();
+        match helpers.find(|held| finished.kind == "helper" && held.operation == finished.id) {
+            Some(held) => {
+                held.trace = Trace::Over;
+                None
+            }
+            None => Some(finished),
+        }
     }
 }
 
@@ -168,32 +231,32 @@ impl Follower {
         if !service.tells_background() {
             return;
         }
-        self.notices.held = false;
         // Nothing is awaited before the event was read.
         if let Some(finished) = event.and_then(|event| self.work.see(&self.session, event)) {
             self.notices.work_ended(&self.session, finished);
         }
-        let told = async {
-            self.look_for_helpers(service).await?;
-            match event {
-                Some(event) => self.read_record(service, event).await,
-                None => Ok(()),
+        match event {
+            Some(event) => {
+                if let Err(fault) = self.read_record(service, event).await {
+                    self.untold(service, &fault);
+                }
             }
-        };
-        if let Err(fault) = told.await {
-            self.untold(service, &fault);
+            None => self.look_for_helpers(service, true).await,
         }
         self.tell(service).await;
     }
 
-    /// Send the notices owed so far, once the client was told that it has the
+    /// Send what is owed so far, once the client was told that it has the
     /// Session.
     pub(super) async fn tell(&mut self, service: &AcpService) {
-        if !self.notices.waiting() || self.attached(service).await.is_none() {
+        self.look_for_helpers(service, false).await;
+        if !self.notices.waiting() {
             return;
         }
-        if let Err(fault) = self.notices.send(service).await {
-            self.untold(service, &fault);
+        if let Some(state) = self.attached(service).await {
+            if let Err(fault) = self.notices.send(service, &state).await {
+                self.untold(service, &fault);
+            }
         }
     }
 
@@ -206,40 +269,53 @@ impl Follower {
         }
     }
 
-    /// After a gap, ask the helpers still to end whether they have.
-    async fn look_for_helpers(&mut self, service: &AcpService) -> Result<(), RpcFault> {
-        if !self.work.unseen {
-            return Ok(());
+    /// Ask the helpers that may have ended unseen whether they have, or only
+    /// those that did, unless `all`. One the service cannot tell of is kept,
+    /// and asked for again a bounded number of times.
+    async fn look_for_helpers(&mut self, service: &AcpService, all: bool) {
+        let helpers = self.work.helpers.iter();
+        let due: Vec<Helper> = helpers
+            .filter(|helper| self.work.due(helper, all))
+            .cloned()
+            .collect();
+        if due.is_empty() {
+            return;
         }
-        for (child, operation) in self.work.helpers.clone() {
-            match service.client().running_turn(&child).await {
-                Ok(None) => {}
-                Ok(Some(_)) => continue,
-                Err(error) => {
-                    // A service that cannot say ends the stream soon as well,
-                    // and that asks again.
-                    self.work.unseen = false;
-                    return Err(remote(error));
+        let (mut running, mut unread) = (None, None);
+        match service.running_turns().await {
+            Ok(turns) => running = Some(turns),
+            Err(fault) => unread = Some(fault),
+        }
+        for held in due {
+            let over = held.trace == Trace::Over;
+            let runs = running
+                .as_ref()
+                .map(|turns| turns.contains_key(held.session.as_str()));
+            let end = match runs {
+                // It goes on, or was given more to do since it ended.
+                Some(true) => Ok(None),
+                None if !over => continue,
+                Some(false) | None => service.helper_end(&held.session, runs.is_some()).await,
+            };
+            match end {
+                Ok(None) if !over => self.work.follow(&held.operation),
+                Err(fault) if !over => unread = Some(fault),
+                end => {
+                    let finished = helper(&held.operation, end.ok().flatten().as_ref());
+                    let operation = &held.operation;
+                    self.work
+                        .helpers
+                        .retain(|held| held.operation != *operation);
+                    self.notices.work_ended(&self.session, finished);
                 }
             }
-            let end = match service.client().get_value(&newest_of(&child)?).await {
-                Ok(page) => {
-                    let rows = page.get("data").and_then(Value::as_array);
-                    let end = End::shown(rows.map(Vec::as_slice).unwrap_or_default());
-                    if end.is_none() {
-                        // It has yet to begin.
-                        continue;
-                    }
-                    end
-                }
-                Err(_) => None,
-            };
-            self.work.helpers.retain(|(_, held)| *held != operation);
-            let finished = helper(&operation, end.as_ref());
-            self.notices.work_ended(&self.session, finished);
         }
-        self.work.unseen = false;
-        Ok(())
+        if let Some(fault) = unread {
+            if self.work.looks == MAX_LOOKS {
+                self.untold(service, &fault);
+            }
+            self.work.looks = self.work.looks.saturating_sub(1);
+        }
     }
 
     /// A command's record reaches a turn without its admission having been
@@ -271,12 +347,29 @@ impl Follower {
             return;
         }
         for finished in rows.into_iter().rev() {
-            if !owed {
-                self.notices.pass_work(&finished);
-            } else if let Some(finished) = self.work.told(finished) {
-                self.notices.work_ended(&self.session, finished);
+            match self.work.told(finished) {
+                Some(finished) if owed => self.notices.work_ended(&self.session, finished),
+                Some(finished) => self.notices.pass_work(&finished),
+                None => {}
             }
         }
+    }
+}
+
+impl AcpService {
+    /// How the last run of a helper's `session` ended, by its history; `None`
+    /// if that does not say, or shows no run. One that is known to be `idle`
+    /// and yet shows no end was stopped.
+    async fn helper_end(&self, session: &SessionId, idle: bool) -> Result<Option<End>, RpcFault> {
+        let request = newest_of(session)?;
+        let page = self.client().get_value(&request).await.map_err(remote)?;
+        let rows = page
+            .get("data")
+            .and_then(Value::as_array)
+            .ok_or_else(|| RpcFault::internal("message history response is malformed"))?;
+        let mut kinds = rows.iter().filter_map(|row| row.get("type")?.as_str());
+        let began = kinds.any(|kind| kind == "assistant");
+        Ok(End::shown(rows).or((idle && began).then_some(End::Stopped)))
     }
 }
 
@@ -286,4 +379,80 @@ pub(super) fn recorded(row: &Value) -> Option<Finished> {
         return None;
     }
     result(row.get("id")?.as_str()?, row.get("metadata"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_command_ends_in_one_of_five_ways_and_only_an_exit_has_a_code() {
+        for (status, code) in [
+            ("exited", Some(7)),
+            ("signalled", None),
+            ("timed_out", None),
+            ("stopped", None),
+            ("failed", None),
+        ] {
+            let metadata = json!({"kind":"shell_record","taskID":"op_1","status":status,
+                "exitCode":7,"durationMs":5});
+            let ended = Finished {
+                kind: "command",
+                id: "op_1".to_owned(),
+                status: status.to_owned(),
+                record: "msg_shell_result_op_1".to_owned(),
+                exit_code: code,
+            };
+            assert_eq!(
+                result("msg_shell_result_op_1", Some(&metadata)),
+                Some(ended)
+            );
+        }
+    }
+
+    #[test]
+    fn metadata_that_is_not_the_services_own_tells_of_nothing() {
+        let shell = |task: Value, status: Value| json!({"kind":"shell_record","taskID":task,"status":status});
+        for (input, metadata) in [
+            ("msg_shell_result_op_1", Value::Null),
+            ("msg_shell_result_op_1", json!("shell_record")),
+            (
+                "msg_shell_result_op_1",
+                json!({"taskID":"op_1","status":"exited"}),
+            ),
+            ("msg_shell_result_op_1", shell(json!("op_1"), Value::Null)),
+            (
+                "msg_shell_result_op_1",
+                shell(json!("op_1"), json!("running")),
+            ),
+            (
+                "msg_shell_result_op_1",
+                shell(json!("op_1"), json!("Exited")),
+            ),
+            ("msg_shell_result_op_1", shell(json!("op_1"), json!(0))),
+            (
+                "msg_shell_result_op_1",
+                shell(json!("op_2"), json!("exited")),
+            ),
+            ("msg_shell_result_op_1", shell(json!(1), json!("exited"))),
+            ("msg_shell_wake_op_1", shell(json!("op_1"), json!("exited"))),
+            (
+                "msg_agent_result_wake_sub_1",
+                json!({"kind":"agent_result"}),
+            ),
+            (
+                "msg_agent_result_wake_sub_1",
+                json!({"kind":"agent_result","subagentOperationID":"sub_2"}),
+            ),
+        ] {
+            assert_eq!(result(input, Some(&metadata)), None, "{metadata}");
+        }
+        assert_eq!(result("msg_shell_result_op_1", None), None);
+        // An exit whose code is unreadable is still an exit.
+        let metadata =
+            json!({"kind":"shell_record","taskID":"op_1","status":"exited","exitCode":"0"});
+        let ended = result("msg_shell_result_op_1", Some(&metadata));
+        assert_eq!(ended.map(|ended| ended.exit_code), Some(None));
+    }
 }

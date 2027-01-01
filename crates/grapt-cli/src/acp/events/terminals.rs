@@ -332,6 +332,11 @@ impl AcpService {
         &self,
         state: &AttachedSession,
     ) -> Result<Option<Option<String>>, RpcFault> {
+        Ok(self.running_turns().await?.remove(state.id.as_str()))
+    }
+
+    /// The Sessions that run a turn, each with its execution id if reported.
+    pub(super) async fn running_turns(&self) -> Result<BTreeMap<String, Option<String>>, RpcFault> {
         let response = self
             .client()
             .get_value(
@@ -339,23 +344,17 @@ impl AcpService {
             )
             .await
             .map_err(remote)?;
-        let Some(entry) = response
-            .get("data")
-            .and_then(|map| map.get(state.id.as_str()))
-        else {
-            return Ok(None);
-        };
-        if entry.get("executionID").is_some_and(Value::is_null) {
+        let active = response.get("data").and_then(Value::as_object);
+        let running = active.into_iter().flatten().filter_map(|(session, entry)| {
+            let execution = entry.get("executionID");
             // Parked on a background command: no turn is running.
-            return Ok(None);
-        }
-        Ok(Some(
-            entry
-                .get("executionID")
-                .and_then(Value::as_str)
-                .map(str::to_owned),
-        ))
+            let runs = !execution.is_some_and(Value::is_null);
+            let execution = execution.and_then(Value::as_str).map(str::to_owned);
+            runs.then(|| (session.clone(), execution))
+        });
+        Ok(running.collect())
     }
+
     pub(super) async fn terminal_response(
         &self,
         state: &AttachedSession,

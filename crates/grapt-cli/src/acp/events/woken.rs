@@ -83,7 +83,11 @@ struct Woken {
     outrun: bool,
     /// The terminal its events told of, and whether that is surely its own.
     heard: Option<(End, bool)>,
-    /// Whether it goes on in the wake that history has right behind it.
+    /// The update that tells of the failure in `heard`, for a client that is
+    /// told of the turn's end as well.
+    failure: Option<Value>,
+    /// Whether it goes on in a wake that it was not seen to read, whose turn
+    /// is then shown from history: that ends it.
     goes_on: bool,
 }
 
@@ -334,6 +338,8 @@ impl Follower {
     ) {
         let gate = service.prompt_gates.get(&self.session).await;
         gate.follow(Some(input.clone()));
+        // Seen from its start, what follows it is a later turn or its own.
+        self.known |= whole;
         self.opening = false;
         self.reported = false;
         self.shown.clear();
@@ -350,6 +356,7 @@ impl Follower {
             placed: false,
             outrun: false,
             heard: None,
+            failure: None,
             goes_on: false,
         });
         if let Some(turn) = &mut self.turn {
@@ -368,15 +375,18 @@ impl Follower {
         let end = turn.end(service, bounds, self.missed).await;
         service.prompt_gates.get(&self.session).await.follow(None);
         let turn = self.turn.take();
-        if let (Some(turn), Some(end)) = (&turn, end) {
-            self.notices.turn_ended(&self.session, &turn.input, end);
+        if let Some(turn) = turn {
+            let (session, notices) = (&self.session, &mut self.notices);
+            notices.turn_ended(session, &turn.input, end, turn.failure);
+            // A prompt that ran since is the last one accounted for, not this.
+            if !turn.outrun {
+                let mut newest = turn.inputs.into_iter().rev();
+                let record = newest.clone().next().filter(|_| turn.whole);
+                let wake = newest.find(|input| is_wake_input(input));
+                self.known |= wake.is_some();
+                self.last = wake.or(self.last.take()).or(record);
+            }
         }
-        // A prompt that ran since is the last one accounted for, not this.
-        let turn = turn.filter(|turn| !turn.outrun);
-        let inputs = turn.map(|turn| turn.inputs).unwrap_or_default();
-        let wake = inputs.into_iter().rev().find(|input| is_wake_input(input));
-        self.known |= wake.is_some();
-        self.last = wake.or(self.last.take());
         self.reported = false;
         match sent {
             Ok(shown) => self.shown.extend(shown),
@@ -522,7 +532,7 @@ impl Follower {
             return Ok(());
         };
         turn.heard = End::told(event).map(|end| (end, !turn.placed));
-        let failure = (event.kind() == "session.execution.failed").then(|| {
+        let mut failure = (event.kind() == "session.execution.failed").then(|| {
             let reason = event
                 .data()
                 .get("error")
@@ -531,8 +541,13 @@ impl Follower {
             let text = format!("Execution failed: {reason}");
             (turn.state.clone(), notice_update(&turn.input, &text))
         });
-        // No notice that the turn is over goes ahead of its failure.
-        self.notices.held = failure.is_some();
+        // The notice that the turn is over takes its failure along, whatever
+        // cuts this off. No other client is sent anything new or in another
+        // order.
+        turn.failure = None;
+        if service.tells_background() {
+            turn.failure = failure.take().map(|(_, update)| update);
+        }
         // What a gap left owed ends where the next turn begins, and that may
         // be in history already.
         if turn.placed || turn.live.delivery.had_gap() {
@@ -540,17 +555,10 @@ impl Follower {
         } else {
             self.close(service, None).await;
         }
-        if let Some(turn) = &mut self.turn {
-            // The terminal was an earlier run's.
-            turn.heard = None;
-        }
-        let shown = match failure.filter(|_| self.turn.is_none()) {
+        match failure.filter(|_| self.turn.is_none()) {
             Some((state, notice)) => service.update(&state, notice).await,
             None => Ok(()),
-        };
-        self.notices.held = false;
-        self.tell(service).await;
-        shown
+        }
     }
 
     /// An approval of the followed turn, asked of the client. One that names
@@ -658,6 +666,7 @@ impl Follow for Follower {
             if let Err(fault) = self.follow(&service, event).await {
                 self.failed(&service, &fault);
             }
+            self.tell(&service).await;
         })
     }
 
@@ -682,6 +691,8 @@ impl Follow for Follower {
             if let Err(fault) = self.catch_up(&service).await {
                 self.failed(&service, &fault);
             }
+            // Of work that ended, history may have told just now.
+            self.tell(&service).await;
         })
     }
 
@@ -690,7 +701,7 @@ impl Follow for Follower {
     }
 
     fn owes(&self) -> bool {
-        self.missed
+        self.missed || self.notices.waiting() || self.work.owes()
     }
 
     fn missed(&mut self) {
@@ -712,6 +723,7 @@ impl Follow for Follower {
                 if let Err(fault) = self.yield_to(&service, input, rows).await {
                     self.failed(&service, &fault);
                 }
+                self.tell(&service).await;
             }
         })
     }

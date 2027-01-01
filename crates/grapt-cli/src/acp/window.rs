@@ -99,7 +99,7 @@ pub(super) trait Follow: Send + Sync {
     /// Read the durable truth still owed for events that were missed, if any.
     /// An `idle` window, with no prompt about to run, looks for all of them.
     fn reconcile(&mut self, idle: bool) -> Seen<'_>;
-    /// Whether that truth is still owed.
+    /// Whether that truth is still owed, or something the client is to be told.
     fn owes(&self) -> bool;
     /// This client's prompt `input` takes the run: show what the turns before
     /// it are still owed and leave them. `rows` is history's newest page.

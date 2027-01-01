@@ -10,8 +10,8 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::Notify;
 
-const RECORD: &str = "msg_shell_result_op_1";
-const LATER: &str = "msg_agent_result_wake_sub_9";
+pub(super) const RECORD: &str = "msg_shell_result_op_1";
+pub(super) const LATER: &str = "msg_agent_result_wake_sub_9";
 
 /// The three ways to ask, of which only the first is one.
 fn asks() -> [(Value, bool); 3] {
@@ -21,70 +21,75 @@ fn asks() -> [(Value, bool); 3] {
     })
 }
 
-async fn told(root: &Scratch, after: Vec<Script>) -> TestResult<Acp> {
+pub(super) async fn told(root: &Scratch, after: Vec<Script>) -> TestResult<Acp> {
     let asked = json!({"_meta":{"grapt/backgroundEvents":true}});
     start_as(root, after, 65_536, asked).await
 }
 
-fn admits(seq: u64, input: &str, kind: &str, metadata: Value) -> String {
+pub(super) fn admits(seq: u64, input: &str, kind: &str, metadata: Value) -> String {
     let body = json!({"type":kind,"delivery":"steer","data":{"text":"x","metadata":metadata}});
     let data = json!({"inputID":input,"input":body});
     event("session.input.admitted", seq, data)
 }
 
-fn shell_end(task: &str) -> Value {
+pub(super) fn shell_end(task: &str) -> Value {
     json!({"kind":"shell_record","taskID":task,"status":"exited","exitCode":7,"durationMs":5})
 }
 
-fn helper_wake(operation: &str) -> Value {
+pub(super) fn helper_wake(operation: &str) -> Value {
     json!({"kind":"agent_result","subagentOperationID":operation})
 }
 
 /// A run of `session`'s, no Session the client has open, ends.
-fn elsewhere(kind: &str, seq: u64, session: &str, mut data: Value) -> String {
+pub(super) fn elsewhere(kind: &str, seq: u64, session: &str, mut data: Value) -> String {
     data["sessionID"] = session.into();
     let id = format!("evt_{session}_{seq}");
     let value = duplex_durable(kind, &id, session, seq, 1, data);
     format!("event: message\r\ndata: {value}\r\n\r\n")
 }
 
-/// A call of `tool` that left `operation` running in `child`.
-fn spawns(seq: u64, call: &str, tool: &str, child: &str, operation: &str) -> String {
+/// A call that left `operation` running in the new `child`.
+pub(super) fn spawns(seq: u64, call: &str, child: &str, operation: &str) -> String {
+    let result = json!({"agent_id":child,"operation_id":operation});
+    called(seq, call, "spawn_agent", &result)
+}
+
+fn called(seq: u64, call: &str, tool: &str, result: &Value) -> String {
     let started = json!({"assistantMessageID":"msg_3","callID":call,"name":tool});
-    let result = json!({"agent_id":child,"operation_id":operation}).to_string();
+    let result = result.to_string();
     let done = json!({"assistantMessageID":"msg_3","callID":call,"executed":true,"metadata":{},
         "content":[{"type":"text","text":result}]});
     event("session.tool.input.started", seq, started)
         + &event("session.tool.success", seq + 1, done)
 }
 
-fn succeeded(seq: u64) -> String {
+pub(super) fn succeeded(seq: u64) -> String {
     event("session.execution.succeeded", seq, json!({}))
 }
 
-fn turn(input: &str, stop: &str) -> Value {
+pub(super) fn turn(input: &str, stop: &str) -> Value {
     json!({"method":"_grapt/background_turn_ended","params":
         {"sessionId":"ses_1","inputId":input,"stopReason":stop}})
 }
 
-fn work(kind: &str, id: &str, status: &str, input: &str) -> Value {
+pub(super) fn work(kind: &str, id: &str, status: &str, input: &str) -> Value {
     json!({"method":"_grapt/background_work_ended","params":
         {"sessionId":"ses_1","kind":kind,"id":id,"status":status,"inputId":input}})
 }
 
-fn command(id: &str) -> Value {
+pub(super) fn command(id: &str) -> Value {
     let mut ended = work("command", id, "exited", &format!("msg_shell_result_{id}"));
     ended["params"]["exitCode"] = 7.into();
     ended
 }
 
-fn helper(operation: &str, status: &str) -> Value {
+pub(super) fn helper(operation: &str, status: &str) -> Value {
     let record = format!("msg_delivery_{operation}");
     work("helper", operation, status, &record)
 }
 
 /// The agent's text and Grapt's own notifications, in the order sent.
-fn story(frames: &[Value]) -> Vec<Value> {
+pub(super) fn story(frames: &[Value]) -> Vec<Value> {
     let told = |frame: &Value| {
         let method = frame["method"].as_str()?;
         if method.starts_with("_grapt/") {
@@ -103,14 +108,14 @@ fn plain(story: Vec<Value>) -> Vec<Value> {
 }
 
 /// Everything sent up to the reply to a request made once all has settled.
-async fn settled(acp: &mut Acp) -> TestResult<Vec<Value>> {
+pub(super) async fn settled(acp: &mut Acp) -> TestResult<Vec<Value>> {
     tokio::time::sleep(Duration::from_millis(300)).await;
     let request = json!({"jsonrpc":"2.0","id":4,"method":"unknown"});
     write_rpc(&mut acp.input, request).await?;
     frames(acp, 4.into()).await
 }
 
-fn finished() -> Script {
+pub(super) fn finished() -> Script {
     let path = "/api/session/ses_1/message/msg_3";
     Script::json("GET", path, 200, r#"{"data":{"finish":"stop"}}"#)
 }
@@ -166,35 +171,48 @@ async fn between_prompts_each_background_end_is_told_once_to_who_asked() -> Test
     Ok(())
 }
 
-/// Work that ends while the client's own prompt runs: a command, a helper, one
-/// that ended before the call that started it was read, and one given more to
-/// do, whose earlier run says nothing of the new one. The prompt's own end is
-/// its reply alone, and a Session that is no helper's is nobody's news.
+/// Work that ends while the client's own prompt runs: a command, a helper, and
+/// one that ended, and ran again, before the call that started it was read. The
+/// prompt's own end is its reply alone, and a Session that is no helper's is
+/// nobody's news. Nor is the end of a run that a helper was given later, whose
+/// operation the call could not name yet: the wake that follows tells of it.
 #[tokio::test]
 async fn during_a_prompt_ended_work_is_told_and_the_prompts_own_end_is_not() -> TestResult {
+    const WOKEN: &str = "msg_agent_result_wake_sub_3";
     let done = |seq, child| elsewhere("session.execution.succeeded", seq, child, json!({}));
+    let queued = json!({"agent_id":"ses_c1","message_id":"msg_f","status":"queued",
+        "operation_id":null,"reason":null});
+    let stranger = json!({"agent_id":"ses_stranger","operation_id":"sub_4"});
     let error = json!({"error":{"type":"provider.error","message":"no"}});
     let own = connected()
         + &admitted(1)
         + &promoted(2, "msg_inp_1")
-        + &spawns(4, "call_1", "spawn_agent", "ses_c1", "sub_1")
+        + &spawns(4, "call_1", "ses_c1", "sub_1")
         + &admits(6, RECORD, "synthetic", shell_end("op_1"))
         + &done(1, "ses_stranger")
         + &elsewhere("session.execution.failed", 1, "ses_c1", error)
         + &done(1, "ses_c2")
-        + &spawns(7, "call_2", "spawn_agent", "ses_c2", "sub_2")
+        + &elsewhere("session.execution.interrupted", 2, "ses_c2", json!({}))
+        + &spawns(7, "call_2", "ses_c2", "sub_2")
+        + &called(9, "call_3", "followup_task", &queued)
+        + &called(11, "call_4", "shell", &stranger)
         + &done(2, "ses_c1")
-        + &spawns(9, "call_3", "followup_task", "ses_c1", "sub_3")
-        + &spawns(11, "call_4", "shell", "ses_stranger", "sub_4")
-        + &elsewhere("session.execution.interrupted", 3, "ses_c1", json!({}))
         + &text(13, "msg_3", "hello back")
-        + &succeeded(15);
+        + &succeeded(15)
+        + &admits(16, WOKEN, "synthetic", helper_wake("sub_3"))
+        + &promoted(17, WOKEN)
+        + &text(19, "msg_4", "it is done")
+        + &succeeded(21);
     let expected = vec![
         command("op_1"),
         helper("sub_1", "failed"),
         helper("sub_2", "completed"),
-        helper("sub_3", "cancelled"),
         json!("hello back"),
+    ];
+    let later = vec![
+        helper("sub_3", "finished"),
+        json!("it is done"),
+        turn(WOKEN, "end_turn"),
     ];
     for (capabilities, asked) in asks() {
         let root = Scratch::new("acp-background-prompt")?;
@@ -204,15 +222,17 @@ async fn during_a_prompt_ended_work_is_told_and_the_prompts_own_end_is_not() -> 
             Script::json("POST", PROMPT, 200, ADMITTED),
             history(json!([])),
             finished(),
+            kind(WOKEN, "synthetic"),
+            history(json!([])),
         ];
         let mut acp = start_as(&root, after, 65_536, capabilities).await?;
         write_rpc(&mut acp.input, hello()).await?;
         let seen = frames(&mut acp, 3.into()).await?;
         let reply = seen.last().ok_or("no reply")?;
         assert_eq!(reply["result"]["stopReason"], "end_turn", "{reply}");
-        let expected = expected.clone();
-        assert_eq!(story(&seen), if asked { expected } else { plain(expected) });
-        assert_eq!(story(&settled(&mut acp).await?), Vec::<Value>::new());
+        let seen = [story(&seen), story(&settled(&mut acp).await?)];
+        let expected = [expected.clone(), later.clone()];
+        assert_eq!(seen, if asked { expected } else { expected.map(plain) });
         close(acp).await?;
     }
     Ok(())
@@ -274,9 +294,8 @@ async fn what_ended_during_a_disconnect_is_told_from_history_once() -> TestResul
         + &text(23, "msg_2", "second")
         + &succeeded(25);
     let placed = Arc::new(Notify::new());
-    let opened = promoted(1, WAKE)
-        + &spawns(3, "call_1", "spawn_agent", "ses_c1", "sub_1")
-        + &text(5, "msg_1", "working");
+    let opened =
+        promoted(1, WAKE) + &spawns(3, "call_1", "ses_c1", "sub_1") + &text(5, "msg_1", "working");
     let child = "/api/session/ses_c1/message?order=desc&limit=50";
     let report = json!({"data":[answer("msg_c", "report")]}).to_string();
     let idle = || Script::json("GET", "/api/session/active", 200, r#"{"data":{}}"#);

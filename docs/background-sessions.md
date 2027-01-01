@@ -132,17 +132,23 @@ ended, also while a prompt runs:
   operation. `inputId` is the record of the result, which tells repeats apart.
 - A command's `status` is `exited`, `signalled`, `timed_out`, `stopped` or
   `failed`; `exitCode` is there only if it exited.
-- A helper's `status` is `completed`, `failed` or `cancelled`, as its own
-  session's run ended, or `finished` when only its end is known. That is so for
-  one that was started before the client attached or inside another tool. Such a
-  helper is reported when it wakes the session, and not if a running turn reads
-  its result first.
+- A new helper's `status` is `completed`, `failed` or `cancelled`, as the run
+  that `spawn_agent` started ended, or `finished` when only its end is known.
+  That is so for one that was started before the client attached or inside
+  another tool, and for the work that `followup_task` gives a helper: the call
+  only queues it, before it has an operation to follow. Such work is reported
+  when it wakes the session, and not if a running turn reads its result first.
+
+When a turn failed, the update that says why always comes before its
+`_grapt/background_turn_ended`.
 
 After a lost connection to the service, both are made up for from the session's
 history, after the updates they follow. A turn's reason is then read from its
-last answer. A command is reported once a turn has read its record. A helper
-that was running before is asked for by its session. What another client's prompt
-has since covered in history may stay unreported.
+last answer. A command is reported once its record is found there. A helper that
+was running before is asked for by its session: one that no longer runs and left
+its answer unfinished was `cancelled`. While the service cannot say, it is asked
+again a few times, and after that the helper's wake still tells of its end. What
+another client's prompt has since covered in history may stay unreported.
 
 ## Managing checkouts in the native TUI
 

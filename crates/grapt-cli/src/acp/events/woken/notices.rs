@@ -2,8 +2,10 @@
 //! a background turn is over, and that background work has ended.
 //!
 //! A notice is owed before it is sent, and owed once: one that a borrowed
-//! window cut off goes out with the next event, and one that both streams of a
-//! hand-over or a later look at history name again is not repeated.
+//! window cut off goes out as soon as the window is held again, and one that
+//! both streams of a hand-over or a later look at history name again is not
+//! repeated. The update that says why a turn failed is owed together with the
+//! notice that the turn is over, so neither can go without the other.
 use std::collections::VecDeque;
 
 use grapt_types::SessionId;
@@ -11,6 +13,7 @@ use serde_json::{json, Value};
 
 use crate::acp::events::records::{execution_failure, failure_stop};
 use crate::acp::events::undelivered;
+use crate::acp::session_state::AttachedSession;
 use crate::acp::wire::{BACKGROUND_TURN_ENDED, BACKGROUND_WORK_ENDED};
 use crate::acp::{AcpService, RpcFault};
 use crate::AdvisoryEvent;
@@ -92,12 +95,17 @@ pub(super) struct Finished {
     pub(super) exit_code: Option<i64>,
 }
 
+/// What is still to be sent: an update, and then the notice it goes ahead of.
+#[derive(Default)]
+struct Owed {
+    update: Option<Value>,
+    notice: Option<(&'static str, Value)>,
+}
+
 #[derive(Default)]
 pub(super) struct Notices {
-    owed: VecDeque<(&'static str, Value)>,
+    owed: VecDeque<Owed>,
     told: VecDeque<(&'static str, String)>,
-    /// Whether an update that goes ahead of them is still to be sent.
-    pub(super) held: bool,
 }
 
 impl Notices {
@@ -138,55 +146,76 @@ impl Notices {
         if let Some(code) = finished.exit_code {
             notice["exitCode"] = code.into();
         }
-        keep(
-            &mut self.owed,
-            (BACKGROUND_WORK_ENDED, notice),
-            MAX_REMEMBERED,
-        );
+        self.owe(None, Some((BACKGROUND_WORK_ENDED, notice)));
     }
 
-    /// The turn that `input` opened is over, and all of it was sent.
-    pub(super) fn turn_ended(&mut self, session: &SessionId, input: &str, end: End) {
-        if !self.first(BACKGROUND_TURN_ENDED, input) {
-            return;
+    fn owe(&mut self, update: Option<Value>, notice: Option<(&'static str, Value)>) {
+        if update.is_some() || notice.is_some() {
+            keep(&mut self.owed, Owed { update, notice }, MAX_REMEMBERED);
         }
-        let (stop, error) = match end {
-            End::Answered => ("end_turn", None),
-            End::Stopped => ("cancelled", None),
-            End::Failed(error) => ("failed", error),
-        };
-        let mut notice = json!({
-            "sessionId": session.as_str(),
-            "inputId": input,
-            "stopReason": stop,
-        });
-        if let Some(error) = error {
-            let error: String = error.chars().take(MAX_ERROR_CHARS).collect();
-            notice["error"] = error.into();
-        }
-        keep(
-            &mut self.owed,
-            (BACKGROUND_TURN_ENDED, notice),
-            MAX_REMEMBERED,
-        );
     }
 
-    /// Whether there is something to send, and nothing to go ahead of it.
+    /// The turn that `input` opened is over, and all of it was sent but the
+    /// `failure` that it ended with. Without an `end`, only that is told.
+    pub(super) fn turn_ended(
+        &mut self,
+        session: &SessionId,
+        input: &str,
+        end: Option<End>,
+        failure: Option<Value>,
+    ) {
+        let end = end.filter(|_| self.first(BACKGROUND_TURN_ENDED, input));
+        let notice = end.map(|end| (BACKGROUND_TURN_ENDED, over(session, input, end)));
+        self.owe(failure, notice);
+    }
+
+    /// Whether there is something to send.
     pub(super) fn waiting(&self) -> bool {
-        !(self.held || self.owed.is_empty())
+        !self.owed.is_empty()
     }
 
-    /// Send what is owed, in order. Dropped while the client takes no more in,
-    /// it has sent a notice or still owes it.
-    pub(super) async fn send(&mut self, service: &AcpService) -> Result<(), RpcFault> {
-        while self.waiting() {
-            let room = service.room().await?;
-            if let Some((method, notice)) = self.owed.pop_front() {
-                room.notify(method, notice).await.map_err(undelivered)?;
+    /// Send what is owed to `state`'s client, in order. Dropped while the
+    /// client takes no more in, it has sent a message or still owes it.
+    pub(super) async fn send(
+        &mut self,
+        service: &AcpService,
+        state: &AttachedSession,
+    ) -> Result<(), RpcFault> {
+        while let Some(next) = self.owed.front_mut() {
+            if let Some(update) = next.update.clone() {
+                let ready = service.ready(state, update).await?;
+                next.update = None;
+                ready.send().await?;
+            } else if next.notice.is_some() {
+                let room = service.room().await?;
+                if let Some((method, notice)) = next.notice.take() {
+                    room.notify(method, notice).await.map_err(undelivered)?;
+                }
+            } else {
+                self.owed.pop_front();
             }
         }
         Ok(())
     }
+}
+
+/// That the turn `input` opened came to its `end`.
+fn over(session: &SessionId, input: &str, end: End) -> Value {
+    let (stop, error) = match end {
+        End::Answered => ("end_turn", None),
+        End::Stopped => ("cancelled", None),
+        End::Failed(error) => ("failed", error),
+    };
+    let mut notice = json!({
+        "sessionId": session.as_str(),
+        "inputId": input,
+        "stopReason": stop,
+    });
+    if let Some(error) = error {
+        let error: String = error.chars().take(MAX_ERROR_CHARS).collect();
+        notice["error"] = error.into();
+    }
+    notice
 }
 
 #[cfg(test)]
@@ -222,7 +251,8 @@ mod tests {
         let (mut notices, session) = (Notices::default(), "ses_1".parse()?);
         for n in 0..MAX_REMEMBERED + 10 {
             for _ in 0..2 {
-                notices.turn_ended(&session, &format!("msg_shell_wake_{n}"), End::Answered);
+                let input = format!("msg_shell_wake_{n}");
+                notices.turn_ended(&session, &input, Some(End::Answered), None);
             }
         }
         assert_eq!(notices.owed.len(), MAX_REMEMBERED);

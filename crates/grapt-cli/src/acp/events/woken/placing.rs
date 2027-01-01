@@ -307,6 +307,25 @@ impl Follower {
         Ok(())
     }
 
+    /// The input after which history is still to be accounted for: what the
+    /// followed turn read first, or the last one that was.
+    fn accounted(&self) -> Option<&String> {
+        let opened = self.turn.as_ref().and_then(|turn| turn.inputs.first());
+        opened.or(self.last.as_ref())
+    }
+
+    /// Settle which of two says that the followed turn is over. Its close
+    /// does, unless the oldest wake that `ended` with its opener is a part of
+    /// this turn that it was not seen to read: then showing that wake's turn
+    /// does. `opened` is what the followed turn read first.
+    fn share(&mut self, ended: Option<(&String, &str)>, opened: Option<&str>) {
+        let known = self.known;
+        if let Some(turn) = &mut self.turn {
+            turn.goes_on = known
+                && ended.is_some_and(|(wake, opener)| Some(opener) == opened && !turn.read(wake));
+        }
+    }
+
     /// Place the Session after events were lost.
     pub(super) async fn catch_up(&mut self, service: &AcpService) -> Result<(), RpcFault> {
         if let Some(turn) = &mut self.turn {
@@ -324,8 +343,7 @@ impl Follower {
             return Ok(());
         };
         let seen = self.following();
-        let opened = self.turn.as_ref().and_then(|turn| turn.inputs.first());
-        let last = opened.or(self.last.as_ref()).cloned();
+        let last = self.accounted().cloned();
         // History first: a wake in it that no longer runs has ended.
         let mut since = service.turns_since(&state, last.as_deref()).await?;
         let running = self.running(service).await?;
@@ -360,11 +378,11 @@ impl Follower {
             .filter(|wake| by.as_ref() != Some(wake) && !read.contains(wake))
             .map(|wake| (wake, since.opener(wake, last.as_deref())));
         if !goes_on {
-            if let Some(turn) = self.turn.as_mut().filter(|_| self.known) {
-                let first = ended.clone().next_back();
-                turn.goes_on = first.is_some_and(|(_, opener)| Some(opener) == last.as_deref());
-            }
+            self.share(ended.clone().next_back(), last.as_deref());
             self.close(service, Some(&bounds)).await;
+        } else if let Some(turn) = &mut self.turn {
+            // A terminal read since was an earlier run's.
+            (turn.heard, turn.failure) = (None, None);
         }
         self.recover(service, &state, ended, Some(&bounds)).await?;
         if let (None, Some(by)) = (&self.turn, &by) {
@@ -417,21 +435,22 @@ impl Follower {
         if let Some(turn) = self.turn.as_mut().filter(|_| self.missed) {
             turn.live.delivery.gap();
         }
-        self.close(service, None).await;
-        if !(self.missed || self.unseen) {
-            return Ok(());
-        }
         let own = |row: &Value| row.get("id").and_then(Value::as_str) == Some(input);
-        let Some(position) = rows.iter().position(own) else {
+        let position = rows.iter().position(own);
+        let Some(position) = position.filter(|_| self.missed || self.unseen) else {
+            self.close(service, None).await;
             return Ok(());
         };
         let mut since = Since::default();
-        let last = self.last.clone();
+        let last = self.accounted().cloned();
         since.read(&rows[position..][1..], last.as_deref());
-        self.recall(service, std::mem::take(&mut since.finished), self.known);
+        let finished = std::mem::take(&mut since.finished);
         let ended = since
             .wakes()
             .map(|wake| (wake, since.opener(wake, last.as_deref())));
+        self.share(ended.clone().next_back(), last.as_deref());
+        self.close(service, None).await;
+        self.recall(service, finished, self.known);
         match self.attached(service).await {
             Some(state) => self.recover(service, &state, ended, None).await,
             None => Ok(()),
@@ -463,10 +482,9 @@ impl Follower {
                 None
             };
             self.last = Some(wake.clone());
-            if let Some(end) = end.filter(|_| service.tells_background()) {
-                self.notices.turn_ended(&self.session, opener, end);
-                self.tell(service).await;
-            }
+            let end = end.filter(|_| service.tells_background());
+            self.notices.turn_ended(&self.session, opener, end, None);
+            self.tell(service).await;
         }
         Ok(())
     }
