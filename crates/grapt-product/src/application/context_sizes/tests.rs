@@ -163,6 +163,14 @@ impl Ledger {
         self.append("session.tool.terminal", 1, &encode(&fact))
     }
 
+    /// A call `parent` made of its own, started.
+    fn nest(&mut self, parent: &str, call: &str) -> TestResult<u64> {
+        let data = json!({"attempt": "pat_1", "parent": parent, "call": call, "tool": "read",
+            "catalog": "schema-1", "input": {"id": "input-1", "length": 2,
+                "digest": "sha256-input", "disposition": "complete"}});
+        self.append("session.tool.nested.started", 1, &data)
+    }
+
     fn damage(&self, seq: u64, data: &str) -> TestResult {
         let sql = format!("UPDATE event SET data = {data} WHERE aggregate_id = ?1 AND seq = ?2");
         let changed = self
@@ -276,6 +284,8 @@ fn damaged_history_is_refused_and_never_measured_short() -> TestResult {
         ("session.content.appended", 1, "{}"),
         ("session.step.ended", 2, "{}"),
         ("session.tool.terminal", 1, "{\"call\":\"call_1\"}"),
+        // Whose call it was is not said, so its result could be the model's.
+        ("session.tool.nested.started", 1, "{}"),
     ];
     for (kind, version, data) in kinds {
         let mut ledger = Ledger::open()?;
@@ -294,7 +304,9 @@ fn damaged_history_is_refused_and_never_measured_short() -> TestResult {
             let mut ledger = Ledger::open()?;
             let started = ledger.start("call_1", "read")?;
             let finished = ledger.finish("call_1", "out")?;
-            let nested = ledger.append("session.tool.nested.started", 1, &json!({}))?;
+            // What a nested call returned is measured in its parent's output.
+            let nested = ledger.nest("call_1", "call_child")?;
+            ledger.finish("call_child", "inner output")?;
             assert_eq!(ledger.sizes()?.0.tool_results, 3);
             let seq = match broken {
                 "start" => started,
@@ -413,6 +425,48 @@ fn mail_a_rewind_hid_is_not_measured() -> TestResult {
     Ok(())
 }
 
+/// Visible mail is read as a request reads it, and refused when damaged or
+/// past its bound. What a rewind hid takes no part in either.
+#[test]
+fn hidden_mail_is_neither_read_nor_counted_against_the_bound() -> TestResult {
+    let window = (EventSeq::new(0), EventSeq::new(END));
+    let bytes = |ledger: &Ledger, most| {
+        mail_bytes(ledger.inbox.store(), &ledger.session, window, most)
+            .map_err(|refused| told(&refused))
+    };
+    let mut ledger = Ledger::open()?;
+    ledger.prompt("first")?;
+    deliver(&mut ledger, "kept", 1)?;
+    let kept = ledger.sizes()?.0.conversation;
+    let store = ledger.inbox.store();
+    let replayed = grapt_engine::continuation::mail::rows(store, &ledger.session, None, None, END)?;
+    let shown: usize = replayed
+        .iter()
+        .map(|(_, item)| rows::context_item_text_bytes(item))
+        .sum();
+    assert_eq!(bytes(&ledger, 1)?, shown as u64);
+
+    let second = ledger.prompt("second")?;
+    for (step, name) in [(2, "hidden"), (3, "broken")] {
+        deliver(&mut ledger, name, step)?;
+    }
+    assert!(bytes(&ledger, 2).is_err_and(|told| told.contains("more session.mail")));
+    let broken: i64 = ledger.raw.query_row(
+        "SELECT max(seq) FROM event WHERE type = 'session.mail.presented.1'",
+        [],
+        |row| row.get(0),
+    )?;
+    ledger.damage(broken.try_into()?, "'not json'")?;
+    ledger.refuses("history is damaged: session.mail.presented.1");
+    ledger.rewind(&second)?;
+    assert_eq!(bytes(&ledger, 1)?, shown as u64);
+    assert_eq!(ledger.sizes()?.0.conversation, kept);
+    let moved = "UPDATE event SET seq = -1 WHERE id = 'evt_mail_kept'";
+    assert_eq!(ledger.raw.execute(moved, [])?, 1);
+    ledger.refuses("history is damaged: session.mail.presented.1 at -1");
+    Ok(())
+}
+
 /// Calls a rewind hid read no image for what is left, however damaged they
 /// are, and one call past the bound refuses the whole.
 #[test]
@@ -429,7 +483,7 @@ fn image_readers_are_the_visible_calls_within_their_bound() -> TestResult {
             .map_err(|refused| told(&refused))
     };
     assert_eq!(readers(&ledger, 3)?.len(), 2);
-    assert!(readers(&ledger, 2).is_err_and(|told| told.contains("more tool calls")));
+    assert!(readers(&ledger, 2).is_err_and(|told| told.contains("more session.tool")));
     ledger.rewind(&second)?;
     ledger.damage(hidden, "printf('%.*c', 65537, 'x')")?;
     let left = readers(&ledger, 2)?;

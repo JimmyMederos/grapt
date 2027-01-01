@@ -15,7 +15,7 @@ use tokio::task::{JoinHandle, JoinSet};
 use super::diagnostics::DiagnosticOutput;
 use super::door::MAX_CALLS;
 use super::peer::{AcpConnectionError, Outbound, Peer, WRITE_ALLOWANCE};
-use super::wire::{FrameRead, FrameReader, Inbound, RpcFault, RpcId};
+use super::wire::{Frame, FrameRead, FrameReader, Inbound, RpcFault, RpcId};
 use super::AcpService;
 use crate::CliLimits;
 
@@ -322,8 +322,8 @@ impl ConnectionDispatch {
                     }
                     let result = request.await;
                     let message = match result {
-                        Ok(result) => Inbound::success(&id, result),
-                        Err(fault) => Inbound::failure(Some(&id), &fault),
+                        Ok(result) => Frame::success(&id, result),
+                        Err(fault) => Inbound::failure(Some(&id), &fault).into(),
                     };
                     let written = send_response(&peer, Some(&id), message, timing).await;
                     remove_active(&active, &id).await;
@@ -375,7 +375,7 @@ fn response_overflow(maximum: usize) -> RpcFault {
 async fn send_response(
     peer: &Peer,
     id: Option<&RpcId>,
-    message: Value,
+    message: impl Into<Frame>,
     timing: Option<grapt_types::timing::TimingContext>,
 ) -> Result<(), AcpConnectionError> {
     match peer.message_with_timing(message, timing).await {
@@ -435,7 +435,7 @@ where
 
 async fn write_message(
     output: &mut (impl AsyncWrite + Unpin),
-    value: &Value,
+    value: &impl serde::Serialize,
     maximum: usize,
     timing: Option<&grapt_types::timing::TimingContext>,
 ) -> Result<(), AcpConnectionError> {

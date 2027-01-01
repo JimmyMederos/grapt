@@ -1,8 +1,8 @@
 //! One answer as a client's lines carry it: whole when it fits in one, else
 //! its JSON text in parts that join to exactly what the service sent.
 
-use serde::de::IgnoredAny;
-use serde_json::{json, Value};
+use serde::de::{Deserialize, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
+use serde_json::{json, value::RawValue, Value};
 
 /// The most one answer's JSON text may take.
 pub(super) const MAX_ANSWER_BYTES: usize = 32 * 1_024 * 1_024;
@@ -10,7 +10,9 @@ pub(super) const MAX_ANSWER_BYTES: usize = 32 * 1_024 * 1_024;
 /// A service's answer, by whether one line carries it.
 #[derive(Debug)]
 pub(in crate::acp) enum Answer {
-    Whole(Value),
+    /// The whole result as JSON text. No value is built of it, which for many
+    /// small elements would be far larger than what was sent.
+    Whole(Box<RawValue>),
     /// The body's JSON text, for [`super::held`] to hand out.
     Long(String),
 }
@@ -27,8 +29,12 @@ pub(in crate::acp) struct Body {
 }
 
 impl Body {
-    /// `None` when its JSON text is past what one answer may take.
-    pub(in crate::acp) fn measured(bytes: Vec<u8>) -> Option<Self> {
+    /// `None` when its JSON text is past what one answer may take. An empty
+    /// body is `null`, and one that is not JSON a string of it.
+    pub(in crate::acp) fn measured(mut bytes: Vec<u8>) -> Option<Self> {
+        if bytes.is_empty() {
+            bytes.extend_from_slice(b"null");
+        }
         let json = std::str::from_utf8(&bytes)
             .is_ok_and(|text| serde_json::from_str::<IgnoredAny>(text).is_ok());
         let encoded = if json {
@@ -43,29 +49,28 @@ impl Body {
         })
     }
 
-    /// The most memory it takes while it is converted.
-    pub(super) fn cost(&self) -> usize {
-        let copied = if self.json { 0 } else { self.encoded };
+    /// The most memory it takes while it is converted for a line with `room`:
+    /// what was received, its text where that is not the same, and for one that
+    /// may go whole the line and what checking it copies.
+    pub(super) fn cost(&self, room: usize) -> usize {
+        let copies = match (self.encoded <= room, self.json) {
+            (true, _) => 2,
+            (false, true) => 0,
+            (false, false) => 1,
+        };
+        let copied = self.encoded.saturating_mul(copies);
         self.bytes.len().saturating_add(copied)
     }
 
-    /// An empty body is `null`, and one that is not JSON a string of it.
     pub(in crate::acp) fn answer(self, status: u16, room: usize) -> Answer {
-        if self.bytes.len() <= room {
-            let value = if self.bytes.is_empty() {
-                Some(Value::Null)
-            } else if self.json {
-                // Text a value cannot carry exactly goes as its text.
-                serde_json::from_slice(&self.bytes).ok()
-            } else {
-                Some(String::from_utf8_lossy(&self.bytes).into())
-            };
-            let whole = value.map(|value| json!({"status": status, "body": value}));
-            if let Some(whole) = whole.filter(|whole| whole.to_string().len() <= room) {
-                return Answer::Whole(whole);
-            }
-        }
-        Answer::Long(self.into_text())
+        // JSON a reader of the line could refuse goes in parts, as its text.
+        let whole = self.encoded <= room
+            && (!self.json || serde_json::from_slice::<Readable>(&self.bytes).is_ok());
+        let text = self.into_text();
+        whole
+            .then(|| in_one_line(status, &text, room))
+            .flatten()
+            .map_or(Answer::Long(text), Answer::Whole)
     }
 
     fn into_text(self) -> String {
@@ -74,6 +79,79 @@ impl Body {
         }
         String::from_utf8(self.bytes)
             .unwrap_or_else(|refused| quoted(refused.as_bytes(), self.encoded))
+    }
+}
+
+/// The result carrying the JSON `text` whole, unless it is past `room`. A line
+/// ends at the first newline, so the space between tokens is left out.
+fn in_one_line(status: u16, text: &str, room: usize) -> Option<Box<RawValue>> {
+    let status = format!(",\"status\":{status}}}");
+    let mut line = String::with_capacity(text.len() + status.len() + 8);
+    line.push_str("{\"body\":");
+    let (mut quoted, mut escaping) = (false, false);
+    line.extend(text.chars().filter(|character| {
+        let space = !quoted && matches!(character, ' ' | '\n' | '\r' | '\t');
+        quoted ^= *character == '"' && !escaping;
+        escaping = quoted && *character == '\\' && !escaping;
+        !space
+    }));
+    line.push_str(&status);
+    if line.len() > room {
+        return None;
+    }
+    RawValue::from_string(line).ok()
+}
+
+/// JSON that reads as a value, seen an element at a time and kept nowhere:
+/// what [`IgnoredAny`] passes over can still be a number or an escape no
+/// value holds, or nest deeper than one may.
+struct Readable;
+
+impl<'de> Deserialize<'de> for Readable {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_any(Self)
+    }
+}
+
+impl<'de> Visitor<'de> for Readable {
+    type Value = Self;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("a JSON value")
+    }
+
+    fn visit_unit<E>(self) -> Result<Self, E> {
+        Ok(self)
+    }
+
+    fn visit_bool<E>(self, _: bool) -> Result<Self, E> {
+        Ok(self)
+    }
+
+    fn visit_i64<E>(self, _: i64) -> Result<Self, E> {
+        Ok(self)
+    }
+
+    fn visit_u64<E>(self, _: u64) -> Result<Self, E> {
+        Ok(self)
+    }
+
+    fn visit_f64<E>(self, _: f64) -> Result<Self, E> {
+        Ok(self)
+    }
+
+    fn visit_str<E>(self, _: &str) -> Result<Self, E> {
+        Ok(self)
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut elements: A) -> Result<Self, A::Error> {
+        while elements.next_element::<Self>()?.is_some() {}
+        Ok(self)
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut entries: A) -> Result<Self, A::Error> {
+        while entries.next_entry::<Self, Self>()?.is_some() {}
+        Ok(self)
     }
 }
 
@@ -181,10 +259,16 @@ mod tests {
         }
     }
 
+    fn body_of(line: &RawValue) -> Value {
+        let whole: Value = serde_json::from_str(line.get()).unwrap_or_default();
+        assert_eq!(whole["status"], 200, "{line}");
+        whole["body"].clone()
+    }
+
     #[test]
     fn an_answer_is_what_was_sent_even_when_it_is_empty_or_no_json() {
         let whole = |body: &str| match read(body, 4_096) {
-            Answer::Whole(value) => value["body"].clone(),
+            Answer::Whole(line) => body_of(&line),
             Answer::Long(text) => panic!("held {text}"),
         };
         assert_eq!(whole(""), Value::Null);
@@ -199,8 +283,43 @@ mod tests {
             assert!(serde_json::from_str::<Value>(&text).is_ok_and(|held| held == sent));
         }
         // JSON that no value can carry is its own text, not a string of it.
-        let past = "1e999";
-        assert!(matches!(read(past, 4_096), Answer::Long(text) if text == past));
+        let deep = "[".repeat(200) + &"]".repeat(200);
+        for past in ["1e999", "{\"a\":\"\\ud800\"}", &deep] {
+            assert!(matches!(read(past, 4_096), Answer::Long(text) if text == past));
+        }
+    }
+
+    /// Nothing between tokens could end the line early or is counted in it,
+    /// and nothing within a string is touched.
+    #[test]
+    fn a_whole_answer_is_one_line_however_it_was_laid_out() {
+        let laid_out = "{\r\n\t\"a \\\" b\" : [ 1 , \"c\\\\\" , \" d \" ] ,\n \"e\" : 2.50 }\n";
+        let Answer::Whole(line) = read(laid_out, 4_096) else {
+            panic!("it was held");
+        };
+        let packed = r#"{"body":{"a \" b":[1,"c\\"," d "],"e":2.50},"status":200}"#;
+        assert_eq!(line.get(), packed);
+    }
+
+    /// Many small elements cost what their text does: no tree is built of
+    /// them, and a line is filled to its last byte.
+    #[test]
+    fn a_dense_array_fills_a_line_and_costs_no_more_than_its_text() {
+        let room = crate::acp::transport::FRAME_BYTES;
+        let envelope = r#"{"body":,"status":200}"#.len();
+        let elements = (room - envelope - 1) / 2;
+        let dense = |elements: usize| format!("[{}]", vec!["1"; elements].join(","));
+        let body = dense(elements);
+        let measured = Body::measured(body.clone().into_bytes());
+        let cost = measured.as_ref().map(|body| body.cost(room));
+        assert_eq!(cost, Some(body.len() * 3));
+        let Some(Answer::Whole(line)) = measured.map(|body| body.answer(200, room)) else {
+            panic!("a body that fits was held");
+        };
+        assert_eq!(line.get(), format!(r#"{{"body":{body},"status":200}}"#));
+        assert!(room - line.get().len() < 2, "{}", line.get().len());
+        let longer = dense(elements + 1);
+        assert!(matches!(read(longer.clone(), room), Answer::Long(text) if text == longer));
     }
 
     /// Bytes that are not UTF-8 never become JSON by being replaced, and an
@@ -217,7 +336,7 @@ mod tests {
             let Answer::Whole(whole) = read(body, 4_096) else {
                 panic!("{body:?} was held");
             };
-            assert_eq!(whole["body"], sent);
+            assert_eq!(body_of(&whole), sent);
             let Answer::Long(text) = read(body, 0) else {
                 panic!("{body:?} fit");
             };
@@ -240,7 +359,7 @@ mod tests {
 
         let most = (MAX_ANSWER_BYTES - 2) / 6;
         let held = Body::measured(vec![1; most]);
-        let cost = held.as_ref().map(Body::cost);
+        let cost = held.as_ref().map(|body| body.cost(4_096));
         assert_eq!(cost, Some(most + 2 + most * 6));
         assert!(Body::measured(vec![1; most + 1]).is_none());
         // Within what the service may send, and past the bound only as text.

@@ -10,19 +10,21 @@ use std::collections::HashSet;
 use grapt_api::wire::{
     ApplicationFuture, SessionContextInspectionDto, SessionLookupApplicationError,
 };
-use grapt_engine::continuation::{mail, retained, rows, structural, user_shell};
+use grapt_engine::continuation::{retained, rows, structural, user_shell};
+use grapt_runtime::mailbox::presentation::render_notification;
 use grapt_session::inbox::{operation_mail, user_image_references};
 use grapt_session::instruction::InstructionService;
 use grapt_session::shell;
 use grapt_session::{AssistantMessage, SessionHistoryStore, MAX_HISTORY_DATA_BYTES};
 use grapt_session::{SessionRecord, MAX_HISTORY_ROWS};
 use grapt_store::artifact::FilesystemArtifactStore;
+use grapt_store::event::mail_presented::{MailPresented, MAX_PRESENTATION_BYTES};
 use grapt_store::event::session_message::{self, AssistantSelection};
-use grapt_store::event::session_tool_identity;
 use grapt_store::event::session_tool_terminal::{StoredTerminal, MAX_STORED_TERMINAL_BYTES};
+use grapt_store::event::{session_tool_identity, session_tool_nested};
 use grapt_store::history_visibility::HistoryVisibility;
 use grapt_store::session_event_queries::{scoped_terminals, Scope};
-use grapt_store::EventStore;
+use grapt_store::{EventStore, RemoteMailboxScope};
 use grapt_types::{
     CompactionSummary, ContentKind, EventSeq, RecordedAttemptUsage, SessionId, ToolExecution,
     ToolTerminalOutcome, UsageProvenance,
@@ -330,9 +332,9 @@ impl Sizes {
     ) -> Result<(), Refusal> {
         let (since, end) = (Some(from), Some(until));
         let connection = store.connection();
-        let visible = HistoryVisibility::read(connection, session).map_err(refused)?;
-        let mail = mail::rows(store, session, since, end, END).map_err(refused)?;
-        let mail = mail.iter().filter(|(seq, _)| visible.contains(*seq));
+        let window = (from, until);
+        let mail = mail_bytes(store, session, window, rows::MAX_CONTINUATION_ROWS)?;
+        self.conversation = self.conversation.saturating_add(mail);
         let commands = shell::records(connection, session, from.value(), Some(until.value()))
             .map_err(refused)?;
         if commands.omitted_at.is_some() {
@@ -341,7 +343,7 @@ impl Sizes {
             ));
         }
         let shell = user_shell::rows(connection, session, since, end, END).map_err(refused)?;
-        for (_, item) in mail.chain(&shell) {
+        for (_, item) in &shell {
             let bytes = size(rows::context_item_text_bytes(item));
             self.conversation = self.conversation.saturating_add(bytes);
         }
@@ -433,43 +435,135 @@ fn signed(value: u64) -> i64 {
     i64::try_from(value).unwrap_or(i64::MAX)
 }
 
-/// Refuse a stretch holding a tool result, or a nested call's start, that is
-/// not JSON of its size: the scoped read leaves such a result out, and would
-/// take a nested one whose start is unreadable for the model's own.
+/// Facts of one kind, and what one read of them may hold.
+struct Facts {
+    /// The SQL that selects the kind, and the version this reads.
+    selected: &'static str,
+    kind: &'static str,
+    most: usize,
+    most_bytes: usize,
+}
+
+impl Facts {
+    /// Give `each` every visible fact of the window in order. What a rewind
+    /// hid is neither counted nor read. One that is not JSON of its size, is at
+    /// no position, is of another version, or that `each` makes nothing of refuses the whole,
+    /// as does one more than [`Self::most`].
+    fn read(
+        &self,
+        store: &EventStore,
+        session: &SessionId,
+        (from, until): Window,
+        mut each: impl FnMut(Value) -> Option<()>,
+    ) -> Result<(), Refusal> {
+        let visible = HistoryVisibility::read(store.connection(), session)
+            .map_err(refused)?
+            .sql("seq");
+        let (selected, most_bytes) = (self.selected, self.most_bytes);
+        let mut statement = store
+            .connection()
+            .prepare(&format!(
+                "SELECT seq, type = ?5, CASE WHEN typeof(data) = 'text'
+                     AND length(CAST(data AS BLOB)) <= {most_bytes} THEN data END FROM event
+                 WHERE aggregate_family = 'session' AND aggregate_id = ?1 AND {selected}
+                   AND {visible} AND (seq >= ?2 OR seq < 0) AND seq < ?3
+                 ORDER BY seq LIMIT ?4"
+            ))
+            .map_err(refused)?;
+        let window = (signed(from.value()), signed(until.value()));
+        let probe = signed(size(self.most.saturating_add(1)));
+        let bounds = (session.as_str(), window.0, window.1, probe, self.kind);
+        let facts = statement
+            .query_map(bounds, |row| {
+                let (seq, known): (i64, bool) = (row.get(0)?, row.get(1)?);
+                let data: Option<String> = row.get(2)?;
+                Ok((seq, data.filter(|_| known && seq >= 0)))
+            })
+            .map_err(refused)?;
+        for (index, fact) in facts.enumerate() {
+            if index == self.most {
+                return Err(refused(format!(
+                    "the Session has more {} facts than one read measures",
+                    self.kind
+                )));
+            }
+            let (seq, data) = fact.map_err(refused)?;
+            data.and_then(|data| serde_json::from_str(&data).ok())
+                .and_then(&mut each)
+                .ok_or_else(|| {
+                    refused(format!(
+                        "history is damaged: {} at {seq} cannot be read",
+                        self.kind
+                    ))
+                })?;
+        }
+        Ok(())
+    }
+}
+
+/// What the visible mail of a window put in the conversation, out of at most
+/// `most` captures, as a turn's request shows each.
+fn mail_bytes(
+    store: &EventStore,
+    session: &SessionId,
+    window: Window,
+    most: usize,
+) -> Result<u64, Refusal> {
+    let captures = Facts {
+        selected: "type LIKE 'session.mail.presented.%'",
+        kind: "session.mail.presented.1",
+        most,
+        most_bytes: MAX_PRESENTATION_BYTES,
+    };
+    let mut total = 0u64;
+    captures.read(store, session, window, |capture| {
+        let capture = MailPresented::decode(&capture).ok()?;
+        let scope = RemoteMailboxScope {
+            projects: capture.projects.clone(),
+            principal: capture.principal.clone(),
+            recipient: capture.recipient.clone(),
+        };
+        let records = store.remote_mail_presentation(&scope, &capture).ok()?;
+        // One message of them all, a newline between each and the next.
+        total = total.saturating_add(size(records.len().saturating_sub(1)));
+        for record in &records {
+            total = total.saturating_add(size(render_notification(record).ok()?.len()));
+        }
+        Some(())
+    })?;
+    Ok(total)
+}
+
+/// Refuse a stretch holding a tool result that is not JSON of its size, which
+/// the scoped read leaves out, or a nested call's start that does not say
+/// whose it is, whose result that read would take for the model's own.
 fn refuse_damaged_calls(
     store: &EventStore,
     session: &SessionId,
-    (from, until): Window,
+    window: Window,
 ) -> Result<(), Refusal> {
-    let visible = HistoryVisibility::read(store.connection(), session)
-        .map_err(refused)?
-        .sql("seq");
-    let damaged: Option<i64> = store
-        .connection()
-        .query_row(
-            &format!(
-                "SELECT seq FROM event WHERE aggregate_family = 'session' AND aggregate_id = ?1
-                 AND type IN ('session.tool.terminal.1', 'session.tool.nested.started.1')
-                 AND {visible} AND seq >= ?2 AND seq < ?3
-                 AND CASE WHEN length(CAST(data AS BLOB)) <= {MAX_CALL_BYTES}
-                          THEN json_valid(data) IS NOT 1 ELSE 1 END
-                 ORDER BY seq LIMIT 1"
-            ),
-            (
-                session.as_str(),
-                signed(from.value()),
-                signed(until.value()),
-            ),
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(refused)?;
-    match damaged {
-        None => Ok(()),
-        Some(seq) => Err(refused(format!(
-            "history is damaged: the tool call at {seq} cannot be read"
-        ))),
+    for (selected, kind) in [
+        (
+            "type = 'session.tool.terminal.1'",
+            "session.tool.terminal.1",
+        ),
+        (
+            "type = 'session.tool.nested.started.1'",
+            "session.tool.nested.started.1",
+        ),
+    ] {
+        let calls = Facts {
+            selected,
+            kind,
+            most: MAX_HISTORY_ROWS,
+            most_bytes: MAX_CALL_BYTES,
+        };
+        let nested = kind == "session.tool.nested.started.1";
+        calls.read(store, session, window, |call| {
+            (!nested || session_tool_nested::decode(&call).is_ok()).then_some(())
+        })?;
     }
+    Ok(())
 }
 
 /// The visible calls of Grapt's own tools whose output can be an image, out of
@@ -477,47 +571,24 @@ fn refuse_damaged_calls(
 fn image_readers(
     store: &EventStore,
     session: &SessionId,
-    (from, until): Window,
+    window: Window,
     most: usize,
 ) -> Result<HashSet<String>, Refusal> {
-    let visible = HistoryVisibility::read(store.connection(), session)
-        .map_err(refused)?
-        .sql("seq");
-    let mut statement = store
-        .connection()
-        .prepare(&format!(
-            "SELECT CASE WHEN typeof(data) = 'text'
-                 AND length(CAST(data AS BLOB)) <= {MAX_CALL_BYTES} THEN data END FROM event
-             WHERE aggregate_family = 'session' AND aggregate_id = ?1
-               AND type = 'session.tool.input.started.2'
-               AND {visible} AND seq >= ?2 AND seq < ?3
-             ORDER BY seq LIMIT ?4"
-        ))
-        .map_err(refused)?;
-    let (from, until) = (signed(from.value()), signed(until.value()));
-    let probe = signed(size(most.saturating_add(1)));
-    let calls = statement
-        .query_map((session.as_str(), from, until, probe), |row| {
-            row.get::<_, Option<String>>(0)
-        })
-        .map_err(refused)?;
+    let calls = Facts {
+        selected: "type = 'session.tool.input.started.2'",
+        kind: "session.tool.input.started.2",
+        most,
+        most_bytes: MAX_CALL_BYTES,
+    };
     let mut readers = HashSet::new();
-    for (index, call) in calls.enumerate() {
-        if index == most {
-            return Err(refused(
-                "the Session has more tool calls than one read measures",
-            ));
-        }
-        let call = call
-            .map_err(refused)?
-            .and_then(|call| serde_json::from_str(&call).ok())
-            .and_then(|call| session_tool_identity::decode(2, &call).ok())
-            .ok_or_else(|| refused("history is damaged: a tool call's start cannot be read"))?;
+    calls.read(store, session, window, |call| {
+        let call = session_tool_identity::decode(2, &call).ok()?;
         let reads = matches!(call.tool.as_str(), "view_image" | "read");
         if reads && call.execution == ToolExecution::Local {
             readers.insert(call.call.as_str().to_owned());
         }
-    }
+        Some(())
+    })?;
     Ok(readers)
 }
 

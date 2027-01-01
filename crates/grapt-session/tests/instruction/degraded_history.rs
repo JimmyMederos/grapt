@@ -302,14 +302,25 @@ fn current_sizes_refuse_what_is_past_their_bounds() -> TestResult {
     let event = "UPDATE event SET data = printf('%.*c', 65537, 'x')
                  WHERE type LIKE 'session.instructions.updated.%'";
     let cache = "UPDATE instruction_state SET initial_values = printf('%.*c', 131073, 'x')";
-    let fork = "INSERT INTO event (id, aggregate_id, aggregate_family, seq, created, type, data, writer_epoch)
-                SELECT 'evt_wide_fork', aggregate_id, aggregate_family, seq + 1, created,
-                       'session.forked.2', printf('%.*c', 65537, 'x'), writer_epoch FROM event";
+    let fork = |id: &str, kind: &str, data: &str| {
+        format!(
+            "INSERT INTO event
+               (id, aggregate_id, aggregate_family, seq, created, type, data, writer_epoch)
+             SELECT {id}, aggregate_id, aggregate_family, seq + 1, created, {kind}, {data},
+                    writer_epoch FROM event"
+        )
+    };
+    let (id, kind, data) = ("'evt_wide_fork'", "'session.forked.2'", "'{}'");
+    let wide_id = fork("'evt_' || printf('%.*c', 253, 'x')", kind, data);
+    let wide_kind = fork(id, "'session.forked.' || printf('%.*c', 114, '2')", data);
+    let wide_data = fork(id, kind, "printf('%.*c', 65537, 'x')");
     for (label, past) in [
         ("sizes-wide-value", value),
         ("sizes-wide-event", event),
         ("sizes-wide-cache", cache),
-        ("sizes-wide-fork", fork),
+        ("sizes-wide-fork", wide_data.as_str()),
+        ("sizes-wide-fork-id", wide_id.as_str()),
+        ("sizes-wide-fork-kind", wide_kind.as_str()),
     ] {
         let (store, raw, session, path) = file_store(label, &["one"])?;
         assert_eq!(raw.execute(past, [])?, 1, "{label}");

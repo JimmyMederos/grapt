@@ -1,10 +1,13 @@
 //! How large a Session's current instructions are, read under the bounds a
 //! request reads them under and without handing out a value.
 use super::*;
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::Connection;
 
-/// The most one stored fork event may hold: two identities and a position.
+/// The most one stored fork event may hold, and its id and kind: what the
+/// request fold takes of any other row.
 const MAX_FORK_BYTES: i64 = 65_536;
+const MAX_ID_BYTES: i64 = 256;
+const MAX_KIND_BYTES: i64 = 128;
 const MAX_FORKS: usize = 128;
 
 impl InstructionService {
@@ -49,16 +52,15 @@ impl InstructionService {
 fn check_fork_bounds(conn: &Connection, session: &SessionId) -> Result<(), InstructionError> {
     let mut head = session.clone();
     for _ in 0..MAX_FORKS {
-        let largest: Option<i64> = conn
-            .query_row(
-                "SELECT max(length(CAST(data AS BLOB))) FROM event
-                 WHERE aggregate_id = ?1 AND type LIKE 'session.forked.%'",
-                [head.as_str()],
-                |row| row.get(0),
-            )
-            .optional()?
-            .flatten();
-        if largest.is_some_and(|bytes| bytes > MAX_FORK_BYTES) {
+        let past: bool = conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM event
+               WHERE aggregate_id = ?1 AND type LIKE 'session.forked.%'
+                 AND (length(CAST(data AS BLOB)) > ?2 OR length(CAST(id AS BLOB)) > ?3
+                   OR length(CAST(type AS BLOB)) > ?4))",
+            (head.as_str(), MAX_FORK_BYTES, MAX_ID_BYTES, MAX_KIND_BYTES),
+            |row| row.get(0),
+        )?;
+        if past {
             return Err(InstructionError::EntryBound {
                 bound: "instruction fork event",
             });

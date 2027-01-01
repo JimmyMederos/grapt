@@ -334,12 +334,15 @@ async fn a_call_from_before_a_close_hands_nothing_to_the_next_attachment() -> Te
     let cwd = root.path().to_string_lossy().replace('\\', "/");
     let long = json!({"data": ["x".repeat(LINE * 2)]}).to_string();
     let (arrived, release) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+    let small = Arc::new(Notify::new());
     let record = json!({"data":{"id":"ses_1","title":"ACP","location":{"directory":cwd},
         "agent":"build","model":{"providerID":"vendor","id":"model"}}});
     let mut scripts = vec![
         Script::json("GET", MESSAGES, 200, &long),
         Script::json("GET", "/api/session/ses_1/context", 200, &long)
             .hold_response(Arc::clone(&arrived), Arc::clone(&release)),
+        Script::json("POST", "/api/session/ses_1/undo/preview", 200, "{}")
+            .hold_response(Arc::clone(&small), Arc::clone(&release)),
         Script::json("GET", "/api/session/ses_1", 200, &record.to_string()),
         super::acp::replaced_mcp("ses_1", json!([])),
         Script::json("GET", MESSAGES, 200, &long),
@@ -349,10 +352,15 @@ async fn a_call_from_before_a_close_hands_nothing_to_the_next_attachment() -> Te
     let mut acp = open(&root, scripts).await?;
     let first = call(&mut acp, "v2.message.list", json!({})).await?;
     let stale = first["result"]["next"].as_str().ok_or("no token")?;
-    let params = json!({"sessionId": "ses_1", "operation": "grapt.session.context"});
-    let waiting = json!({"jsonrpc":"2.0","id":20,"method":DOOR,"params":params});
-    write_rpc(&mut acp.input, waiting).await?;
-    tokio::time::timeout(BOUND, arrived.notified()).await?;
+    for (id, operation, arrived) in [
+        (20, "grapt.session.context", &arrived),
+        (21, "grapt.session.undo.preview", &small),
+    ] {
+        let params = json!({"sessionId": "ses_1", "operation": operation});
+        let waiting = json!({"jsonrpc":"2.0","id":id,"method":DOOR,"params":params});
+        write_rpc(&mut acp.input, waiting).await?;
+        tokio::time::timeout(BOUND, arrived.notified()).await?;
+    }
 
     let named = json!({"sessionId": "ses_1"});
     acp.call(6, "session/close", named.clone()).await?;
@@ -362,19 +370,41 @@ async fn a_call_from_before_a_close_hands_nothing_to_the_next_attachment() -> Te
     let resumed = acp.call(8, "session/resume", again).await?;
     assert!(resumed.get("error").is_none(), "{resumed}");
     release.notify_waiters();
-    let late = frames(&mut acp, 20.into()).await?;
-    let late = late.last().ok_or("no answer")?;
     let unknown = json!({"status": null, "outcome": "unknown"});
-    assert_eq!(
-        late["result"], unknown,
-        "the second attachment was given it"
-    );
+    let mut late = std::collections::BTreeSet::new();
+    while late.len() < 2 {
+        let answer = super::acp_woken::frame(&mut acp).await?;
+        // One would have come in parts and one whole.
+        if let Some(id) = answer["id"].as_i64() {
+            assert_eq!(answer["result"], unknown, "the second attachment: {id}");
+            late.insert(id);
+        }
+    }
 
     let stale = acp.call(9, DOOR, json!({ "next": stale })).await?;
     assert_eq!(stale["error"]["code"], -32602, "{stale}");
     let list = json!({"sessionId": "ses_1", "operation": "v2.message.list"});
     let (joined, _) = read_through(&mut acp, list).await?;
     assert!(joined == long, "the second attachment cannot read its own");
+    close(acp).await
+}
+
+/// A body laid out over lines of its own is still one line of the protocol,
+/// and one of many small elements comes whole while it fits there.
+#[tokio::test]
+async fn a_body_that_fits_comes_whole_in_one_line() -> TestResult {
+    let root = Scratch::new("acp-door-whole")?;
+    let dense = format!("{{\"data\":[{}]}}", vec!["1"; LINE / 2 - 60].join(","));
+    let laid_out = "{\r\n  \"data\": [\n    \"a \\n b\"\n  ]\n}\n";
+    let bodies = [dense.as_str(), laid_out];
+    let scripts = bodies.map(|body| Script::json("GET", MESSAGES, 200, body));
+    let mut acp = open(&root, scripts.into()).await?;
+    for body in bodies {
+        let answer = call(&mut acp, "v2.message.list", json!({})).await?;
+        let sent: Value = serde_json::from_str(body)?;
+        assert!(answer["result"]["body"] == sent, "{} bytes", body.len());
+        assert_eq!(answer["result"]["status"], 200);
+    }
     close(acp).await
 }
 

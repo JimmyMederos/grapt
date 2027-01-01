@@ -15,7 +15,8 @@ use super::peer::{AcpConnectionError, Peer};
 use super::session_state::{AttachedSession, RegisteredMcp};
 use super::timing;
 use super::wire::{
-    RpcFault, ACP_PROTOCOL_VERSION, BACKGROUND_EVENTS, BACKGROUND_TURN_ENDED, BACKGROUND_WORK_ENDED,
+    Reply, RpcFault, ACP_PROTOCOL_VERSION, BACKGROUND_EVENTS, BACKGROUND_TURN_ENDED,
+    BACKGROUND_WORK_ENDED,
 };
 use crate::ApiClient;
 
@@ -95,7 +96,7 @@ impl AcpService {
         method: String,
         params: Value,
         room: Option<usize>,
-    ) -> impl Future<Output = Result<Value, RpcFault>> {
+    ) -> impl Future<Output = Result<Reply, RpcFault>> {
         let prompt = if method == "session/prompt" {
             Some(self.register_prompt(&params).await)
         } else {
@@ -104,12 +105,13 @@ impl AcpService {
         async move {
             if let Some(registered) = prompt {
                 let (state, intent) = registered?;
-                return self.prompt(params, state, intent).await;
+                return self.prompt(params, state, intent).await.map(Reply::Value);
             }
             if let Some(room) = room {
                 return Box::pin(self.door_call(params, room)).await;
             }
-            self.handle_request(&method, params).await
+            let answered = self.handle_request(&method, params).await;
+            answered.map(Reply::Value)
         }
     }
 

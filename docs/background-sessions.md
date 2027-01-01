@@ -181,8 +181,8 @@ rewind, an undo and a redo, listing messages, inspecting instructions, and the
 - `{"status": 409, "body": null}`, with any status from 400 up, is a refusal
   whose own text could not be given.
 - `{"status": null, "outcome": "unknown"}` means the request was sent and its
-  answer was lost, so it may have been done. It is never sent again. Ask for a
-  new preview to see what happened.
+  answer was lost, or came after the session was closed, so it may have been
+  done. It is never sent again. Ask for a new preview to see what happened.
 - An error means that nothing was sent. At most eight calls of one session run
   at once. They take no room from prompts and cancels.
 

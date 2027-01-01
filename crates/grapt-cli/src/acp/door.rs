@@ -85,13 +85,14 @@ impl Default for Door {
 }
 
 impl Door {
-    /// Room to convert `body`, waiting for the answers before it to be given
+    /// Room to convert `body` for a line with `room`, waiting for the answers before it to be given
     /// or held. Nobody holding room waits for more, so this always ends.
     pub(super) async fn room_to_convert(
         &self,
         body: &answer::Body,
+        room: usize,
     ) -> Result<SemaphorePermit<'_>, RpcFault> {
-        let kib = u32::try_from(body.cost() / 1_024).unwrap_or(u32::MAX);
+        let kib = u32::try_from(body.cost(room) / 1_024).unwrap_or(u32::MAX);
         self.converting
             .acquire_many(kib.saturating_add(1).min(MAX_CONVERSION_KIB))
             .await
@@ -256,14 +257,14 @@ mod tests {
         let body = |bytes| answer::Body::measured(vec![1; bytes]).ok_or("past the bound");
         let largest = body((answer::MAX_ANSWER_BYTES - 2) / 6)?;
         let small = body(1_024)?;
-        let first = door.room_to_convert(&largest).await;
-        let beside = door.room_to_convert(&small).await;
+        let first = door.room_to_convert(&largest, 0).await;
+        let beside = door.room_to_convert(&small, 0).await;
         assert!(first.is_ok() && beside.is_ok());
-        let second = door.room_to_convert(&largest);
+        let second = door.room_to_convert(&largest, 0);
         let waited = tokio::time::timeout(Duration::from_secs(1), second).await;
         assert!(waited.is_err(), "two of the largest were converted at once");
         drop(first);
-        let second = door.room_to_convert(&largest);
+        let second = door.room_to_convert(&largest, 0);
         let given = tokio::time::timeout(Duration::from_secs(1), second).await?;
         assert!(given.is_ok(), "no room once the first was done");
         Ok(())

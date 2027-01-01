@@ -4,6 +4,7 @@ use serde_json::{json, Value};
 
 use super::door::answer::{Answer, Body};
 use super::door::{call, continuation, Call};
+use super::wire::Reply;
 use super::{AcpService, RpcFault};
 use crate::ApiClientError;
 
@@ -12,7 +13,7 @@ const MIN_LINE_BYTES: usize = 1_024;
 
 impl AcpService {
     /// Answer one `_grapt/api` request in at most `room` bytes of a line.
-    pub(super) async fn door_call(&self, params: Value, room: usize) -> Result<Value, RpcFault> {
+    pub(super) async fn door_call(&self, params: Value, room: usize) -> Result<Reply, RpcFault> {
         let Value::Object(params) = params else {
             return Err(RpcFault::invalid_params("params must be an object"));
         };
@@ -30,6 +31,7 @@ impl AcpService {
             let mut held = self.door.held.lock().await;
             return held
                 .next(token, id, room, |owner| owner.is_current(&sessions))
+                .map(Reply::Value)
                 .ok_or_else(|| {
                     RpcFault::invalid_params(
                         "`next` is not held: it was already used, expired, or its session was closed",
@@ -50,26 +52,27 @@ impl AcpService {
             .await;
         let (status, body) = match sent {
             Ok((status, body)) => (status.as_u16(), body),
-            Err(error) => return lost(&error),
+            Err(error) => return lost(&error).map(Reply::Value),
         };
         let Some(body) = Body::measured(body) else {
-            return Ok(unread(status));
+            return Ok(Reply::Value(unread(status)));
         };
         // Kept until the text is given or held, where its own bound counts it.
-        let Ok(_converting) = self.door.room_to_convert(&body).await else {
-            return Ok(unread(status));
+        let Ok(_converting) = self.door.room_to_convert(&body, room).await else {
+            return Ok(Reply::Value(unread(status)));
         };
-        match body.answer(status, room) {
-            Answer::Whole(value) => Ok(value),
+        let answer = body.answer(status, room);
+        // An answer is for the attachment that asked, whole or in parts.
+        let sessions = self.sessions.lock().await;
+        if !owner.is_current(&sessions) {
+            return Ok(Reply::Value(unread(status)));
+        }
+        match answer {
+            Answer::Whole(line) => Ok(Reply::Text(line)),
             Answer::Long(text) => {
-                let sessions = self.sessions.lock().await;
-                if !owner.is_current(&sessions) {
-                    return Ok(unread(status));
-                }
                 let mut held = self.door.held.lock().await;
-                Ok(held
-                    .begin(owner, status, text, id, room)
-                    .unwrap_or_else(|| unread(status)))
+                let first = held.begin(owner, status, text, id, room);
+                Ok(Reply::Value(first.unwrap_or_else(|| unread(status))))
             }
         }
     }
