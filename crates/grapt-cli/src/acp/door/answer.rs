@@ -1,7 +1,7 @@
 //! One answer as a client's lines carry it: whole when it fits in one, else
 //! its JSON text in parts that join to exactly what the service sent.
 
-use serde::de::{Deserialize, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
+use serde::de::{DeserializeSeed, Deserializer, Error, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde_json::{json, value::RawValue, Value};
 
 /// The most one answer's JSON text may take.
@@ -64,8 +64,7 @@ impl Body {
 
     pub(in crate::acp) fn answer(self, status: u16, room: usize) -> Answer {
         // JSON a reader of the line could refuse goes in parts, as its text.
-        let whole = self.encoded <= room
-            && (!self.json || serde_json::from_slice::<Readable>(&self.bytes).is_ok());
+        let whole = self.encoded <= room && (!self.json || Readable::in_a_line(&self.bytes));
         let text = self.into_text();
         whole
             .then(|| in_one_line(status, &text, room))
@@ -102,56 +101,87 @@ fn in_one_line(status: u16, text: &str, room: usize) -> Option<Box<RawValue>> {
     RawValue::from_string(line).ok()
 }
 
+/// The arrays and objects a JSON reader follows into one another, as
+/// `serde_json` bounds it, and those a line has around a body: its own object
+/// and its `result`.
+const MAX_LEVELS: u8 = 127;
+const LINE_LEVELS: u8 = 2;
+
 /// JSON that reads as a value, seen an element at a time and kept nowhere:
 /// what [`IgnoredAny`] passes over can still be a number or an escape no
 /// value holds, or nest deeper than one may.
-struct Readable;
+#[derive(Clone, Copy)]
+struct Readable {
+    /// How many more arrays and objects may open within one another.
+    levels: u8,
+}
 
-impl<'de> Deserialize<'de> for Readable {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        deserializer.deserialize_any(Self)
+impl Readable {
+    /// Whether the JSON `body` still reads inside the line that carries it.
+    fn in_a_line(body: &[u8]) -> bool {
+        let levels = MAX_LEVELS - LINE_LEVELS;
+        let mut body = serde_json::Deserializer::from_slice(body);
+        Self { levels }.deserialize(&mut body).is_ok()
+    }
+
+    /// What an array or object may hold, unless it is itself too deep.
+    fn within<E: Error>(self) -> Result<Self, E> {
+        let levels = self.levels.checked_sub(1);
+        levels
+            .map(|levels| Self { levels })
+            .ok_or_else(|| E::custom("nested too deep for a line"))
+    }
+}
+
+impl<'de> DeserializeSeed<'de> for Readable {
+    type Value = ();
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
+        deserializer.deserialize_any(self)
     }
 }
 
 impl<'de> Visitor<'de> for Readable {
-    type Value = Self;
+    type Value = ();
 
     fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str("a JSON value")
     }
 
-    fn visit_unit<E>(self) -> Result<Self, E> {
-        Ok(self)
+    fn visit_unit<E>(self) -> Result<(), E> {
+        Ok(())
     }
 
-    fn visit_bool<E>(self, _: bool) -> Result<Self, E> {
-        Ok(self)
+    fn visit_bool<E>(self, _: bool) -> Result<(), E> {
+        Ok(())
     }
 
-    fn visit_i64<E>(self, _: i64) -> Result<Self, E> {
-        Ok(self)
+    fn visit_i64<E>(self, _: i64) -> Result<(), E> {
+        Ok(())
     }
 
-    fn visit_u64<E>(self, _: u64) -> Result<Self, E> {
-        Ok(self)
+    fn visit_u64<E>(self, _: u64) -> Result<(), E> {
+        Ok(())
     }
 
-    fn visit_f64<E>(self, _: f64) -> Result<Self, E> {
-        Ok(self)
+    fn visit_f64<E>(self, _: f64) -> Result<(), E> {
+        Ok(())
     }
 
-    fn visit_str<E>(self, _: &str) -> Result<Self, E> {
-        Ok(self)
+    fn visit_str<E>(self, _: &str) -> Result<(), E> {
+        Ok(())
     }
 
-    fn visit_seq<A: SeqAccess<'de>>(self, mut elements: A) -> Result<Self, A::Error> {
-        while elements.next_element::<Self>()?.is_some() {}
-        Ok(self)
+    fn visit_seq<A: SeqAccess<'de>>(self, mut elements: A) -> Result<(), A::Error> {
+        let within = self.within()?;
+        while elements.next_element_seed(within)?.is_some() {}
+        Ok(())
     }
 
-    fn visit_map<A: MapAccess<'de>>(self, mut entries: A) -> Result<Self, A::Error> {
-        while entries.next_entry::<Self, Self>()?.is_some() {}
-        Ok(self)
+    fn visit_map<A: MapAccess<'de>>(self, mut entries: A) -> Result<(), A::Error> {
+        let within = self.within()?;
+        while entries.next_entry_seed(within, within)?.is_some() {}
+        Ok(())
     }
 }
 
@@ -299,6 +329,46 @@ mod tests {
         };
         let packed = r#"{"body":{"a \" b":[1,"c\\"," d "],"e":2.50},"status":200}"#;
         assert_eq!(line.get(), packed);
+    }
+
+    /// A line adds its own object and its `result` to what a body nests, and
+    /// the whole of it must still read.
+    #[test]
+    fn a_body_goes_whole_only_where_its_line_still_reads() {
+        let nested: [(&str, &str, &str); 3] = [
+            ("[", "", "]"),
+            (r#"{"a":"#, "1", "}"),
+            (r#"[{"a":"#, "1", "}]"),
+        ];
+        for (open, within, close) in nested {
+            let opened = open.matches(['[', '{']).count();
+            for depth in [125, 126, 127] {
+                // A pair opens two levels, so an odd depth takes one more.
+                let (pairs, odd) = (depth / opened, depth % opened);
+                let (before, after) = ("[".repeat(odd), "]".repeat(odd));
+                let (open, close) = (open.repeat(pairs), close.repeat(pairs));
+                let body = format!("{before}{open}{within}{close}{after}");
+                let reads = serde_json::from_str::<Value>(&body).is_ok();
+                assert!(reads, "{depth} levels do not read alone");
+                match read(body.clone(), 4_096) {
+                    Answer::Whole(result) => {
+                        assert_eq!(depth, 125, "{body}");
+                        let id = crate::acp::wire::RpcId::Signed(1);
+                        let result = crate::acp::wire::Reply::Text(result);
+                        let frame = crate::acp::wire::Frame::success(&id, result);
+                        let line = serde_json::to_string(&frame).unwrap_or_default();
+                        let told = serde_json::from_str::<Value>(&line);
+                        let sent = serde_json::from_str::<Value>(&body);
+                        let told = told.map(|told| told["result"]["body"].clone());
+                        assert!(told.is_ok_and(|told| sent.is_ok_and(|sent| told == sent)));
+                    }
+                    Answer::Long(text) => {
+                        assert!(depth > 125, "{depth} levels were held");
+                        assert_eq!(text, body);
+                    }
+                }
+            }
+        }
     }
 
     /// Many small elements cost what their text does: no tree is built of
